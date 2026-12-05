@@ -1025,3 +1025,58 @@ def test_analyze_plain_and_json_honor_anonymize(tmp_path, capsys, monkeypatch):
     assert "SecretNet" not in captured.out
     assert "192.168.1.1" not in captured.out
     assert "SecretNet" in captured.err
+
+
+def test_non_sensor_commands_do_not_import_macos_backend(tmp_path):
+    """Importing diting.cli and running --help / capabilities / analyze must
+    never eagerly import diting.macos_backend (PyObjC / CoreWLAN)."""
+    import subprocess
+    import sys
+
+    log = tmp_path / "sample.jsonl"
+    log.write_text(
+        '{"type":"link_state","ts":"2026-05-07T22:00:00+00:00","state":"associated"}\n'
+    )
+
+    for argv in (["--help"], ["capabilities", "--json"], ["analyze", str(log), "--json"]):
+        code = (
+            "import sys; "
+            f"sys.argv = ['diting', *{argv!r}]; "
+            "from diting.cli import main; main(); "
+            "assert 'diting.macos_backend' not in sys.modules, "
+            "'diting.macos_backend was eagerly imported'"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"argv={argv} failed: {proc.stderr}"
+
+
+def test_non_sensor_commands_defer_scene_resolution(monkeypatch, tmp_path, capsys):
+    """Offline/non-stream commands must not call _resolve_scene_at_startup."""
+    log = tmp_path / "sample.jsonl"
+    log.write_text(
+        '{"type":"link_state","ts":"2026-05-07T22:00:00+00:00","state":"associated"}\n'
+    )
+
+    called: list[str | None] = []
+
+    def _boom(scene_cli):
+        called.append(scene_cli)
+        raise AssertionError("scene resolution should not run for offline commands")
+
+    monkeypatch.setattr(cli, "_resolve_scene_at_startup", _boom)
+
+    for argv in (
+        ["diting", "--help"],
+        ["diting", "capabilities", "--json"],
+        ["diting", "analyze", str(log), "--json"],
+    ):
+        monkeypatch.setattr("sys.argv", argv)
+        cli._dispatch()
+        capsys.readouterr()
+
+    assert called == []

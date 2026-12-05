@@ -264,7 +264,10 @@ def test_analyze_and_cli_output_strings_are_translated_in_zh():
     allow_identical = {"{n}s"}
 
     src_dir = Path(__file__).resolve().parents[1] / "src" / "diting"
-    paths = [src_dir / "cli.py", *sorted((src_dir / "analysis").glob("*.py"))]
+    paths = [
+        *sorted((src_dir / "cli").glob("*.py")),
+        *sorted((src_dir / "analysis").glob("*.py")),
+    ]
     keys: set[str] = set()
     for p in paths:
         tree = ast.parse(p.read_text("utf-8"))
