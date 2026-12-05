@@ -20,6 +20,7 @@ from datetime import datetime
 
 from .backend import WiFiBackend
 from .models import Connection, ScanResult
+from .sanitize import put_bounded
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +86,7 @@ class WiFiPoller:
         # other call and the backend returns []. 7 s gives ~2 s of grace
         # and produces consistent non-empty results in practice.
         self._scan_interval = max(scan_interval, 3.0)
-        self._queue: asyncio.Queue[Event] = asyncio.Queue()
+        self._queue: asyncio.Queue[Event] = asyncio.Queue(maxsize=256)
         self._last_bssid: str | None = None
         self._last_channel: int | None = None
         self._last_ssid: str | None = None
@@ -112,7 +113,7 @@ class WiFiPoller:
                 conn = self._backend.get_connection()
             except Exception:
                 conn = None
-            await self._queue.put(ConnectionUpdate(conn))
+            put_bounded(self._queue, ConnectionUpdate(conn))
             self._maybe_emit_roam(conn)
             await asyncio.sleep(self._connection_interval)
 
@@ -125,7 +126,7 @@ class WiFiPoller:
                 results = await loop.run_in_executor(None, self._backend.scan)
             except Exception:
                 results = []
-            await self._queue.put(ScanUpdate(results))
+            put_bounded(self._queue, ScanUpdate(results))
             try:
                 await asyncio.wait_for(
                     self._scan_wakeup.wait(), timeout=self._scan_interval
@@ -162,7 +163,8 @@ class WiFiPoller:
         if conn.bssid is None:
             return
         if self._last_bssid is not None and self._last_bssid != conn.bssid:
-            self._queue.put_nowait(
+            put_bounded(
+                self._queue,
                 RoamEvent(
                     timestamp=conn.timestamp,
                     previous_bssid=self._last_bssid,
@@ -171,7 +173,7 @@ class WiFiPoller:
                     new_channel=conn.channel,
                     previous_ssid=self._last_ssid,
                     new_ssid=conn.ssid,
-                )
+                ),
             )
         self._last_bssid = conn.bssid
         self._last_channel = conn.channel

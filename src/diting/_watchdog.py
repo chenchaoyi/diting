@@ -81,6 +81,9 @@ def _warn(message: str) -> None:
     print(f"diting: warning: {message}", file=sys.stderr)
 
 
+_MAX_SILENCE_ENTRIES = 4096
+
+
 class SilenceClock:
     """Per-(event_type, target) cooldown clock.
 
@@ -88,11 +91,15 @@ class SilenceClock:
     ``(kind, target)`` OR when ``now - last >= window_s``. The clock
     records the new timestamp only when it returns ``True``, so callers
     that decline to fire (e.g. severity-gated out before this point)
-    must not have called ``should_fire`` at all.
+    must not have called ``should_fire`` at all. Bounded to prevent
+    unbounded memory growth over 24x7 runs.
     """
 
-    def __init__(self, window_s: int) -> None:
+    def __init__(
+        self, window_s: int, *, max_entries: int = _MAX_SILENCE_ENTRIES
+    ) -> None:
         self._window_s = window_s
+        self._max_entries = max(1, max_entries)
         self._last_fired_at: dict[tuple[str, str], float] = {}
 
     def should_fire(self, kind: str, target: str, now: float) -> bool:
@@ -100,6 +107,15 @@ class SilenceClock:
         last = self._last_fired_at.get(key)
         if last is not None and (now - last) < self._window_s:
             return False
+        if len(self._last_fired_at) >= self._max_entries and key not in self._last_fired_at:
+            # First prune expired entries; if still full, evict oldest.
+            cutoff = now - self._window_s
+            expired = [k for k, ts in self._last_fired_at.items() if ts <= cutoff]
+            for k in expired:
+                self._last_fired_at.pop(k, None)
+            while len(self._last_fired_at) >= self._max_entries:
+                oldest = min(self._last_fired_at, key=self._last_fired_at.__getitem__)
+                self._last_fired_at.pop(oldest, None)
         self._last_fired_at[key] = now
         return True
 
@@ -182,7 +198,7 @@ async def maybe_notify(
     await fn(title="diting", message=notify_message(payload))
 
 
-async def _macos_notify(*, title: str, message: str) -> None:
+async def _macos_notify(*, title: str, message: str, timeout_s: float = 3.0) -> None:
     """Post a macOS notification via the diting helper bundle.
 
     The helper's `notify` subcommand uses `UNUserNotificationCenter`
@@ -205,6 +221,7 @@ async def _macos_notify(*, title: str, message: str) -> None:
     binary = _helper.find_helper()
     if binary is None:
         return
+    proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
             binary, "notify",
@@ -213,6 +230,16 @@ async def _macos_notify(*, title: str, message: str) -> None:
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        await asyncio.wait_for(proc.wait(), timeout=3.0)
-    except (FileNotFoundError, OSError, asyncio.TimeoutError):
+        await asyncio.wait_for(proc.wait(), timeout=timeout_s)
+    except asyncio.TimeoutError:
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await proc.wait()
+            except Exception:
+                pass
+    except (FileNotFoundError, OSError):
         pass

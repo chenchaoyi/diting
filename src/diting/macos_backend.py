@@ -19,6 +19,7 @@ from CoreWLAN import CWWiFiClient
 from . import _dynamic_store, _helper
 from .backend import AssociateResult, PermissionState, WiFiBackend
 from .models import Connection, ScanResult, normalize_bssid
+from .sanitize import sanitize_text
 
 # CoreWLAN enums → human strings. Values mirror the CoreWLAN headers; we
 # look them up by integer rather than importing constants so a future macOS
@@ -219,7 +220,8 @@ class MacOSWiFiBackend(WiFiBackend):
         # The dynamic-store read is microseconds, so doing it on every
         # 1 Hz tick is negligible.
         cached = _dynamic_store.read_current_identity(iface.interfaceName())
-        ssid = ssid or cached.ssid
+        raw_ssid = ssid or cached.ssid
+        ssid = (sanitize_text(raw_ssid) or None) if raw_ssid else None
         # Normalize whichever source won: CoreWLAN's iface.bssid() is
         # padded in practice, but the canonical spelling is enforced
         # here so every consumer compares one identity.
@@ -395,9 +397,10 @@ class MacOSWiFiBackend(WiFiBackend):
             bssid = net.bssid()
             if isinstance(bssid, str):
                 bssid = normalize_bssid(bssid) or None
+            raw_ssid = net.ssid()
             out.append(
                 ScanResult(
-                    ssid=net.ssid(),
+                    ssid=(sanitize_text(raw_ssid) or None) if raw_ssid else None,
                     bssid=bssid,
                     rssi_dbm=_maybe_int(net.rssiValue()),
                     noise_dbm=_maybe_int(net.noiseMeasurement()),

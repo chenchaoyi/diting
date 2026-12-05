@@ -31,11 +31,13 @@ from __future__ import annotations
 
 import atexit
 import json
+import os
 import socket
 import sys
 import weakref
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
+from pathlib import Path
 from typing import IO, Any, Callable
 
 from .familiarity import FamiliarityStore, familiarity_key
@@ -161,9 +163,21 @@ class EventLogger:
         sink: IO[str] | None,
         *,
         owns_sink: bool = False,
+        path: str | Path | None = None,
+        max_bytes: int | None = None,
+        max_backups: int = 3,
     ) -> None:
         self._sink = sink
         self._owns_sink = owns_sink
+        self._path: Path | None = Path(path) if path is not None else None
+        self._max_bytes: int | None = max_bytes if (max_bytes and max_bytes > 0) else None
+        self._max_backups: int = max(1, max_backups)
+        self._bytes_written: int = 0
+        if self._path is not None and self._max_bytes is not None:
+            try:
+                self._bytes_written = self._path.stat().st_size
+            except OSError:
+                self._bytes_written = 0
         # Last associated BSSID (lower-cased), used to derive
         # link_state edges from raw ConnectionUpdate snapshots.
         # Starts at the sentinel _UNSET so the very first poll
@@ -200,19 +214,34 @@ class EventLogger:
     # ---------- factories ----------
 
     @classmethod
-    def to_path(cls, path: str) -> "EventLogger":
-        """Open ``path`` in append mode with line buffering. The
-        directory must exist; create it before constructing if
-        needed. We never silently mkdir — that would mask typos.
-
-        Each file-mode logger registers a weak-ref atexit hook so
-        an unexpected exit path (Textual exception, kill -15,
-        a worker calling sys.exit) still flushes and closes the
-        file. Already-flushed bytes survive even harder kills
-        because line-buffering pushes them through write(2) on
-        every newline."""
+    def to_path(
+        cls,
+        path: str,
+        *,
+        max_bytes: int | None = None,
+        max_backups: int = 3,
+    ) -> "EventLogger":
+        """Open ``path`` in append mode with line buffering and optional
+        size-based rotation (defaults to ``DITING_LOG_MAX_MB``, 50 MiB; set
+        ``0`` to disable). Rotated backups preserve ``0600`` permissions."""
+        if max_bytes is None:
+            raw_mb = os.environ.get("DITING_LOG_MAX_MB", "").strip()
+            if raw_mb:
+                try:
+                    mb = float(raw_mb)
+                    max_bytes = int(mb * 1024 * 1024) if mb > 0 else 0
+                except ValueError:
+                    max_bytes = 50 * 1024 * 1024
+            else:
+                max_bytes = 50 * 1024 * 1024
         sink = open_private_append(path, mode=0o600)
-        logger = cls(sink, owns_sink=True)
+        logger = cls(
+            sink,
+            owns_sink=True,
+            path=path,
+            max_bytes=max_bytes,
+            max_backups=max_backups,
+        )
         # Weakref so we don't keep the logger alive past intended
         # explicit close(); atexit just needs a function it can
         # call, not the logger object itself.
@@ -953,6 +982,39 @@ class EventLogger:
             "current_channel": current_channel,
         })
 
+    def _rotate_if_needed(self, incoming_bytes: int) -> None:
+        if (
+            self._path is None
+            or self._max_bytes is None
+            or not self._owns_sink
+            or self._sink is None
+        ):
+            return
+        if self._bytes_written + incoming_bytes <= self._max_bytes:
+            return
+        try:
+            self._sink.flush()
+            self._sink.close()
+        except OSError:
+            pass
+        base = self._path
+        # Shift numbered backups: .(N-1) -> .N, ..., .1 -> .2, base -> .1
+        for idx in range(self._max_backups, 1, -1):
+            src = Path(f"{base}.{idx - 1}")
+            dst = Path(f"{base}.{idx}")
+            if src.exists():
+                try:
+                    os.replace(src, dst)
+                except OSError:
+                    pass
+        if base.exists():
+            try:
+                os.replace(base, Path(f"{base}.1"))
+            except OSError:
+                pass
+        self._sink = open_private_append(base, mode=0o600)
+        self._bytes_written = 0
+
     def _write(self, payload: dict[str, Any]) -> None:
         sink = self._sink
         if sink is None:
@@ -968,7 +1030,13 @@ class EventLogger:
                 separators=(",", ":"),
                 ensure_ascii=False,
             )
+            encoded = (line + "\n").encode("utf-8")
+            self._rotate_if_needed(len(encoded))
+            sink = self._sink
+            if sink is None:
+                return
             sink.write(line + "\n")
+            self._bytes_written += len(encoded)
             # Append-mode files set buffering=1 → already line-
             # buffered; stdout may not be when redirected so we
             # call flush() defensively.

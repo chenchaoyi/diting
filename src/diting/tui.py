@@ -2251,6 +2251,12 @@ class EventsPanel(RichLog):
     }
     """
 
+    def __init__(self, *args, **kwargs) -> None:
+        # Cap retained lines so 24x7 TUI sessions do not grow RichLog
+        # memory unboundedly.
+        kwargs.setdefault("max_lines", 1000)
+        super().__init__(*args, **kwargs)
+
     def on_mount(self) -> None:
         self.border_title = t("Events")
         self._has_real_event = False

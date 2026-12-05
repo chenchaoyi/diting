@@ -153,6 +153,7 @@ class EnvironmentMonitor:
         rearm_db: float = DEFAULT_REARM_DB,
         rearm_debounce_s: float = DEFAULT_REARM_DEBOUNCE_S,
         calibration: dict | None = None,
+        max_bssids: int = 2048,
     ) -> None:
         self._inventory = inventory
         self._baseline_window = timedelta(seconds=baseline_window_s)
@@ -162,9 +163,9 @@ class EnvironmentMonitor:
         self._cooldown = timedelta(seconds=cooldown_s)
         self._rearm_db = rearm_db
         self._rearm_debounce = timedelta(seconds=rearm_debounce_s)
-        # Per-AP state, keyed by BSSID lower-case. We never trim:
-        # APs come and go but the history naturally ages out as the
-        # rolling window slides.
+        self._max_bssids = max(1, max_bssids)
+        # Per-AP state, keyed by BSSID lower-case. Bounded to `_max_bssids`
+        # so 24x7 operation in dense RF evicts the stalest BSSID first.
         self._state: dict[str, dict] = {}
         # Median of all observed RSSIs for each AP, updated on every
         # ingest. Used to bucket each AP into co_located / spatial /
@@ -198,18 +199,27 @@ class EnvironmentMonitor:
             return
         now = _aware(now)
         b = bssid.lower()
+        if b not in self._state and len(self._state) >= self._max_bssids:
+            stalest = min(
+                self._state.items(),
+                key=lambda kv: kv[1].get("last_seen") or now,
+            )[0]
+            self._state.pop(stalest, None)
+            self._median_rssi.pop(stalest, None)
         state = self._state.setdefault(b, {
             "bssid": b,
             "history": deque(),
             "last_event_at": None,
             "last_above_threshold_at": None,
             "last_rssi": None,
+            "last_seen": now,
             "armed": True,
             "rearm_below_since": None,
             "ssid": None,
         })
         state["history"].append((now, rssi_dbm))
         state["last_rssi"] = rssi_dbm
+        state["last_seen"] = now
         if ssid is not None and ssid != "":
             state["ssid"] = ssid
         # Trim out anything older than the baseline window.

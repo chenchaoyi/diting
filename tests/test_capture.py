@@ -258,3 +258,97 @@ def test_teardown_cancels_tasks_and_closes_logger(monkeypatch):
     # bonjour + lan pollers were stopped
     assert built["bonjour"][0].stopped is True
     assert built["lan"][0].stopped is True
+
+
+def test_capture_engine_wires_insights_threats_and_rf_stir_magnitude(monkeypatch, tmp_path):
+    """CaptureEngine registers InsightEngine + ThreatEngine as observers, runs
+    periodic insight collection & familiarity flush, and passes magnitude_db in
+    rf_stir notifications."""
+    from diting.environment import RFStirEvent
+    from diting.event_log import EventLogger
+    from diting.events import InsightEvent
+    from diting.models import Connection
+    from diting.poller import ConnectionUpdate
+
+    now = datetime.now(timezone.utc)
+    conn = Connection(
+        ssid="HomeNet", bssid="aa:bb:cc:dd:ee:01", rssi_dbm=-50, noise_dbm=-90,
+        tx_rate_mbps=300.0, channel=36, channel_width_mhz=80,
+        channel_band="5 GHz", phy_mode="ax", security="WPA2 Personal",
+        mcs_index=7, nss=2, timestamp=now,
+    )
+
+    class _WifiPoller:
+        async def events(self):
+            yield ConnectionUpdate(conn)
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(capture, "WiFiPoller", lambda *a, **k: _WifiPoller())
+    monkeypatch.setattr(
+        "diting.familiarity.default_store_path",
+        lambda: tmp_path / "fam.json",
+    )
+
+    stir = RFStirEvent(
+        timestamp=now, bssid="aa:bb:cc:dd:ee:01", location="Desk",
+        magnitude_db=5.4, duration_s=2.0, confidence="medium",
+        mode="spatial_channel", ssid="HomeNet",
+    )
+    fired_once = {"done": False}
+
+    def fake_fire(self, _now):
+        if fired_once["done"]:
+            return []
+        fired_once["done"] = True
+        return [stir]
+
+    monkeypatch.setattr(capture.EnvironmentMonitor, "fire_events", fake_fire)
+
+    insight_once = {"done": False}
+
+    def fake_collect(self, _now):
+        if insight_once["done"]:
+            return []
+        insight_once["done"] = True
+        return [InsightEvent(
+            timestamp=now, code="loss_observed", severity="warn",
+            detail={"peak_loss_pct": 25.0},
+        )]
+
+    monkeypatch.setattr(capture.InsightEngine, "collect", fake_collect)
+
+    notified: list[tuple[dict, str]] = []
+
+    async def fake_notify(self, payload, target):
+        notified.append((dict(payload), target))
+
+    monkeypatch.setattr(CaptureEngine, "_notify", fake_notify)
+
+    out = tmp_path / "events.jsonl"
+    logger = EventLogger.to_path(str(out))
+    eng = CaptureEngine(
+        Backend(conn), Inv(),
+        logger=logger,
+        sensors={"wifi", "rf"},
+        notify=True,
+        insight_interval_s=0.02,
+        familiarity_flush_interval_s=0.03,
+    )
+    asyncio.run(eng.run(duration_s=0.12))
+
+    # Observer wiring + teardown cancellation
+    assert eng._insight_engine is not None
+    assert eng._threat_engine is not None
+    assert eng._insight_task is not None and eng._insight_task.done()
+    assert eng._familiarity_flush_task is not None and eng._familiarity_flush_task.done()
+
+    # rf_stir notification carries magnitude_db; insight notification fired too.
+    rf_notes = [p for p, _t in notified if p.get("type") == "rf_stir"]
+    assert rf_notes and rf_notes[0]["magnitude_db"] == 5.4
+    insight_notes = [p for p, _t in notified if p.get("type") == "insight"]
+    assert insight_notes and insight_notes[0]["code"] == "loss_observed"
+
+    # JSONL log contains the synthesized insight event.
+    import json
+    rows = [json.loads(line) for line in out.read_text().splitlines() if line.strip()]
+    assert any(r.get("type") == "insight" and r.get("code") == "loss_observed" for r in rows)

@@ -40,6 +40,7 @@ from zeroconf.const import _CLASS_IN, _FLAGS_QR_QUERY, _TYPE_PTR
 
 from .ble import _NAME_PATTERN_VENDORS, load_ouis, lookup_oui_vendor
 from .events import BonjourServiceLeftEvent, BonjourServiceSeenEvent
+from .sanitize import put_bounded, sanitize_text
 
 # Cached OUI table for the vendor-resolution chain. Loaded lazily on
 # first vendor lookup so module import stays cheap.
@@ -309,7 +310,7 @@ class BonjourPoller:
         # Pending callbacks the listener pushed onto the loop;
         # processed in the snapshot tick to keep state ops single-
         # threaded.
-        self._queue: asyncio.Queue[tuple[str, str, str]] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[str, str, str]] = asyncio.Queue(maxsize=256)
         # Transition events accumulated during a tick (BonjourServiceSeenEvent
         # / BonjourServiceLeftEvent). Drained at the top of each
         # `events()` iteration so the consumer sees them BEFORE the
@@ -466,7 +467,7 @@ class BonjourPoller:
             return
         try:
             self._loop.call_soon_threadsafe(
-                self._queue.put_nowait, (op, type_, name),
+                put_bounded, self._queue, (op, type_, name),
             )
         except RuntimeError:
             # Loop is closed; we're shutting down. Drop silently.
@@ -483,7 +484,7 @@ class BonjourPoller:
                 self._pending_transitions.append(BonjourServiceLeftEvent(
                     timestamp=now,
                     service_type=type_,
-                    name=name,
+                    name=existing.name,
                     host=_strip_local_dot(existing.host),
                     category=existing.category,
                     vendor=existing.vendor,
@@ -509,14 +510,15 @@ class BonjourPoller:
         now = datetime.now(timezone.utc)
         addresses = tuple(info.parsed_addresses())
         txt = _decode_txt(info.properties)
-        host = info.server  # e.g. "Living-Room.local."
+        clean_name = sanitize_text(name) or ""
+        host = sanitize_text(info.server)  # e.g. "Living-Room.local."
         port = info.port
         category = service_category(type_)
         existing = self._state.get(key)
         # Build a candidate so vendor resolution sees the latest data.
         candidate = BonjourDevice(
             service_type=type_,
-            name=name,
+            name=clean_name,
             host=host,
             port=port,
             addresses=addresses,
@@ -536,7 +538,7 @@ class BonjourPoller:
             self._pending_transitions.append(BonjourServiceSeenEvent(
                 timestamp=now,
                 service_type=type_,
-                name=name,
+                name=clean_name,
                 host=_strip_local_dot(finalised.host),
                 category=finalised.category,
                 vendor=finalised.vendor,

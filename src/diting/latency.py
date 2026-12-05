@@ -58,6 +58,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Callable
 
+from .sanitize import put_bounded
+
 # ``time=12.5 ms`` / ``time=412 ms`` / ``time=0.123 ms`` shapes from
 # the macOS ``/sbin/ping`` text output. Decimal optional.
 _TIME_RX = re.compile(r"time[=<]([0-9]+(?:\.[0-9]+)?)\s*ms")
@@ -297,7 +299,7 @@ class LatencyPoller:
         self._ping_path = ping_path
         self._clock = clock or time.monotonic
         self._dns_resolver = dns_resolver or _resolve_dns_anchor
-        self._queue: asyncio.Queue[LatencySample] = asyncio.Queue()
+        self._queue: asyncio.Queue[LatencySample] = asyncio.Queue(maxsize=256)
         # Per-target rolling sample history. The right end is the
         # newest. We trim from the left whenever a sample older than
         # ``window_s`` falls off; this keeps memory bounded at one
@@ -485,7 +487,7 @@ class LatencyPoller:
                     None, self._ping_once, target, ip,
                 )
             sample = self._record(sample)
-            await self._queue.put(sample)
+            put_bounded(self._queue, sample)
             await asyncio.sleep(self._interval_s)
 
     def _ping_once(self, target: str, ip: str) -> LatencySample:

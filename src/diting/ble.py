@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from .events import BLEDeviceLeftEvent, BLEDeviceSeenEvent
+from .sanitize import put_bounded, sanitize_text
 
 
 # ---------- public dataclasses ----------
@@ -1008,7 +1009,8 @@ def _build_device(
         return None
     identifier = identifier.lower()
 
-    name = obj.get("name") if isinstance(obj.get("name"), str) else None
+    raw_name = obj.get("name") if isinstance(obj.get("name"), str) else None
+    name = (sanitize_text(raw_name) or None) if raw_name is not None else None
     if name is None and prior is not None:
         # macOS sometimes drops the local-name field on subsequent
         # advertisements from the same device. Carry the prior name
@@ -1225,7 +1227,8 @@ def _build_connected_device(
         return None
     identifier = identifier.lower()
 
-    name = obj.get("name") if isinstance(obj.get("name"), str) else None
+    raw_name = obj.get("name") if isinstance(obj.get("name"), str) else None
+    name = (sanitize_text(raw_name) or None) if raw_name is not None else None
     if name is None and prior is not None:
         name = prior.name
 
@@ -1655,12 +1658,14 @@ class BLEPoller:
         vendors: dict[int, str] | None = None,
         ouis: dict[str, str] | None = None,
         member_uuids: dict[str, str] | None = None,
+        max_history_ids: int = 16384,
         _spawn: Callable[[], Awaitable[Any]] | None = None,
     ) -> None:
         self._helper_path = helper_path
         self._ttl_s = ttl_s
         self._snapshot_interval_s = snapshot_interval_s
         self._presence_gate_s = presence_gate_s
+        self._max_history_ids = max(1, max_history_ids)
         # Resolve cluster-merger toggle. Kwarg wins over env so tests
         # are deterministic. `DITING_BLE_EVENT_MERGER=0` (or `false`
         # / `no`, case-insensitive) disables; anything else (including
@@ -1701,7 +1706,7 @@ class BLEPoller:
         # Includes BOTH the advertising path and the connected path
         # so a peripheral that connects then disappears doesn't
         # double-emit.
-        self._seen_identifiers: set[str] = set()
+        self._seen_identifiers: dict[str, None] = {}
         # Identifiers in PENDING — observed at least once, but their
         # first observation was anonymous (no helper-given `name`)
         # so they're holding for the presence-gate window before
@@ -1719,7 +1724,7 @@ class BLEPoller:
         # Re-appearance after departure does NOT fire a fresh seen
         # either — `_seen_identifiers` still gates that. An
         # identifier is terminal-departed for the rest of the session.
-        self._departed_identifiers: set[str] = set()
+        self._departed_identifiers: dict[str, None] = {}
         # Transition events (BLEDeviceSeenEvent / BLEDeviceLeftEvent)
         # accumulated during a tick. Consumers call `drain_transitions()`
         # after receiving each `BLEScanUpdate` to pull them — keeps
@@ -1730,7 +1735,7 @@ class BLEPoller:
         # lazily from the first snapshot's `now`. Seens within
         # `_LAUNCH_WARMUP_S` of it carry `at_launch=True`.
         self._started_at: datetime | None = None
-        self._queue: asyncio.Queue[BLEScanUpdate] = asyncio.Queue()
+        self._queue: asyncio.Queue[BLEScanUpdate] = asyncio.Queue(maxsize=64)
         self._proc: Any = None
         self._permission_state: str = "unknown"
         self._tasks: list[asyncio.Task[Any]] = []
@@ -1984,7 +1989,7 @@ class BLEPoller:
                 # match the Jaccard threshold.
                 cluster.service_uuids |= set(dev.services)
                 self._identifier_to_cluster[ident] = cid
-                self._seen_identifiers.add(ident)
+                self._seen_identifiers[ident] = None
                 self._pending_seen.pop(ident, None)
                 continue
             # Fresh cluster: emit seen with the device's own first_seen
@@ -2007,7 +2012,7 @@ class BLEPoller:
                 manufacturer_hex=dev.manufacturer_hex,
                 service_data_id=service_data_identity(dev.service_data),
             ))
-            self._seen_identifiers.add(ident)
+            self._seen_identifiers[ident] = None
             self._pending_seen.pop(ident, None)
         # Connected peripherals always bypass the gate — they're
         # bonded by definition. We also bypass the cluster merger
@@ -2031,7 +2036,7 @@ class BLEPoller:
                     manufacturer_hex=dev.manufacturer_hex,
                     service_data_id=service_data_identity(dev.service_data),
                 ))
-                self._seen_identifiers.add(ident)
+                self._seen_identifiers[ident] = None
         # Expire TTL'd advertising entries. Emit left ONLY for
         # identifiers that previously graduated to PRESENT — a
         # PENDING identifier that never made it past the gate
@@ -2066,7 +2071,7 @@ class BLEPoller:
             if cid is not None:
                 cluster = self._clusters[cid]
                 cluster.active_members.discard(ident)
-                self._departed_identifiers.add(ident)
+                self._departed_identifiers[ident] = None
                 if cluster.active_members:
                     # Partial departure — silent.
                     continue
@@ -2124,7 +2129,32 @@ class BLEPoller:
                 manufacturer_hex=dev.manufacturer_hex,
                 service_data_id=service_data_identity(dev.service_data),
             ))
-            self._departed_identifiers.add(ident)
+            self._departed_identifiers[ident] = None
+        self._prune_identifier_sets()
+
+    def _prune_identifier_sets(self) -> None:
+        """Cap `_seen_identifiers` and `_departed_identifiers` during 24x7
+        operation by evicting the oldest inactive identifiers first."""
+        cap = self._max_history_ids
+        if len(self._seen_identifiers) > cap:
+            for ident in list(self._seen_identifiers.keys()):
+                if len(self._seen_identifiers) <= cap:
+                    break
+                if (
+                    ident in self._devices
+                    or ident in self._connected
+                    or ident in self._identifier_to_cluster
+                ):
+                    continue
+                self._seen_identifiers.pop(ident, None)
+                self._departed_identifiers.pop(ident, None)
+        if len(self._departed_identifiers) > cap:
+            for ident in list(self._departed_identifiers.keys()):
+                if len(self._departed_identifiers) <= cap:
+                    break
+                if ident in self._devices or ident in self._connected:
+                    continue
+                self._departed_identifiers.pop(ident, None)
 
     async def _snapshot_loop(self) -> None:
         # Always emit at least one snapshot promptly so consumers see
@@ -2142,11 +2172,14 @@ class BLEPoller:
                     self._connected.values(),
                     key=lambda d: ((d.name or "").lower(), d.identifier),
                 )
-                await self._queue.put(BLEScanUpdate(
-                    devices=merged,
-                    permission_state=self._permission_state,
-                    connected=connected,
-                ))
+                put_bounded(
+                    self._queue,
+                    BLEScanUpdate(
+                        devices=merged,
+                        permission_state=self._permission_state,
+                        connected=connected,
+                    ),
+                )
                 await asyncio.sleep(self._snapshot_interval_s)
         except asyncio.CancelledError:
             raise

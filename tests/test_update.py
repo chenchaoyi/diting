@@ -150,3 +150,45 @@ def test_run_installer_pins_version_and_runs_bash(monkeypatch):
     assert captured["cmd"][0] == "bash"
     assert captured["env"]["DITING_VERSION"] == "v2.0.5"
     assert captured["env"]["DITING_LANG"] == "zh"
+
+
+def test_run_installer_fetches_tag_pinned_url_with_mirror_fallback(monkeypatch):
+    """run_installer pins raw.githubusercontent.com/<repo>/<tag>/install.sh
+    and falls back to the CN mirror chain when direct GitHub fails."""
+    import io
+
+    seen_urls: list[str] = []
+
+    class _Resp:
+        def __init__(self, body: bytes):
+            self._body = body
+
+        def __enter__(self):
+            return io.BytesIO(self._body)
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=30.0):
+        url = req.full_url
+        seen_urls.append(url)
+        if url.startswith("https://raw.githubusercontent.com/"):
+            raise OSError("direct blocked")
+        if url.startswith("https://ghfast.top/"):
+            # Mirror returning an HTML error page must be rejected.
+            return _Resp(b"<html>bad gateway</html>")
+        return _Resp(b"#!/usr/bin/env bash\necho ok\n")
+
+    monkeypatch.setenv("DITING_INSTALL_MIRROR", "auto")
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    class _Proc:
+        returncode = 0
+
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: _Proc())
+    rc = upd.run_installer("v2.3.4")
+    assert rc == 0
+    assert seen_urls[0].endswith("/v2.3.4/install.sh")
+    assert "/main/install.sh" not in seen_urls[0]
+    assert seen_urls[1].startswith("https://ghfast.top/https://raw.githubusercontent.com/")
+    assert seen_urls[2].startswith("https://gh-proxy.com/https://raw.githubusercontent.com/")
