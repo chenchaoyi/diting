@@ -1,7 +1,7 @@
 # insights Specification
 
 ## Purpose
-TBD - created by archiving change add-insight-events. Update Purpose after archive.
+Real-time correlation engine that synthesises multi-signal observations into actionable insight events with severity and deduplication.
 ## Requirements
 ### Requirement: A live insight engine SHALL synthesize valuable-change events
 The system SHALL provide an insight engine that observes the enriched event

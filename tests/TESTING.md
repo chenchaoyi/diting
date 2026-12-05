@@ -1063,6 +1063,21 @@ When deleting / merging tests:
 
 ---
 
+## 8b. Workflow, OpenSpec & catalog hygiene (`test_workflow_gates.py`, `test_i18n.py`, `test_splash.py`)
+
+| Test | Scenario | Why it matters |
+|---|---|---|
+| `test_openspec_verdict_passes_when_all_valid` | Clean OpenSpec 2.2.0 JSON report with rc=0 | Confirms pinned validator returns `"ok"` on healthy specs |
+| `test_openspec_verdict_exempts_legacy_length_warning_only` | Legacy `>500 chars` prose warning with rc=1 | Prevents floating CLI prose-length warnings from breaking unchanged legacy specs |
+| `test_openspec_verdict_exempts_prefixed_change_length_warning` | Delta change `ADDED "...": >500 chars` warning | Keeps deferred/active changes verifiable under `--changes` |
+| `test_openspec_verdict_blocks_placeholder_purpose_warning` | Placeholder `Purpose` warning in JSON output | Ensures real warnings stay blocking under `--strict` |
+| `test_openspec_verdict_flags_launcher_or_root_mismatch_as_tool_failure` | Non-JSON crash or mismatched checkout root | Separates launcher/network errors (exit 2) from spec errors (exit 1) |
+| `test_workflow_guard_passes_on_real_repo` / `..._catches_fat_pointer_and_missing_skills` | Real repo + synthetic broken pointers/skills | Enforces `AGENTS.md` single source, thin `CLAUDE.md`/`GEMINI.md`, and OpenSpec 2.x skills |
+| `test_zh_catalog_has_no_duplicate_keys` | AST scan of `i18n._ZH` literal keys | Regression guard against silent dict-key overwrites (e.g. `"(none)"` → `"（无参数）"`) |
+| `test_run_with_splash_dumb_term_falls_back_to_tier_c` | `TERM=dumb` with `force_terminal=True` | Regression guard ensuring dumb terminals take Tier C instead of emitting empty Rich output |
+
+---
+
 ## 9. Future / deferred
 
 Capturing here so they don't get lost:

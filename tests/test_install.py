@@ -379,7 +379,8 @@ def _make_curl_shim(
     `gzip -t` content check passes; the SHASUMS payload carries that
     gzip's SHA256 so the verification step passes against shim bytes.
     """
-    import hashlib, gzip
+    import hashlib
+    import gzip
     fake_bin.mkdir(parents=True, exist_ok=True)
     # Default tarball = a deterministic gzip stream (valid for `gzip -t`).
     # The bytes are pre-written to a file the shim `cat`s, so the SHA is

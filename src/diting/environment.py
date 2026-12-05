@@ -46,7 +46,6 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Iterable
 
 from .network import NetworkInventory, cluster_label
 

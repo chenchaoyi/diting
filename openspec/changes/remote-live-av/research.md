@@ -72,3 +72,17 @@ Claude Code 的桌面／手机跨仓库会话恢复上下文，并核对当前�
 
 2026-10-20 严格校验通过：`remote-live-av` change，以及现有 31 项 canonical
 spec。此结果只证明规格格式有效，不代表实现或设备验证通过。
+
+## 2026-12-05 架构复核结论（继续暂缓 WebRTC + coturn）
+
+经桌面 + Relay + `diting-mobile` 跨仓综合评审，维护者确认继续暂缓原生
+WebRTC + 自建 `coturn` 方案，并将后续实时传输演进方向调整为：
+
+- 协议层采用纯 443 HTTPS/WSS 盲中继（保留应用层 E2EE，升级至 AEAD + HKDF
+  角色隔离），默认托管在现有 Cloudflare Worker（升级为 Durable Objects +
+  WebSocket，配置自定义域名避开 `*.workers.dev`，并保留 HTTPS 长轮询降级）；
+- 若遇到封杀 Cloudflare 边缘 IP 的极端公司内网，可复用同一套 WSS 盲中继协议
+  挂载到现有 VPS 的普通 443 HTTPS 反代子路径，避免 `coturn` 独立 443/UDP
+  端口冲突与重型 `libwebrtc` 打包负担。
+- 本目录保留作为 WebRTC 方向的历史调研记录；若后续启动 WSS 盲中继升级，另开
+  独立 OpenSpec change（如 `companion-protocol-v4-ws`）。

@@ -1,7 +1,7 @@
 # permission-setup Specification
 
 ## Purpose
-TBD - created by archiving change installer-permission-setup. Update Purpose after archive.
+Install-time and `diting setup` macOS TCC permission orchestration for Location Services, Bluetooth, and Notifications via the helper bundle.
 ## Requirements
 ### Requirement: `diting setup` SHALL drive and verify the helper's TCC grants
 

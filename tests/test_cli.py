@@ -481,7 +481,6 @@ def test_no_companion_env_makes_build_sink_inert(monkeypatch, tmp_path) -> None:
 # agent-friendly CLI (agent-friendly-cli)
 # ------------------------------------------------------------------
 
-import json as _json
 
 
 def test_main_guard_turns_exception_into_clean_message(monkeypatch, capsys):

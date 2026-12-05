@@ -29,7 +29,7 @@
 <p align="center">
   <img src="../preview-ble.zh.svg" alt="diting TUI – BLE 视图" width="100%">
   <br>
-  <sub><i>BLE 视图（按 <code>n</code> 在 Wi-Fi / BLE / Bonjour 三个视图间循环）—— 上方是「已连接」外设，下方是「正在广播」设备，每行都给出公开格式识别出的标签。</i></sub>
+  <sub><i>BLE 视图（按 <code>n</code> 在 Wi-Fi / BLE / Bonjour / LAN 四个视图间循环）—— 上方是「已连接」外设，下方是「正在广播」设备，每行都给出公开格式识别出的标签。</i></sub>
 </p>
 
 <p align="center">
@@ -522,6 +522,7 @@ DITING_LANG=zh uv run diting   # 用环境变量
 | `z` | 放大 —— 把附近列表面板放大到全屏（实时刷新、排序、选行照常可用）；再按 `z` 或 Esc 还原，按 `n` 切视图时放大状态会跟过去 |
 | `c` | 仅 Wi-Fi 视图：断开重连 —— 关再开 Wi-Fi，让系统重新挑选最强的 BSSID |
 | `m` | 打开 / 关闭事件浏览器 —— 最近 1000 条 漫游 / 扰动 / 延迟 / 丢包 / 链路 |
+| `k` | 打开 / 关闭 Companion 联动弹窗 —— 配对二维码、在线连接数与按 `c` 开关远程摄像头 |
 | `?` | 打开 / 关闭应用内帮助页 |
 | `b` | 打开 / 关闭 Wi-Fi 基础知识：SSID、BSSID、信道、频段、加密、漫游评分 |
 | `j` | （在 Wi-Fi 详情页内）加入当前查看的 SSID —— 已保存过的网络通过 Touch ID（无指纹传感器的 Mac 则走登录密码）确认后无感加入，新网络弹出原生 macOS 密码框。**不是无损切换**：跨 SSID 会断开当前连接 ~2–5 秒。企业 / 802.1X 网络会被拒绝并提示。 |
@@ -553,17 +554,17 @@ uv run diting companion camera on        # 开启远程摄像头（会弹授权�
 uv run diting capabilities --json        # 机器可读的 CLI 清单
 ```
 
-`monitor` 是长时运行 / Home Assistant 集成场景：每一次漫游、RF
-扰动、延迟尖峰、丢包风暴、链路状态变化都会输出一行符合 schema 的
-JSON。schema 定义见
-[`docs/specs/v0.7.0-network-ground-truth-and-environment-monitor.md`](../specs/v0.7.0-network-ground-truth-and-environment-monitor.md#single-eventsjsonl-schema-for-all-three-layers)。
+`stream` 子命令（兼容旧别名 `monitor`）是长时运行 / Home Assistant 集成场景：每一次漫游、RF
+扰动、延迟尖峰、丢包风暴、链路状态变化都会输出一行符合规范的 JSON。规范事件契约见
+[`openspec/specs/events/spec.md`](../../openspec/specs/events/spec.md) 与
+[`openspec/specs/event-log/spec.md`](../../openspec/specs/event-log/spec.md)。
 
 ### 与 diting-mobile 配对（`diting companion`）
 
 把事件转发到配套的 **diting-mobile** app，让手机也能知道 Mac 看到了
 什么 —— 不限同一个 Wi-Fi，随时随地。`diting companion pair` 生成
 channel + 密钥并打印二维码；在 app 里扫一下即可。之后只要 `diting`
-（TUI 或 `monitor`）在跑，就会把值得推送的事件转发出去，手机拉取并
+（TUI、`stream` 或 `capture`）在跑，就会把值得推送的事件转发出去，手机拉取并
 解密。
 
 - **默认加密。** 完整事件用 libsodium secretbox 封装，密钥只在二维码里
@@ -640,6 +641,7 @@ BSSID，漫游事件会显示成 `[同 AP 切频段 2F-客厅: 5G → 2.4G]` 或
 | `DITING_LATENCY_WAN_TARGET` | 由 `scutil --dns` 自动检测 | WAN 延迟探针的 IP。默认从 `SCDynamicStoreCopyValue("State:/Network/Global/DNS")` 取第一条非网关 DNS；如果配置的 DNS 就是网关，WAN 探测被跳过，诊断行写 `WAN n/a (DNS = 网关)`。可以指定固定 IP（如 `1.1.1.1`，仅在网络允许时使用）。 |
 | `DITING_LAN_INVENTORY_WIDE` | 未设置 | 设为 `1` 时，LAN 视图把扫描范围从默认的 /24（254 台）放宽到 /22（1022 台）；在企业 /16 及以上子网仍然会截断到本机 IP 周围的 /22。家庭子网比 /24 大时有用。 |
 | `DITING_COMPANION` | 未设置 | 设为 `0` 可在不解除配对的情况下禁用 companion 转发；其它值（或未设置）在已配对时保持启用。 |
+| `DITING_COMPANION_RELAY` | `https://diting-companion-relay.ccy-chenchaoyi.workers.dev` | 覆盖 `diting companion pair` 使用的中继地址。 |
 | `DITING_COMPANION_STATE` | `./diting-companion.json`（相对当前目录） | companion 配对状态文件路径（内含密钥；git 忽略）。 |
 
 ## macOS 注意事项

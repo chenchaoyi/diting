@@ -1,7 +1,7 @@
 # mdns-scanning Specification
 
 ## Purpose
-TBD - created by archiving change mdns-bonjour-discovery. Update Purpose after archive.
+Passive and active mDNS/Bonjour service discovery on the local network, vendor attribution, TXT record decoding, and lifecycle events.
 ## Requirements
 ### Requirement: The `BonjourPoller` SHALL passively browse the well-known service-type list on the link-local mDNS multicast group
 `BonjourPoller` SHALL subscribe via the Python `zeroconf` library's `ServiceBrowser` to a curated list of well-known service types (`_airplay._tcp`, `_raop._tcp`, `_googlecast._tcp`, `_sonos._tcp`, `_ipp._tcp`, `_ipps._tcp`, `_printer._tcp`, `_smb._tcp`, `_afpovertcp._tcp`, `_workstation._tcp`, `_hap._tcp`, `_homekit._tcp`, `_companion-link._tcp`, `_rfb._tcp`, `_ssh._tcp`, `_http._tcp`, `_https._tcp`, `_meshcop._udp`, `_matter._tcp`) maintained in `src/diting/data/bonjour_services.json`. The poller SHALL NOT browse the meta-type `_services._dns-sd._udp.local.` and SHALL NOT initiate any service-type discovery outside the curated list. The poller SHALL bind to all "up" network interfaces (the `zeroconf` library default) so the active Wi-Fi link and any other live interface produce announcements.

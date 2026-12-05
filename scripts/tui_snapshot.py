@@ -33,7 +33,7 @@ import os
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -925,7 +925,6 @@ def _regression_scenarios() -> list[Scenario]:
         services, then open the detail modal on the first row."""
         from datetime import datetime, timezone
         from diting.mdns import BonjourDevice
-        from diting.tui import BonjourPanel
         await _seed_link_and_events(pilot)
         await pilot.press("n")  # wifi → ble
         await pilot.pause(0.1)

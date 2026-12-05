@@ -1,7 +1,7 @@
 # headless-capture Specification
 
 ## Purpose
-TBD - created by archiving change headless-capture-engine. Update Purpose after archive.
+Non-interactive headless capture engine powering `diting stream` and managed background capture sessions without the TUI.
 ## Requirements
 ### Requirement: A headless capture engine SHALL assemble the full sensor set below the UI
 

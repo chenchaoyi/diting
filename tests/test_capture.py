@@ -9,15 +9,12 @@ import asyncio
 import inspect
 from datetime import datetime, timezone
 
-import pytest
 
 from diting import capture
 from diting.capture import CaptureEngine
 from diting.events import (
     BLEDeviceLeftEvent,
     BLEDeviceSeenEvent,
-    BonjourServiceSeenEvent,
-    LANHostSeenEvent,
 )
 
 

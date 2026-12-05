@@ -150,8 +150,8 @@ def parse_csv(csv_text: str, registry: Registry) -> dict[str, str]:
     rows = iter(reader)
     try:
         header = next(rows)
-    except StopIteration:
-        raise ValueError("CSV is empty")
+    except StopIteration as exc:
+        raise ValueError("CSV is empty") from exc
     header = [h.strip().lstrip("﻿") for h in header]
     expected = ["Registry", "Assignment", "Organization Name"]
     if header[: len(expected)] != expected:

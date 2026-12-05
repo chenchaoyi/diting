@@ -38,7 +38,6 @@ import argparse
 import collections
 import json
 import subprocess
-import sys
 from pathlib import Path
 
 # Importing diting.ble assumes the script runs from the repo root or

@@ -33,7 +33,6 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from .environment import RFStirEvent
-from .latency import LatencySample
 from .poller import RoamEvent
 
 

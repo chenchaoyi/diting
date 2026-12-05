@@ -1,0 +1,40 @@
+schema: spec-driven
+
+context: |
+  diting (repo: wifiscope) — a macOS terminal listening post for Wi-Fi, BLE,
+  Bonjour, LAN inventory, link health, RF environment monitoring, and encrypted
+  companion sync with `diting-mobile` (single source of truth in AGENTS.md):
+    - Desktop TUI + CLI + analyzers + decoders: src/diting/ (Python 3.11+, Textual)
+    - macOS TCC Helper bundle: helper/ (Swift, CoreWLAN + CoreBluetooth + AVFoundation)
+    - Blind store-and-forward relay: relay/ (Cloudflare Worker + D1 + APNs)
+    - Canonical cross-repo wire contract: src/diting/companion/protocol/
+      (vendored read-only into sibling repo `diting-mobile/protocol/`)
+
+  Conventions (canonical guide: AGENTS.md):
+    - Never commit to `main`; branch off latest `main` (`feature/`, `fix/`, `refactor/`, `chore/`).
+    - Archive finished OpenSpec changes in the SAME PR (`openspec archive <id> --yes`)
+      rather than leaving shipped changes unarchived after merge.
+    - Test-first discipline: update `tests/TESTING.md` and `docs/zh/TESTING.md`
+      before writing tests; verify new tests catch regressions (mutation check).
+    - Bilingual parity: every user-facing string goes through `i18n.t()` with EN + ZH;
+      user docs (`README.md`, `docs/*.md`) ship with matching `docs/zh/` updates.
+    - Run `make check` (pytest + relay + ruff + snapshot regression --check +
+      scripts/check-design.sh) before pushing.
+
+  Stable contracts (version before breaking):
+    - Helper JSON schemas (Wi-Fi/BLE/camsnap/camstream) — additive fields only.
+    - `diting --json` CLI output keys (English even under `--lang zh`) & exit codes.
+    - `companion-protocol` (`src/diting/companion/protocol/`) — paired changes with
+      `diting-mobile`, fixtures regenerated here first then re-vendored.
+
+rules:
+  proposal:
+    - State the why and user-visible behaviour change up front; keep it concise.
+    - Include a "## Surfaces" section noting impact across Desktop (Python/Helper),
+      Relay (CF Worker), and Mobile (`diting-mobile`, if any).
+    - Include a "Non-goals" note when scope could creep.
+  tasks:
+    - Each task must be independently verifiable (a build, a test, or a concrete check).
+    - Never put "open a PR", "wait for CI", "merge", or "real-device manual QA" as a
+      checkbox in `tasks.md`; record real-device or deploy acceptance limits under PR
+      `## Acceptance` instead, and archive the change in the PR that finishes it.

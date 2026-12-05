@@ -5,20 +5,76 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # Allow manual triggering from the Actions tab.
   workflow_dispatch:
 
-# Cancel any in-flight run for the same ref when a new push lands.
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  lint-and-design:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Run ruff lint
+        run: uvx ruff check src tests scripts
+
+      - name: Set up Node 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - name: Run workflow, docs-parity, protocol & pinned OpenSpec 2.2.0 checks
+        run: ./scripts/check-design.sh
+
+      - name: Lint GitHub Actions workflows (actionlint)
+        run: |
+          ACTIONLINT_VER="1.7.7"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VER}/actionlint_${ACTIONLINT_VER}_linux_amd64.tar.gz" \
+            | tar -xz -C /tmp actionlint
+          /tmp/actionlint .github/workflows/*.yml
+
+  relay-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: relay/package-lock.json
+
+      - name: Install relay dependencies
+        working-directory: relay
+        run: npm ci
+
+      - name: Run Cloudflare Worker relay tests
+        working-directory: relay
+        run: npm test
+
+  helper-build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build Swift helper (release)
+        working-directory: helper
+        run: swift build -c release
+
   pytest:
     # macOS only: the package wraps CoreWLAN through pyobjc and the
     # SCDynamicStore framework; both unavailable on Linux runners.
-    # The unit tests do not actually call CoreWLAN (subprocess.run is
-    # mocked), but pyobjc still has to install — that needs a Mac.
     runs-on: macos-latest
 
     strategy:
@@ -27,10 +83,10 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: true
 
@@ -40,23 +96,24 @@ jobs:
       - name: Sync dev dependencies
         run: uv sync --all-groups --python ${{ matrix.python-version }}
 
-      - name: Run pytest
+      - name: Run pytest (EN)
+        run: uv run --python ${{ matrix.python-version }} pytest
+
+      - name: Run pytest (ZH locale)
+        if: matrix.python-version == '3.11'
+        env:
+          DITING_LANG: zh
         run: uv run --python ${{ matrix.python-version }} pytest
 
   regression:
-    # Synthetic-backend TUI regression. Pinned to one Python version
-    # because Textual snapshot output is identical across 3.11+ —
-    # running on three Pythons would just triple cost without
-    # adding signal. Failures here mean a panel / modal / footer
-    # rendered something unexpected against deterministic input.
     runs-on: macos-latest
     needs: pytest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: true
 
@@ -66,44 +123,13 @@ jobs:
       - name: Sync dev dependencies
         run: uv sync --all-groups --python 3.11
 
-      - name: Run TUI regression scenarios
-        run: uv run --python 3.11 python scripts/tui_snapshot.py --mode regression
+      - name: Run TUI regression scenarios (--check enforced)
+        run: uv run --python 3.11 python scripts/tui_snapshot.py --mode regression --check
 
       - name: Upload snapshot artifacts on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: snapshot-output
           path: snapshot-output/
           retention-days: 7
-
-  spec-validation:
-    # OpenSpec --strict validation. The spec format is plain Markdown;
-    # we lean on the published @fission-ai/openspec CLI to confirm
-    # every spec under openspec/specs/ has a SHALL/MUST first-line
-    # body, scenarios, and the Purpose/Requirements section
-    # structure. Cheap to run, blocks merges that introduce
-    # ill-formed spec edits.
-    runs-on: ubuntu-latest
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install openspec CLI
-        run: npm install -g @fission-ai/openspec@^1
-
-      - name: Validate all specs
-        run: openspec validate --specs --strict
-
-      - name: Validate active changes (if any)
-        run: |
-          if [ -n "$(ls openspec/changes 2>/dev/null | grep -v '^archive$' || true)" ]; then
-            openspec validate --changes --strict
-          else
-            echo "No active changes to validate."
-          fi

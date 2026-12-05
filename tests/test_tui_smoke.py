@@ -347,7 +347,6 @@ def test_view_toggle_cycles_wifi_ble_mdns_lan_wifi():
     name referenced by the TESTING.md row so future readers can find
     the citation directly. Four presses return to wifi."""
     import asyncio
-    from diting.tui import BLEPanel, BonjourPanel, LANPanel
 
     async def go():
         app = DitingApp(_FakeBackend(), _INVENTORY)
@@ -567,9 +566,7 @@ def test_diagnostics_renders_link_line_when_latency_data_available():
     ``Environment`` rows. Done through update_environment so we
     exercise the same code path the live consumer uses."""
     import asyncio
-    from datetime import datetime
 
-    from diting.environment import EnvironmentMonitor
     from diting.latency import LatencyAggregate
     from diting.tui import EnvironmentPanel
 
@@ -599,7 +596,7 @@ def test_diagnostics_renders_link_line_when_latency_data_available():
             from io import StringIO
 
             from rich.console import Console
-            content = getattr(panel, "_Static__content")
+            content = panel._Static__content
             console = Console(file=StringIO(), width=140, force_terminal=False)
             console.print(content)
             text = console.file.getvalue()
@@ -619,7 +616,6 @@ def test_unified_events_panel_renders_roam_and_stir_interleaved():
     import asyncio
     from datetime import datetime
 
-    from textual.widgets import RichLog
 
     from diting.environment import RFStirEvent
     from diting.poller import RoamEvent
@@ -804,7 +800,7 @@ def test_ble_panel_renders_both_connected_and_advertising_sections():
             # private name-mangled attribute; the rich.console.Group we
             # built is reachable that way. Render via a Console without
             # ANSI escapes so the assertion is on plain text.
-            renderable = getattr(body, "_Static__content")
+            renderable = body._Static__content
             from io import StringIO
             from rich.console import Console
             console = Console(file=StringIO(), width=160, force_terminal=False)

@@ -1,7 +1,7 @@
 # threats Specification
 
 ## Purpose
-TBD - created by archiving change add-threat-detections. Update Purpose after archive.
+Real-time wireless threat detection engine covering evil-twin APs, security downgrades, and persistent BLE follower patterns.
 ## Requirements
 ### Requirement: A threat engine SHALL detect hostile-environment patterns
 The system SHALL provide a threat engine that observes the enriched event

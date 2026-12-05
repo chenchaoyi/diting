@@ -6,14 +6,10 @@ the assertions reference exact thresholds rather than approximations.
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta
-from pathlib import Path
 
-import pytest
 
 from diting.environment import (
-    DEFAULT_BASELINE_WINDOW_S,
     DEFAULT_REARM_DEBOUNCE_S,
     EnvironmentMonitor,
     load_calibration,

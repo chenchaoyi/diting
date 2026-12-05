@@ -11,8 +11,6 @@ pyobjc — the resolver is a pure method.
 """
 from __future__ import annotations
 
-import importlib.util
-import sys
 
 
 def _backend_class():

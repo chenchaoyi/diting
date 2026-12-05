@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+#
+# diting (wifiscope) pre-push gate (see AGENTS.md).
+# Enable once per clone:  git config core.hooksPath .githooks
+set -euo pipefail
+
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [[ "$remote_ref" == "refs/heads/main" ]]; then
+    echo "✗ Direct push to main is blocked — open a PR (see AGENTS.md)." >&2
+    echo "  git switch -c <branch> && git push -u origin <branch> && gh pr create --body-file <file>" >&2
+    exit 1
+  fi
+done
+
+# Guard against accidentally pushing corporate/work emails to a public repo
+# (never print the actual email value).
+python3 - <<'PY'
+import os
+import subprocess
+import sys
+
+blocked_domains = tuple(
+    d.strip().lower()
+    for d in os.environ.get("DITING_BLOCKED_EMAIL_DOMAINS", "meituan.com,sankuai.com").split(",")
+    if d.strip()
+)
+for key in ("user.email",):
+    res = subprocess.run(["git", "config", "--get", key], capture_output=True, text=True)
+    email = res.stdout.strip().lower()
+    if any(email.endswith("@" + dom) for dom in blocked_domains):
+        print(
+            "✗ Public-repo identity check failed: configured git user.email uses a "
+            "blocked work domain. Set a public or GitHub noreply email before pushing.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+PY
+
+echo "pre-push: ruff · design/OpenSpec · relay · pytest (EN)…"
+uv run ruff check src tests scripts
+./scripts/check-design.sh
+if [ -d relay/node_modules ]; then
+  ( cd relay && npm test )
+fi
+uv run pytest -q
+echo "✓ pre-push checks passed."

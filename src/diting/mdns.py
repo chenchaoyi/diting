@@ -21,9 +21,8 @@ import asyncio
 import json
 import logging
 import re
-import threading
 import time as _time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Mapping

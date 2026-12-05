@@ -19,7 +19,6 @@ See `openspec/changes/startup-splash/` for the full design + spec.
 
 from __future__ import annotations
 
-import sys
 import time
 from contextlib import contextmanager
 from typing import Callable, Iterator, Sequence
@@ -89,7 +88,7 @@ def run_with_splash(
     decision and capture output deterministically.
     """
     console = console or Console()
-    if not console.is_terminal:
+    if not console.is_terminal or console.is_dumb_terminal:
         return _run_tier_c(steps, console)
     if console.size.width < _NARROW_THRESHOLD_COLS:
         return _run_tier_b(steps, console)
@@ -137,7 +136,7 @@ def _run_tier_b(
     results: list[bool] = []
     pending_exc: BaseException | None = None
     statuses: list[str] = ["pending"] * len(steps)
-    for i, (label, fn) in enumerate(steps):
+    for i, (_label, fn) in enumerate(steps):
         statuses[i] = "running"
         _render_narrow_status(console, steps, statuses)
         if pending_exc is not None:

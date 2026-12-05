@@ -1,7 +1,7 @@
 # anomaly-watchdog Specification
 
 ## Purpose
-TBD - created by archiving change anomaly-watchdog. Update Purpose after archive.
+macOS Notification Centre alerting and per-event silence/cooldown throttling for high-confidence wireless anomalies.
 ## Requirements
 ### Requirement: `--notify` SHALL raise a macOS Notification Centre alert for every anomaly event type
 With `--notify` set on either `diting monitor` or the default TUI subcommand `diting`, the running process SHALL raise a macOS Notification Centre alert for each of the three anomaly event types — `rf_stir`, `latency_spike`, `loss_burst` — subject to the per-event severity gate and the silence-window debounce defined in subsequent Requirements. The JSONL event stream (emitted by `monitor` to stdout / `--out`, or by the TUI when `--log` is set) SHALL NOT be filtered by the watchdog; only the OS-notification side-effect is debounced. Both entry points SHALL use the same shared watchdog module so behaviour is identical from the user's perspective.

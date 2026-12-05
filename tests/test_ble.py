@@ -2006,7 +2006,7 @@ def test_cluster_disabled_via_env_restores_per_identifier_semantics():
     """`enable_cluster_merger=False` makes every identifier graduation
     fire its own seen and every TTL eviction fire its own left."""
     from datetime import timedelta
-    from diting.events import BLEDeviceLeftEvent, BLEDeviceSeenEvent
+    from diting.events import BLEDeviceSeenEvent
 
     poller = BLEPoller("/fake", ttl_s=30.0, presence_gate_s=0.0,
                        enable_cluster_merger=False)
