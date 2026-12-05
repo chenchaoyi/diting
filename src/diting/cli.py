@@ -736,6 +736,7 @@ def _run_analyze(args: list[str]) -> None:
     # goes to stderr so stdout stays pure JSON. `chrome` is the stream
     # for any human prose.
     chrome = sys.stderr if json_mode else sys.stdout
+    anonymizer = analyze.Anonymizer() if anonymize else None
 
     if for_llm:
         # One self-contained file (prompt + report) + clipboard by default,
@@ -764,7 +765,6 @@ def _run_analyze(args: list[str]) -> None:
             sys.exit(2)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
-        anonymizer = analyze.Anonymizer() if anonymize else None
         doc = analyze.build_llm_document(
             report, anonymizer=anonymizer, raw_attached=raw,
         )
@@ -845,11 +845,32 @@ def _run_analyze(args: list[str]) -> None:
     if json_mode:
         import json as _json
         print(_json.dumps(
-            analyze.report_to_dict(report), ensure_ascii=False,
+            analyze.report_to_dict(report, anonymizer=anonymizer),
+            ensure_ascii=False,
         ))
+        if anonymizer is not None and not for_llm:
+            mapping = anonymizer.mapping()
+            if mapping:
+                print(file=sys.stderr)
+                print(t(
+                    "anonymization mapping "
+                    "(keep this private — do NOT paste):",
+                ), file=sys.stderr)
+                for handle, original in mapping:
+                    print(f"  {handle} ↔ {original}", file=sys.stderr)
         return
 
-    print(analyze.render(report), end="")
+    print(analyze.render(report, anonymizer=anonymizer), end="")
+    if anonymizer is not None:
+        mapping = anonymizer.mapping()
+        if mapping:
+            print()
+            print(t(
+                "anonymization mapping "
+                "(keep this private — do NOT paste):",
+            ))
+            for handle, original in mapping:
+                print(f"  {handle} ↔ {original}")
 
 
 # ---------- entry ----------

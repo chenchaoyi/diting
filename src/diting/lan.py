@@ -1199,11 +1199,17 @@ class LANInventoryPoller:
             if not self._upnp_fetch_enabled:
                 return results
             # Enrich each response with friendlyName + modelName
-            # via the LOCATION fetch. Concurrent, fail-soft.
+            # via the LOCATION fetch. Bounded concurrency, source-IP pinned,
+            # fail-soft.
+            upnp_sem = asyncio.Semaphore(_lp._UPNP_FETCH_CONCURRENCY)
+
             async def _enrich(ip: str, r: _lp.SSDPResponse) -> tuple[
                 str, _lp.SSDPResponse,
             ]:
-                friendly, model = await _lp.fetch_upnp_location(r.location)
+                async with upnp_sem:
+                    friendly, model = await _lp.fetch_upnp_location(
+                        r.location, expected_ip=ip,
+                    )
                 from dataclasses import replace as _replace
                 return ip, _replace(r, friendly_name=friendly, model_name=model)
             try:

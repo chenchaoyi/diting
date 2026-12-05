@@ -146,6 +146,63 @@ def test_default_state_path_env_override(monkeypatch, tmp_path):
     assert state_mod.default_state_path() == target
 
 
+def test_next_seq_does_not_overwrite_concurrent_camera_enabled(tmp_path):
+    """Process A calling next_seq() must not clobber camera_enabled written
+    by process B into diting-companion.json."""
+    import stat
+
+    path = tmp_path / "diting-companion.json"
+    st_a = PairingState.generate("https://relay.example")
+    st_a.save(path)
+
+    # Process B reloads and enables remote camera.
+    st_b = load_state(path)
+    assert st_b is not None and st_b.camera_enabled is False
+    st_b.camera_enabled = True
+    st_b.save(path)
+
+    # Process A still holds stale camera_enabled=False and advances seq.
+    assert st_a.camera_enabled is False
+    assert st_a.next_seq(path) == 1
+    assert st_a.next_seq(path) == 2
+
+    reloaded = load_state(path)
+    assert reloaded is not None
+    assert reloaded.camera_enabled is True
+    assert reloaded.last_seq == 2
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(state_mod.seq_path_for(path).stat().st_mode) == 0o600
+
+
+def test_seq_cursor_ignores_stale_channel_after_repair(tmp_path):
+    path = tmp_path / "diting-companion.json"
+    first = PairingState.generate("https://relay.example")
+    first.save(path)
+    assert first.next_seq(path) == 1
+    assert first.next_seq(path) == 2
+
+    # Re-pair creates a brand new channel — stale .seq cursor must not leak.
+    second = PairingState.generate("https://relay.example")
+    second.save(path)
+    reloaded = load_state(path)
+    assert reloaded is not None
+    assert reloaded.channel == second.channel
+    assert reloaded.last_seq == 0
+    assert reloaded.next_seq(path) == 1
+
+
+def test_clear_state_removes_seq_cursor(tmp_path):
+    path = tmp_path / "diting-companion.json"
+    st = PairingState.generate("https://relay.example")
+    st.save(path)
+    st.next_seq(path)
+    seq_path = state_mod.seq_path_for(path)
+    assert seq_path.exists()
+    assert clear_state(path) is True
+    assert not path.exists()
+    assert not seq_path.exists()
+
+
 # ---------- push policy ----------
 
 def test_policy_skips_non_pushable_types():

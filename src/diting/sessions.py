@@ -23,6 +23,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .paths import atomic_write_text, ensure_private_dir
+
 _NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
@@ -60,8 +62,9 @@ class SessionStore:
         return self.captures_dir / f"{name}.jsonl"
 
     def _ensure_dirs(self) -> None:
-        self.sessions_dir.mkdir(parents=True, exist_ok=True)
-        self.captures_dir.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self._root, mode=0o700)
+        ensure_private_dir(self.sessions_dir, mode=0o700)
+        ensure_private_dir(self.captures_dir, mode=0o700)
 
     # ---------- record CRUD ----------
 
@@ -74,8 +77,10 @@ class SessionStore:
 
     def write_record(self, rec: dict) -> None:
         self._ensure_dirs()
-        self._record_path(rec["name"]).write_text(
-            json.dumps(rec, ensure_ascii=False, indent=2)
+        atomic_write_text(
+            self._record_path(rec["name"]),
+            json.dumps(rec, ensure_ascii=False, indent=2),
+            mode=0o600,
         )
 
     def read_record(self, name: str) -> dict | None:

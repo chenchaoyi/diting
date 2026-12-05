@@ -2,7 +2,9 @@
 
 ## Purpose
 Background capture session lifecycle management (`diting capture start|list|status|stop|tail`) and on-disk session metadata under `~/.diting/`.
+
 ## Requirements
+
 ### Requirement: `capture start` SHALL launch a detached named session and return immediately
 
 `diting capture start --name N` SHALL spawn a detached `diting stream` for the
@@ -127,3 +129,9 @@ unchanged. Tailing an unknown session SHALL exit 1 with a stderr message.
 - **WHEN** the user runs `diting capture tail --name nightwatch -n 50 | jq 'select(.type=="roam")'`
 - **THEN** jq parses every line; nothing breaks the pipeline
 
+### Requirement: Managed session directories and records SHALL enforce `0700`/`0600` permissions
+`SessionStore` SHALL create its state directories (`_root`, `sessions`, `captures`) with mode `0700` and atomically write session JSON records with mode `0600`.
+
+#### Scenario: Session store creates private directories and records
+- **WHEN** `SessionStore.write_record()` persists a new capture session
+- **THEN** `sessions/` and `captures/` have mode `0700` and the session record JSON has mode `0600`

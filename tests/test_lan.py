@@ -1987,3 +1987,47 @@ def test_poller_does_not_re_emit_seen_for_known_mac(monkeypatch):
     seen2 = [e for e in second if isinstance(e, LANHostSeenEvent)]
     assert len(seen1) == 1
     assert seen2 == []
+
+
+def test_ssdp_phase_passes_expected_ip_and_bounds_concurrency(monkeypatch):
+    """_run_active_probes passes each SSDP reply's source IP as expected_ip
+    and bounds concurrent UPnP fetches via a semaphore."""
+    from diting import lan_probes as lp
+
+    poller = LANInventoryPoller(connection_provider=lambda: None)
+    seen_expected_ips: dict[str, str | None] = {}
+    in_flight = 0
+    peak_in_flight = 0
+
+    async def _fake_nbns(_targets):
+        return {}
+
+    async def _fake_ssdp():
+        return {
+            f"192.168.1.{i}": lp.SSDPResponse(
+                ip=f"192.168.1.{i}",
+                server="UPnP/1.0",
+                location=f"http://192.168.1.{i}:1900/desc.xml",
+                usn=None,
+                st=None,
+            )
+            for i in range(1, 25)
+        }
+
+    async def _fake_fetch(url, *, expected_ip=None, **_kw):
+        nonlocal in_flight, peak_in_flight
+        in_flight += 1
+        peak_in_flight = max(peak_in_flight, in_flight)
+        seen_expected_ips[url] = expected_ip
+        await asyncio.sleep(0.01)
+        in_flight -= 1
+        return "TV", "ModelX"
+
+    monkeypatch.setattr(lp, "probe_nbns", _fake_nbns)
+    monkeypatch.setattr(lp, "probe_ssdp", _fake_ssdp)
+    monkeypatch.setattr(lp, "fetch_upnp_location", _fake_fetch)
+
+    asyncio.run(poller._run_active_probes(conn=_make_conn()))
+    assert len(seen_expected_ips) == 24
+    assert seen_expected_ips["http://192.168.1.7:1900/desc.xml"] == "192.168.1.7"
+    assert peak_in_flight <= lp._UPNP_FETCH_CONCURRENCY

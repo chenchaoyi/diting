@@ -989,3 +989,39 @@ def test_scrub_event_maps_identifiers_keeps_public_ip():
     assert out["name"].startswith("NAME_")
     assert out["vendor"] == "Acme"                # not identifying
     assert ev["mac"] == "de:ad:be:ef:00:01"       # input not mutated
+
+
+def test_analyze_plain_and_json_honor_anonymize(tmp_path, capsys, monkeypatch):
+    """`--anonymize` must redact identifiers in plain stdout and `--json`
+    modes as well, not only `--for-llm`."""
+    import json as _json
+
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
+    log = tmp_path / "diting-priv.jsonl"
+    log.write_text(
+        '{"type":"link_state","state":"associated","ts":"2026-05-07T22:00:00+00:00",'
+        '"bssid":"aa:bb:cc:dd:ee:01","ssid":"SecretNet"}\n'
+        '{"type":"network_change","ts":"2026-05-07T22:01:00+00:00",'
+        '"previous_router_ip":"192.168.1.1","new_router_ip":"10.0.0.1"}\n'
+    )
+
+    # Plain terminal mode with --anonymize
+    cli._run_analyze([str(log), "--anonymize"])
+    plain_out = capsys.readouterr().out
+    report_body, _, mapping_part = plain_out.partition("anonymization mapping")
+    assert "SecretNet" not in report_body
+    assert "aa:bb:cc:dd:ee:01" not in report_body
+    assert "192.168.1.1" not in report_body
+    assert "SSID_1" in report_body
+    assert "SecretNet" in mapping_part
+
+    # --json mode with --anonymize: stdout stays pure JSON, mapping on stderr
+    cli._run_analyze([str(log), "--json", "--anonymize"])
+    captured = capsys.readouterr()
+    parsed = _json.loads(captured.out)
+    assert parsed["associations"] == [{"ssid": "SSID_1", "bssid": "AP_1"}]
+    assert "SecretNet" not in captured.out
+    assert "192.168.1.1" not in captured.out
+    assert "SecretNet" in captured.err

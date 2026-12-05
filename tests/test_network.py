@@ -262,16 +262,11 @@ def test_load_inventory_top_level_must_be_mapping(tmp_path):
 # --- config path resolution -----------------------------------------
 
 
-def test_default_config_path_is_cwd_relative():
-    """The default lives next to the executed command, not in $HOME.
-    Driven by user feedback that ``mkdir -p ~/.config/diting`` and
-    copying the example into a hidden directory was unnecessarily
-    fiddly for a personal CLI tool that is most often run from inside
-    its cloned repo. Returning a relative ``Path('aps.yaml')`` resolves
-    against CWD at lookup time, so ``cd /repo && diting`` finds the
-    file next to the example template without ceremony.
-    """
-    assert default_config_path() == Path("aps.yaml")
+def test_default_config_path_uses_config_dir(monkeypatch, tmp_path):
+    """Default AP inventory path lives under ``~/.config/diting/aps.yaml``
+    (overridable via ``DITING_CONFIG_DIR`` / ``XDG_CONFIG_HOME``)."""
+    monkeypatch.setenv("DITING_CONFIG_DIR", str(tmp_path / "cfg"))
+    assert default_config_path() == tmp_path / "cfg" / "aps.yaml"
 
 
 def test_resolve_config_path_env_override_wins(monkeypatch):
@@ -283,14 +278,27 @@ def test_resolve_config_path_env_override_wins(monkeypatch):
     assert resolved == Path("~/custom/aps.yaml").expanduser()
 
 
-def test_resolve_config_path_no_env_falls_through_to_default(monkeypatch):
-    """With the env var unset, resolution returns whatever
-    :func:`default_config_path` produces — currently ``./aps.yaml``.
-    Pinning this contract here so future refactors of the default
-    cannot silently drift away from the env-override path.
-    """
+def test_resolve_config_path_no_env_falls_through_to_default(
+    monkeypatch, tmp_path,
+):
+    """With the env var unset and no legacy CWD file, resolution returns
+    :func:`default_config_path`."""
     monkeypatch.delenv("DITING_INVENTORY", raising=False)
+    monkeypatch.setenv("DITING_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.chdir(tmp_path)
     assert resolve_config_path() == default_config_path()
+
+
+def test_resolve_config_path_falls_back_to_legacy_cwd_file(
+    monkeypatch, tmp_path,
+):
+    """Existing ``./aps.yaml`` in CWD still loads when the config-dir file
+    does not exist yet."""
+    monkeypatch.delenv("DITING_INVENTORY", raising=False)
+    monkeypatch.setenv("DITING_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "aps.yaml").write_text("aps: []\n", encoding="utf-8")
+    assert resolve_config_path() == Path("aps.yaml")
 
 
 # ---- AP vendor lookup ----

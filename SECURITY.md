@@ -14,9 +14,9 @@ the companion relay (`relay/`) and macOS helper (`helper/`). The rule is simple:
 | Kind | Home | Rotation / handling |
 |---|---|---|
 | Cloudflare Worker APNs credentials (`APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`) | Worker encrypted secret store | `cd relay && npx wrangler secret put <NAME> && npm run deploy` |
-| Desktop companion channel key (`key_b64`) | Local `diting-companion.json` (git-ignored, `0600`) | Run `diting companion unpair` + `diting companion pair` (rotates channel & key) |
-| Personal AP inventory / scene pins / familiarity DB | Local `aps.yaml`, `scenes.yaml`, `diting-familiarity.json` (git-ignored) | Never commit; edit `*.example.*` templates instead |
-| Wireless captures & LLM exports | Local `diting-*.jsonl`, `diting-analysis-for-llm-*.md`, `/tmp/` (git-ignored) | Scrub with `--anonymize` before sharing with third-party LLMs |
+| Desktop companion channel key (`key_b64`) & cursor | `~/.config/diting/diting-companion.json` + `.seq` (`0600` in `0700` dir; legacy `./diting-companion.json` fallback) | Run `diting companion unpair` + `diting companion pair` (rotates channel & key) |
+| Personal AP inventory / scene pins / familiarity DB | `~/.config/diting/{aps.yaml,scenes.yaml,diting-familiarity.json}` (`0600` for store; legacy CWD fallback) | Never commit; edit `*.example.*` templates instead |
+| Wireless captures & LLM exports | Local `diting-*.jsonl` (`0600`), `~/.diting/` (`0700`/`0600`), `diting-analysis-for-llm-*.md` (git-ignored) | Scrub with `--anonymize` (supported in `--for-llm`, `--json`, and plain stdout) before sharing |
 | macOS Wi-Fi passwords (for `join` action) | macOS login Keychain (`.userPresence` ACL) | Managed by Keychain Access; helper passes password via `0600` temp file and deletes immediately |
 
 Never put tokens or private keys in `relay/wrangler.jsonc` `"vars"` — that file
@@ -31,6 +31,10 @@ is committed in plaintext.
   checks author/committer email identity before pushing to a public remote.
 - **Blind relay contract**: the relay stores only ciphertext envelopes and
   hashes of derived bearer tokens (`sha256(HMAC(key, ...))`).
+- **Active LAN probe guards**: UPnP `LOCATION` fetches enforce `http`/`https`
+  only, literal RFC 1918 IPv4 pinned to the SSDP sender IP, no redirects or
+  proxies, and reject XML `<!DOCTYPE`/`<!ENTITY` declarations; NBNS responses
+  require matching source IP and transaction ID.
 
 ## If a secret ever lands in a commit
 

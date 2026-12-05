@@ -16,6 +16,7 @@ event shapes rather than buried in the rendering code.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import statistics
@@ -1592,6 +1593,30 @@ def _scaled_loss_pct(report: Report) -> float | None:
 
 _RFC1918_PREFIXES = ("10.", "192.168.")
 _RFC1918_172 = tuple(f"172.{n}." for n in range(16, 32))
+_IPV4_SENSITIVE_NETS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("100.64.0.0/10"),  # RFC 6598 CGNAT / Tailscale
+    ipaddress.IPv4Network("169.254.0.0/16"),  # link-local
+)
+_PUBLIC_DNS_IPV6_NETS = (
+    ipaddress.IPv6Network("2606:4700:4700::/48"),  # Cloudflare DNS
+    ipaddress.IPv6Network("2001:4860:4860::/48"),  # Google DNS
+    ipaddress.IPv6Network("2620:fe::/48"),         # Quad9
+    ipaddress.IPv6Network("2400:3200::/32"),       # AliDNS
+)
+
+_MAC_IN_TEXT_RE = re.compile(
+    r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:])"
+)
+_IPV4_IN_TEXT_RE = re.compile(
+    r"(?<![0-9.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9])(?!\.[0-9])"
+)
+_IPV6_IN_TEXT_RE = re.compile(
+    r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}"
+    r"(?:%[A-Za-z0-9_.-]+)?(?![0-9A-Fa-f:])"
+)
 
 
 def _is_rfc1918(ip: str) -> bool:
@@ -1603,6 +1628,33 @@ def _is_rfc1918(ip: str) -> bool:
     if ip.startswith(_RFC1918_172):
         return True
     return False
+
+
+def _is_sensitive_ip(ip: str) -> bool:
+    """True iff `ip` should be redacted by `--anonymize`.
+
+    Covers RFC 1918, CGNAT (100.64.0.0/10), IPv4 link-local (169.254.0.0/16),
+    and identifying IPv6 addresses (link-local, ULA, ISP-delegated global
+    unicast, IPv4-mapped sensitive addresses). Well-known public DNS
+    addresses (1.1.1.1, 8.8.8.8, 114.114.114.114, 2606:4700:4700::1111, …)
+    and loopback/unspecified pass through verbatim.
+    """
+    if not isinstance(ip, str) or not ip:
+        return False
+    raw = ip.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return _is_rfc1918(ip)
+    if isinstance(addr, ipaddress.IPv4Address):
+        return any(addr in net for net in _IPV4_SENSITIVE_NETS)
+    if addr.ipv4_mapped is not None:
+        return any(addr.ipv4_mapped in net for net in _IPV4_SENSITIVE_NETS)
+    if addr.is_loopback or addr.is_unspecified:
+        return False
+    if any(addr in net for net in _PUBLIC_DNS_IPV6_NETS):
+        return False
+    return True
 
 
 class Anonymizer:
@@ -1628,6 +1680,7 @@ class Anonymizer:
         "host": "HOST",
         "ble": "BLE",
         "mac": "MAC",
+        "location": "LOC",
         # `name` is only used when scrubbing a raw event log (--raw
         # --anonymize): BLE / device advertised names can be PII
         # ("ccy's iPhone"). The aggregated report never surfaces raw
@@ -1639,16 +1692,19 @@ class Anonymizer:
         self._maps: dict[str, dict[str, str]] = {k: {} for k in self._PREFIXES}
         self._counters: dict[str, int] = {k: 0 for k in self._PREFIXES}
 
+    def _format_handle(self, kind: str, index: int, original: str) -> str:
+        return f"{self._PREFIXES[kind]}_{index}"
+
     def map(self, kind: str, value: str | None) -> str | None:
         """Return the stable handle for `value` of the given `kind`.
 
         `None` returns `None`. Empty string returns empty string.
-        IP `kind` skips public IPs (returns them unchanged) so
-        `8.8.8.8` / `1.1.1.1` survive verbatim in the report.
+        IP `kind` skips public DNS/non-sensitive IPs (returns them
+        unchanged) so `8.8.8.8` / `1.1.1.1` survive verbatim in the report.
         """
         if value is None or value == "":
             return value
-        if kind == "ip" and not _is_rfc1918(value):
+        if kind == "ip" and not _is_sensitive_ip(value):
             return value
         if kind not in self._maps:
             return value
@@ -1656,9 +1712,66 @@ class Anonymizer:
         if value in bucket:
             return bucket[value]
         self._counters[kind] += 1
-        handle = f"{self._PREFIXES[kind]}_{self._counters[kind]}"
+        handle = self._format_handle(kind, self._counters[kind], value)
         bucket[value] = handle
         return handle
+
+    def scrub_text(self, text: str) -> str:
+        """Redact sensitive identifiers embedded inside free-form prose
+        (e.g. heuristic insight titles/details/TODOs)."""
+        if not text:
+            return text
+
+        def _repl_mac(m: re.Match[str]) -> str:
+            tok = m.group(0)
+            low = tok.lower()
+            if low in self._maps["bssid"]:
+                return self._maps["bssid"][low]
+            if tok in self._maps["bssid"]:
+                return self._maps["bssid"][tok]
+            if low in self._maps["mac"]:
+                return self._maps["mac"][low]
+            if tok in self._maps["mac"]:
+                return self._maps["mac"][tok]
+            return self.map("bssid", low) or tok
+
+        def _repl_ipv4(m: re.Match[str]) -> str:
+            tok = m.group(0)
+            return self.map("ip", tok) or tok
+
+        def _repl_ipv6(m: re.Match[str]) -> str:
+            tok = m.group(0)
+            if ":" not in tok:
+                return tok
+            raw = tok.split("%", 1)[0]
+            try:
+                ipaddress.IPv6Address(raw)
+            except ValueError:
+                return tok
+            return self.map("ip", tok) or tok
+
+        out = _MAC_IN_TEXT_RE.sub(_repl_mac, text)
+        out = _IPV4_IN_TEXT_RE.sub(_repl_ipv4, out)
+        out = _IPV6_IN_TEXT_RE.sub(_repl_ipv6, out)
+
+        # Also redact any previously mapped non-IP/MAC strings (SSIDs,
+        # hostnames, room locations, device names, BLE ids), longest first.
+        pairs: list[tuple[str, str]] = []
+        for kind in ("ssid", "host", "location", "name", "ble"):
+            for orig, handle in self._maps[kind].items():
+                if orig:
+                    pairs.append((orig, handle))
+        pairs.sort(key=lambda kv: len(kv[0]), reverse=True)
+        for orig, handle in pairs:
+            if len(orig) <= 3 and orig.isascii() and orig.isalnum():
+                out = re.sub(
+                    rf"(?<![A-Za-z0-9_]){re.escape(orig)}(?![A-Za-z0-9_])",
+                    handle,
+                    out,
+                )
+            else:
+                out = out.replace(orig, handle)
+        return out
 
     def mapping(self) -> list[tuple[str, str]]:
         """Flat ordered list of `(handle, original)` pairs for the
@@ -1876,15 +1989,22 @@ def render_markdown(
         lines.append("## 逐会话启发式洞察" if zh else "## Per-session heuristic insights")
         lines.append("")
         for ins in report.insights:
-            lines.append(f"### {ins.title}")
+            title = a.scrub_text(ins.title) if a is not None else ins.title
+            detail = a.scrub_text(ins.detail) if a is not None else ins.detail
+            todo = (
+                a.scrub_text(ins.todo)
+                if (a is not None and ins.todo)
+                else ins.todo
+            )
+            lines.append(f"### {title}")
             lines.append("")
             lines.append(f"**严重度：** {ins.severity}" if zh else f"**Severity:** {ins.severity}")
             lines.append("")
-            for line in ins.detail.splitlines() or [""]:
+            for line in detail.splitlines() or [""]:
                 lines.append(line)
-            if ins.todo:
+            if todo:
                 lines.append("")
-                lines.append(f"**待办：** {ins.todo}" if zh else f"**TODO:** {ins.todo}")
+                lines.append(f"**待办：** {todo}" if zh else f"**TODO:** {todo}")
             lines.append("")
 
     # ---- Cross-session blocks
@@ -2457,9 +2577,8 @@ def build_llm_document(
 
 
 # Every event field that can carry PII, grouped by Anonymizer `kind`.
-# Mirrors scripts/scrub_capture.py so a scrubbed raw log leaks nothing the
-# committable-fixture scrubber would catch; shared values reuse the briefing's
-# handles (same Anonymizer instance). `vendor` / `category` / magnitudes /
+# Single source of truth shared by `--raw --anonymize` and
+# `scripts/scrub_capture.py`. `vendor` / `category` / magnitudes /
 # timestamps / event-type names pass through (not identifying).
 _SCRUB_FIELDS: dict[str, tuple[str, ...]] = {
     "ssid": ("ssid", "previous_ssid", "new_ssid"),
@@ -2471,32 +2590,67 @@ _SCRUB_FIELDS: dict[str, tuple[str, ...]] = {
     "host": ("host", "hostname", "bonjour_name"),
     "ble": ("identifier",),
     "mac": ("mac",),
-    "name": ("name",),  # BLE / device advertised names can be PII
+    "location": ("location", "previous_location", "new_location"),
+    "name": ("name", "nbns_name", "upnp_friendly_name"),
 }
+
+_DETAIL_SAFE_KEYS = frozenset({
+    "vendor", "known_vendor", "new_vendor", "previous_vendor",
+    "category", "was", "now", "code", "severity", "mode",
+    "confidence", "state", "kind", "security",
+})
+
+
+def _scrub_mapping(
+    obj: dict[str, Any], anonymizer: "Anonymizer", *, scrub_free_text: bool = False,
+) -> dict[str, Any]:
+    out = dict(obj)
+    mapped_keys: set[str] = set()
+    for kind, fields in _SCRUB_FIELDS.items():
+        for f in fields:
+            mapped_keys.add(f)
+            val = out.get(f)
+            if isinstance(val, str) and val:
+                out[f] = anonymizer.map(kind, val)
+    for list_field in ("addresses", "addrs"):
+        mapped_keys.add(list_field)
+        addrs = out.get(list_field)
+        if isinstance(addrs, list):
+            out[list_field] = [
+                anonymizer.map("ip", a) if isinstance(a, str) else a
+                for a in addrs
+            ]
+    if scrub_free_text:
+        for k, v in list(out.items()):
+            if k in mapped_keys or k in _DETAIL_SAFE_KEYS:
+                continue
+            if isinstance(v, str) and v:
+                out[k] = anonymizer.scrub_text(v)
+            elif isinstance(v, dict):
+                out[k] = _scrub_mapping(v, anonymizer, scrub_free_text=True)
+    return out
 
 
 def scrub_event(ev: dict[str, Any], anonymizer: "Anonymizer") -> dict[str, Any]:
     """Return a copy of a JSONL event with identifying fields replaced by the
-    anonymizer's stable handles. RFC1918-only for IPs (the anonymizer enforces
-    the policy; public IPs / vendor / category / magnitudes / timestamps pass
-    through). Also scrubs any `addrs` IP list. Used to write a scrubbed raw log
-    under `--raw --anonymize`."""
-    out = dict(ev)
-    for kind, fields in _SCRUB_FIELDS.items():
-        for f in fields:
-            val = out.get(f)
-            if isinstance(val, str) and val:
-                out[f] = anonymizer.map(kind, val)
-    addrs = out.get("addrs")
-    if isinstance(addrs, list):
-        out["addrs"] = [
-            anonymizer.map("ip", a) if isinstance(a, str) else a
-            for a in addrs
-        ]
+    anonymizer's stable handles. Sensitive IPs (RFC1918, CGNAT, link-local,
+    identifying IPv6) are mapped while public DNS IPs, vendor, category,
+    magnitudes, and timestamps pass through. Scrubs both `addresses` and
+    `addrs` IP lists, `location`, and nested `insight.detail` payloads."""
+    out = _scrub_mapping(ev, anonymizer)
+    detail = out.get("detail")
+    if isinstance(detail, dict):
+        out["detail"] = _scrub_mapping(detail, anonymizer, scrub_free_text=True)
+    elif isinstance(detail, str) and detail:
+        out["detail"] = anonymizer.scrub_text(detail)
     return out
 
 
-def report_to_dict(report: Report) -> dict[str, Any]:
+def report_to_dict(
+    report: Report,
+    *,
+    anonymizer: "Anonymizer | None" = None,
+) -> dict[str, Any]:
     """Machine-readable view of a Report for `diting analyze --json`.
 
     Locale-stable English keys (an agent parses keys, never prose),
@@ -2505,6 +2659,16 @@ def report_to_dict(report: Report) -> dict[str, Any]:
     temporal / population / coincidence aggregates, and the insights.
     None-valued aggregates are emitted as null so the shape is stable.
     """
+    a = anonymizer
+
+    def _ax(kind: str, val: str | None) -> str | None:
+        return a.map(kind, val) if a is not None else val
+
+    def _txt(val: str | None) -> str | None:
+        if val is None or a is None:
+            return val
+        return a.scrub_text(val)
+
     def _dwell(d: "DwellSummary | None") -> "dict | None":
         if d is None:
             return None
@@ -2541,7 +2705,8 @@ def report_to_dict(report: Report) -> dict[str, Any]:
         "total_events": report.total_events,
         "counts_by_type": dict(report.counts_by_type),
         "associations": [
-            {"ssid": s, "bssid": b} for s, b in report.associations
+            {"ssid": _ax("ssid", s), "bssid": _ax("bssid", b)}
+            for s, b in report.associations
         ],
         "roams": report.roams,
         "band_switches": report.band_switches,
@@ -2559,7 +2724,8 @@ def report_to_dict(report: Report) -> dict[str, Any]:
             "max_pct": report.loss_burst_max_pct,
         },
         "network_changes": [
-            {"previous": p, "new": n} for p, n in report.network_changes
+            {"previous": _ax("ip", p), "new": _ax("ip", n)}
+            for p, n in report.network_changes
         ],
         "temporal": {
             "ble_dwell": _dwell(report.ble_dwell),
@@ -2577,8 +2743,10 @@ def report_to_dict(report: Report) -> dict[str, Any]:
         },
         "insights": [
             {
-                "severity": i.severity, "title": i.title,
-                "detail": i.detail, "todo": i.todo,
+                "severity": i.severity,
+                "title": _txt(i.title),
+                "detail": _txt(i.detail),
+                "todo": _txt(i.todo),
             }
             for i in report.insights
         ],
@@ -2592,8 +2760,8 @@ def report_to_dict(report: Report) -> dict[str, Any]:
         ),
         "connection_quality": (
             {
-                "ssid": report.connection_quality.ssid,
-                "bssid": report.connection_quality.bssid,
+                "ssid": _ax("ssid", report.connection_quality.ssid),
+                "bssid": _ax("bssid", report.connection_quality.bssid),
                 "security": report.connection_quality.security,
                 "channel": report.connection_quality.channel,
                 "channel_band": report.connection_quality.channel_band,
@@ -2618,11 +2786,20 @@ def report_to_dict(report: Report) -> dict[str, Any]:
     }
 
 
-def render(report: Report) -> str:
+def render(
+    report: Report,
+    *,
+    anonymizer: "Anonymizer | None" = None,
+) -> str:
     """Format the report as a multi-line string suitable for
     plain stdout. Keeps to ASCII art so it stays grep-friendly
     in pipes; no terminal-specific colour codes.
     """
+    a = anonymizer
+
+    def _ax(kind: str, val: str | None) -> str | None:
+        return a.map(kind, val) if a is not None else val
+
     lines: list[str] = []
     header_path = report.path or "(stdin)"
     if len(report.source_paths) > 1:
@@ -2690,7 +2867,8 @@ def render(report: Report) -> str:
     if report.associations:
         ssid, bssid = report.associations[-1]
         lines.append(t("Latest association: {ssid} @ {bssid}",
-                       ssid=ssid or "?", bssid=bssid or "?"))
+                       ssid=_ax("ssid", ssid) or "?",
+                       bssid=_ax("bssid", bssid) or "?"))
     if report.roams:
         lines.append(t(
             "Roam events: {n}  (band switch {b} / inter-AP {i})",
@@ -2726,7 +2904,9 @@ def render(report: Report) -> str:
                 report.stir_locations.items(),
                 key=lambda kv: kv[1], reverse=True,
             )[:3]
-            joined = ", ".join(f"{k}({v})" for k, v in top)
+            joined = ", ".join(
+                f"{_ax('location', k) or k}({v})" for k, v in top
+            )
             lines.append("  " + pad_cells(t("locations:"), 13) + joined)
         lines.append("")
 
@@ -2759,11 +2939,18 @@ def render(report: Report) -> str:
             marker = {"warn": "[!]", "note": "[*]", "info": "[i]"}.get(
                 ins.severity, "[i]",
             )
-            lines.append(f"{marker} {ins.title}")
-            for line in ins.detail.splitlines() or [""]:
+            title = a.scrub_text(ins.title) if a is not None else ins.title
+            detail = a.scrub_text(ins.detail) if a is not None else ins.detail
+            todo = (
+                a.scrub_text(ins.todo)
+                if (a is not None and ins.todo)
+                else ins.todo
+            )
+            lines.append(f"{marker} {title}")
+            for line in detail.splitlines() or [""]:
                 lines.append(f"    {line}")
-            if ins.todo:
-                lines.append("    " + t("TODO: ") + ins.todo)
+            if todo:
+                lines.append("    " + t("TODO: ") + todo)
             lines.append("")
     else:
         lines.append(t(
@@ -2777,10 +2964,12 @@ def render(report: Report) -> str:
         lines.extend(_render_temporal(report))
         lines.extend(_render_hour_of_day(report.hour_of_day))
         lines.extend(_render_day_x_hour(report.day_of_week_x_hour))
-        lines.extend(_render_per_network(report.per_network))
+        lines.extend(_render_per_network(report.per_network, anonymizer=a))
         lines.extend(_render_daily_trend(report.daily_trend))
         if report.top_contributors is not None:
-            lines.extend(_render_top_contributors(report.top_contributors))
+            lines.extend(_render_top_contributors(
+                report.top_contributors, anonymizer=a,
+            ))
 
     # Observability sections render whenever their data is present —
     # independent of the temporal gate, since coverage / quality / neighbors
@@ -2891,18 +3080,35 @@ def _render_day_x_hour(grid: tuple[tuple[int, ...], ...]) -> list[str]:
     return out
 
 
-def _render_per_network(nets: tuple[NetworkAggregate, ...]) -> list[str]:
+def _render_per_network(
+    nets: tuple[NetworkAggregate, ...],
+    *,
+    anonymizer: "Anonymizer | None" = None,
+) -> list[str]:
     if not nets:
         return []
     out: list[str] = []
     out.append(t("Top networks by event volume                 (top 10)"))
     out.append("-" * 60)
     for n in nets[:10]:
+        if anonymizer is not None and n.network_label != "(unknown network)":
+            a_ssid = anonymizer.map("ssid", n.ssid) if n.ssid else None
+            a_bssid = anonymizer.map("bssid", n.bssid) if n.bssid else None
+            if a_ssid and a_bssid:
+                label = f"{a_ssid} ({a_bssid})"
+            elif a_ssid:
+                label = a_ssid
+            elif a_bssid:
+                label = a_bssid
+            else:
+                label = n.network_label
+        else:
+            label = n.network_label
         # Compact per-type breakdown — only show non-zero buckets.
         bd = " · ".join(
             f"{k} {v}" for k, v in sorted(n.counts_by_type.items())
         )
-        out.append(f"  {n.network_label:<30} {n.total:>6} {t('events')}   {bd}")
+        out.append(f"  {label:<30} {n.total:>6} {t('events')}   {bd}")
     out.append("")
     return out
 
@@ -2927,26 +3133,42 @@ def _render_daily_trend(daily: tuple[DailyCount, ...]) -> list[str]:
     return out
 
 
-def _render_top_contributors(top: TopContributors) -> list[str]:
+def _render_top_contributors(
+    top: TopContributors,
+    *,
+    anonymizer: "Anonymizer | None" = None,
+) -> list[str]:
     out: list[str] = []
     out.append(t("Top contributors"))
     out.append("-" * 60)
     if top.bssids:
         out.append(t("  BSSID                              roam+stir"))
         for b in top.bssids:
+            lbl = (
+                anonymizer.map("bssid", b.bssid) or b.label
+                if anonymizer is not None else b.label
+            )
             out.append(
-                f"    {b.label:<32} "
+                f"    {lbl:<32} "
                 f"{b.roam_count + b.stir_count:>6}"
             )
         out.append("")
     if top.ble_identifiers:
         out.append(t("  BLE device                         seen events"))
         for ble in top.ble_identifiers:
-            out.append(f"    {ble.label:<32} {ble.seen_count:>6}")
+            lbl = (
+                anonymizer.map("ble", ble.identifier) or ble.label
+                if anonymizer is not None else ble.label
+            )
+            out.append(f"    {lbl:<32} {ble.seen_count:>6}")
         out.append("")
     if top.lan_hosts:
         out.append(t("  LAN host                           dhcp rotations"))
         for lan in top.lan_hosts:
-            out.append(f"    {lan.label:<32} {lan.rotation_count:>6}")
+            lbl = (
+                anonymizer.map("mac", lan.mac) or lan.label
+                if anonymizer is not None else lan.label
+            )
+            out.append(f"    {lbl:<32} {lan.rotation_count:>6}")
         out.append("")
     return out

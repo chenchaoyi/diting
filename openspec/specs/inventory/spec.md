@@ -8,7 +8,9 @@ device), but each radio / VAP advertises a different BSSID — derived
 from the management MAC by varying the last octet. This module's job
 is the derivation, plus loading the user-supplied `aps.yaml` that
 maps management MACs to friendly location names.
+
 ## Requirements
+
 ### Requirement: AP attribution SHALL try four resolution paths in order
 For each scanned BSSID, `NetworkInventory.resolve(bssid)` SHALL try
 in order:
@@ -84,3 +86,13 @@ analyzer SHALL all use this canonical form.
 - **WHEN** `aps.yaml` has `mgmt: "AA:BB:CC:11:22:53"` and scan returns `aa:bb:cc:11:22:5E`
 - **THEN** the lookup matches (case folded on both sides) and the panel renders `aa:bb:cc:11:22:5e`
 
+### Requirement: Inventory config SHALL default to `~/.config/diting/aps.yaml` with CWD fallback
+When `DITING_INVENTORY` is unset, `resolve_config_path()` SHALL prefer `~/.config/diting/aps.yaml` (respecting `DITING_CONFIG_DIR` / `XDG_CONFIG_HOME`), falling back to an existing `./aps.yaml` in CWD when the config-dir file does not exist.
+
+#### Scenario: Existing CWD aps.yaml still loads when config-dir file is absent
+- **WHEN** `DITING_INVENTORY` is unset, `~/.config/diting/aps.yaml` does not exist, and `./aps.yaml` exists
+- **THEN** `resolve_config_path()` resolves to `./aps.yaml`
+
+#### Scenario: Config-dir aps.yaml wins over CWD aps.yaml
+- **WHEN** both `~/.config/diting/aps.yaml` and `./aps.yaml` exist and `DITING_INVENTORY` is unset
+- **THEN** `resolve_config_path()` resolves to `~/.config/diting/aps.yaml`
