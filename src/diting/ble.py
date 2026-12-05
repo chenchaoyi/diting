@@ -32,6 +32,7 @@ bubbles up.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import re
@@ -328,28 +329,22 @@ def lookup_vendor(company_id: int | None, vendors: dict[int, str]) -> str | None
 # likely to have Apple peripherals connected) plus the major consumer
 # Bluetooth vendors; anything else stays unknown.
 
-_OUIS_PATH = Path(__file__).resolve().parent / "data" / "bluetooth_ouis.json"
+_OUIS_PATH = Path(__file__).resolve().parent / "data" / "wifi_ouis.json"
 _OUIS_MA_M_PATH = (
-    Path(__file__).resolve().parent / "data" / "bluetooth_ouis_ma_m.json"
+    Path(__file__).resolve().parent / "data" / "wifi_ouis_ma_m.json"
 )
 _OUIS_MA_S_PATH = (
-    Path(__file__).resolve().parent / "data" / "bluetooth_ouis_ma_s.json"
+    Path(__file__).resolve().parent / "data" / "wifi_ouis_ma_s.json"
 )
 
 
-def load_ouis(path: Path | None = None) -> dict[str, str]:
-    """Load the bundled IEEE OUI prefix → vendor-name map.
-
-    Keys are normalised to ``aa:bb:cc`` (lower-case, colon-separated 3
-    octets). ``_meta`` is filtered out. A missing / unreadable file
-    yields an empty dict; vendor lookup then falls through to None.
-    """
-    if path is None:
-        path = _OUIS_PATH
-    if not path.is_file():
-        return {}
+@functools.lru_cache(maxsize=16)
+def _load_oui_cached(
+    resolved_path: str, mtime_ns: int, size: int,
+) -> dict[str, str]:
+    del mtime_ns, size  # cache invalidation keys only
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(Path(resolved_path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
     return {
@@ -357,6 +352,26 @@ def load_ouis(path: Path | None = None) -> dict[str, str]:
         for k, v in data.items()
         if k != "_meta" and isinstance(v, str)
     }
+
+
+def load_ouis(path: Path | None = None) -> dict[str, str]:
+    """Load the bundled IEEE OUI prefix → vendor-name map.
+
+    Keys are normalised to ``aa:bb:cc`` (lower-case, colon-separated 3
+    octets). ``_meta`` is filtered out. Results are cached in-process by
+    ``(resolved_path, mtime_ns, size)`` so hot lookup paths never re-parse
+    the multi-megabyte JSON file. A missing / unreadable file yields an
+    empty dict; vendor lookup then falls through to None.
+    """
+    if path is None:
+        path = _OUIS_PATH
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    if not path.is_file():
+        return {}
+    return _load_oui_cached(str(path.resolve()), st.st_mtime_ns, st.st_size)
 
 
 def load_ouis_layered(
@@ -525,12 +540,13 @@ _MEMBER_UUIDS_PATH = (
 )
 
 
-def _load_uuid_table(path: Path) -> dict[str, str]:
-    """Load a 4-char hex-keyed JSON table; ``_meta`` filtered out."""
-    if not path.is_file():
-        return {}
+@functools.lru_cache(maxsize=16)
+def _load_uuid_table_cached(
+    resolved_path: str, mtime_ns: int, size: int,
+) -> dict[str, str]:
+    del mtime_ns, size  # cache invalidation keys only
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(Path(resolved_path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
     return {
@@ -538,6 +554,20 @@ def _load_uuid_table(path: Path) -> dict[str, str]:
         for k, v in data.items()
         if k != "_meta" and isinstance(v, str)
     }
+
+
+def _load_uuid_table(path: Path) -> dict[str, str]:
+    """Load a 4-char hex-keyed JSON table; ``_meta`` filtered out.
+    Cached in-process by ``(resolved_path, mtime_ns, size)``."""
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    if not path.is_file():
+        return {}
+    return _load_uuid_table_cached(
+        str(path.resolve()), st.st_mtime_ns, st.st_size,
+    )
 
 
 def load_gatt_services(path: Path | None = None) -> dict[str, str]:

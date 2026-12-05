@@ -236,37 +236,22 @@ def cluster_label(bssid: str | None) -> str:
 
 # ---- AP vendor lookup (Wi-Fi OUI → manufacturer) ----
 
-import json as _json
-
 _WIFI_OUIS_PATH = (
     Path(__file__).resolve().parent / "data" / "wifi_ouis.json"
 )
 
 
 def load_wifi_ouis(path: Path | None = None) -> dict[str, str]:
-    """Load the bundled Wi-Fi AP OUI → vendor map.
+    """Load the bundled IEEE OUI → vendor map (cached in-process).
 
-    Curated subset of the IEEE OUI registry covering common router
-    and AP vendors (Xiaomi / TP-Link / Cisco / Aruba / Netgear /
-    ASUS / etc.). Missing or unreadable file yields an empty dict
-    so the connection panel falls through to "(unknown)" rather
-    than crashing. Extending the map is a one-file edit; users
-    can drop new ``OUI: name`` entries into the JSON without code
-    changes.
+    Shares the canonical ``wifi_ouis.json`` loader and stat-keyed cache
+    with ``diting.ble.load_ouis``. Missing or unreadable file yields an
+    empty dict so the connection panel falls through to "(unknown)"
+    rather than crashing.
     """
-    if path is None:
-        path = _WIFI_OUIS_PATH
-    if not path.is_file():
-        return {}
-    try:
-        data = _json.loads(path.read_text())
-    except (OSError, _json.JSONDecodeError):
-        return {}
-    return {
-        str(k).lower(): str(v)
-        for k, v in data.items()
-        if k != "_meta" and isinstance(v, str)
-    }
+    from .ble import load_ouis
+
+    return load_ouis(path or _WIFI_OUIS_PATH)
 
 
 def lookup_ap_vendor(

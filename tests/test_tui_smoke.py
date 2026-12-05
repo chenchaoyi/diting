@@ -1533,3 +1533,54 @@ def test_companion_modal_renders_presence_line(tmp_path, monkeypatch):
             await pilot.press("escape")
 
     asyncio.run(go())
+
+
+def test_modal_blocks_app_priority_keybindings():
+    """Regression for W-P0-5: when a modal is open, DitingApp's priority=True
+    bindings (up/down/enter/i) must not hijack modal keys or stack duplicate
+    detail modals."""
+    import asyncio
+    from diting.tui import EventsScreen, HelpScreen
+
+    async def go():
+        app = DitingApp(_FakeBackend(), _INVENTORY)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause(0.4)
+            # Open HelpScreen; check_action must disable main-screen actions.
+            await pilot.press("question_mark")
+            await pilot.pause(0.2)
+            assert isinstance(app.screen, HelpScreen)
+            depth_before = len(app.screen_stack)
+            assert app.check_action("select_prev", ()) is False
+            assert app.check_action("select_next", ()) is False
+            assert app.check_action("inspect_selected", ()) is False
+            await pilot.press("i", "enter", "down", "up")
+            await pilot.pause(0.2)
+            assert len(app.screen_stack) == depth_before
+            assert isinstance(app.screen, HelpScreen)
+            await pilot.press("escape")
+            await pilot.pause(0.2)
+
+            # Open EventsScreen; Enter must NOT push a WifiDetailScreen on top.
+            await pilot.press("m")
+            await pilot.pause(0.2)
+            assert isinstance(app.screen, EventsScreen)
+            await pilot.press("enter", "i")
+            await pilot.pause(0.2)
+            assert isinstance(app.screen, EventsScreen)
+            assert len(app.screen_stack) == 2
+            await pilot.press("escape")
+            await pilot.pause(0.2)
+
+            # Open WifiDetailScreen; `i` must close it (not stack a second one).
+            await pilot.press("i")
+            await pilot.pause(0.2)
+            assert len(app.screen_stack) == 2
+            assert app.check_action("inspect_selected", ()) is False
+            assert app.check_action("select_next", ()) is True
+            await pilot.press("i")
+            await pilot.pause(0.2)
+            assert len(app.screen_stack) == 1
+            await pilot.press("q")
+
+    asyncio.run(go())

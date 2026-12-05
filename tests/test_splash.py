@@ -262,3 +262,37 @@ def test_run_with_splash_zh_locale(monkeypatch):
         assert i18n.t("diting starting...") == "diting 启动中…"
     finally:
         i18n.set_lang(i18n.EN)
+
+
+def test_tier_b_truncates_cjk_by_cell_width():
+    """Wide CJK labels in Tier B must fit inside the terminal's cell width
+    (never overflowing 20 columns by slicing on Python character count)."""
+    console = _capture_console(terminal=True, width=20)
+    results = run_with_splash(
+        [("正在检查定位服务与蓝牙权限状态", lambda: True)],
+        console=console,
+    )
+    assert results == [True]
+    raw = console.file.getvalue()
+    # Every `\r`-prefixed overwrite line (ignoring the final newline) must
+    # stay <= 20 display cells.
+    segments = [seg.split("\n")[0] for seg in raw.split("\r")[1:]]
+    assert segments
+    for seg in segments:
+        assert i18n.cell_len(seg) <= 20, f"segment overflowed 20 cells: {seg!r}"
+
+
+def test_tier_a_does_not_sleep_between_steps(monkeypatch):
+    """Tier A should complete immediately when steps finish fast, without
+    sleeping an artificial 0.25 s per step."""
+    import diting.splash as splash_mod
+
+    slept: list[float] = []
+    monkeypatch.setattr(splash_mod.time, "sleep", slept.append)
+    console = _capture_console(terminal=True, width=80)
+    results = run_with_splash(
+        [("a", lambda: True), ("b", lambda: True), ("c", lambda: True)],
+        console=console,
+    )
+    assert results == [True, True, True]
+    assert slept == []

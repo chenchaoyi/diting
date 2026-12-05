@@ -7,7 +7,9 @@ flow through `t()`, why every column-aligned widget uses
 `pad_cells` / `fit_cells` instead of `str.ljust`, how the language
 gets resolved at startup, and the locale-stable-keys-vs-translated-
 values split between user-facing UI and machine-readable JSONL.
+
 ## Requirements
+
 ### Requirement: The active language SHALL be resolved exactly once per process
 `resolve_lang(cli_override, env)` SHALL run at process start and
 SHALL pick the first hit from this order:
@@ -260,3 +262,9 @@ The acronym-preservation rule already in this capability covers any product/bran
 - **WHEN** a census-summary key is absent from the ZH catalog mid-development
 - **THEN** the key falls back to its EN source per the existing `t()` fallback contract; the summary row still renders, with that fragment in English
 
+### Requirement: Full-package ZH catalog coverage SHALL be enforced by an AST audit guard
+Every literal `t("...")` key across all Python modules under `src/diting/` (including `tui.py`, `cli.py`, `analyze.py`, and companion modules) SHALL have a corresponding entry in `i18n._ZH` (except explicitly allowlisted language-neutral unit/symbol tokens), enforced by an automated AST test in `tests/test_i18n.py`.
+
+#### Scenario: Every src/diting t() call resolves in the ZH catalog
+- **WHEN** the full-package AST audit scans all `src/diting/**/*.py` files
+- **THEN** zero literal `t()` keys are missing from `i18n._ZH`

@@ -325,3 +325,34 @@ def test_zh_catalog_has_no_duplicate_keys():
             break
     assert seen, "failed to locate _ZH dict in src/diting/i18n.py"
     assert not dups, f"Duplicate keys in i18n._ZH: {dups}"
+
+
+def test_all_src_diting_t_strings_are_translated_in_zh():
+    """Full-package AST guard: every literal `t("...")` key in every Python
+    module under `src/diting/` MUST exist in `i18n._ZH`."""
+    import ast
+    from pathlib import Path
+
+    src_dir = Path(__file__).resolve().parents[1] / "src" / "diting"
+    missing: list[tuple[str, int, str]] = []
+    for path in sorted(src_dir.rglob("*.py")):
+        tree = ast.parse(path.read_text("utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            fn = node.func
+            name = (
+                fn.id if isinstance(fn, ast.Name)
+                else (fn.attr if isinstance(fn, ast.Attribute) else None)
+            )
+            if name != "t":
+                continue
+            try:
+                key = ast.literal_eval(node.args[0])
+            except (ValueError, SyntaxError):
+                continue
+            if isinstance(key, str) and key not in i18n._ZH:
+                missing.append((path.name, node.lineno, key))
+    assert not missing, (
+        f"Literal t() keys missing from i18n._ZH: {missing}"
+    )

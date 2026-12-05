@@ -478,7 +478,7 @@ class LatencyPoller:
                 sample = await loop.run_in_executor(
                     None, self._ping_once, target, ip,
                 )
-            self._record(sample)
+            sample = self._record(sample)
             await self._queue.put(sample)
             await asyncio.sleep(self._interval_s)
 
@@ -549,7 +549,7 @@ class LatencyPoller:
             rtt_ms=rtt_ms, lost=False,
         )
 
-    def _record(self, sample: LatencySample) -> None:
+    def _record(self, sample: LatencySample) -> LatencySample:
         history = self._history.setdefault(sample.target, deque())
         # Stamp the sample with the current monotonic clock at
         # record time so the cutoff filter has something
@@ -566,6 +566,7 @@ class LatencyPoller:
         cutoff = self._clock() - self._window_s
         while history and self._sample_clock(history[0]) < cutoff:
             history.popleft()
+        return sample
 
     def _sample_clock(self, sample: LatencySample) -> float:
         """Monotonic clock at sample-record time.

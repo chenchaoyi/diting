@@ -894,11 +894,11 @@ def test_send_meta_query_returns_true_when_zeroconf_running():
     mock_zc.send.assert_called_once()
     sent_msg = mock_zc.send.call_args.args[0]
     # The outgoing DNSOutgoing should have exactly one question for
-    # _services._dns-sd._meta._tcp.local. with type PTR (12).
+    # _services._dns-sd._udp.local. (RFC 6763 §9) with type PTR (12).
     questions = getattr(sent_msg, "questions", None)
     assert questions is not None and len(questions) == 1
     q = questions[0]
-    assert q.name == "_services._dns-sd._meta._tcp.local."
+    assert q.name == "_services._dns-sd._udp.local."
     assert q.type == 12  # _TYPE_PTR
 
 

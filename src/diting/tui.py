@@ -7817,7 +7817,7 @@ class DitingApp(App):
                     if not history:
                         continue
                     spike = detect_latency_spike(history)
-                    if spike is not None and sample is spike:
+                    if spike is not None and spike == sample:
                         if self._should_fire_throttled(
                             "latency_spike", sample.target,
                         ):
@@ -8419,24 +8419,55 @@ class DitingApp(App):
         if self.screen.maximized is not None:
             self.screen.minimize()
 
+    _DETAIL_TRACKING_MODALS = (
+        WifiDetailScreen,
+        BLEDetailScreen,
+        BonjourDetailScreen,
+        LANDetailScreen,
+    )
+
+    _DEFAULT_SCREEN_ONLY_ACTIONS = frozenset({
+        "inspect_selected",
+        "toggle_zoom",
+        "unzoom",
+        "reroam",
+        "toggle_view",
+        "cycle_sort",
+        "rescan",
+        "toggle_pause",
+        "open_lan_probe_consent",
+        "show_events",
+        "show_help",
+        "show_basics",
+        "show_companion",
+    })
+
     def check_action(
         self, action: str, parameters: tuple[object, ...]
     ) -> bool | None:
-        """Scope view-dependent bindings.
+        """Scope view-dependent and default-screen bindings.
 
         - ``reroam`` (`c`) bounces the Wi-Fi link; it only makes sense
           (and only shows in the footer) on the Wi-Fi view.
-        - ``toggle_zoom`` / ``unzoom`` act on the default screen's
-          panels; with a modal on top they must stay inert so modal
-          keymaps (notably Esc-to-close) are unaffected.
+        - ``select_prev`` / ``select_next`` (`up` / `down`, `priority=True`)
+          stay active on the 4 live-tracking detail modals (so arrow keys
+          step through rows in-place), but are disabled on scrollable /
+          non-tracking modals (`HelpScreen`, `BasicsScreen`, `EventsScreen`,
+          `CompanionScreen`, etc.) so those modals scroll normally.
+        - All other default-screen actions (including `priority=True`
+          `inspect_selected` on `enter`/`i`) are disabled whenever ANY modal
+          is on top, preventing stacked detail modals and freeing `Enter`
+          for `EventsScreen`.
         """
+        if self.screen is not self.screen_stack[0]:
+            if action in ("select_prev", "select_next"):
+                return isinstance(self.screen, self._DETAIL_TRACKING_MODALS)
+            if action in self._DEFAULT_SCREEN_ONLY_ACTIONS:
+                return False
         if action == "reroam" and self._view_mode != "wifi":
             return False
-        if action in ("toggle_zoom", "unzoom"):
-            if self.screen is not self.screen_stack[0]:
-                return False
-            if action == "unzoom" and self.screen.maximized is None:
-                return False
+        if action == "unzoom" and self.screen.maximized is None:
+            return False
         return True
 
     def action_show_help(self) -> None:
