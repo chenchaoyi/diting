@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..i18n import t
+from ..paths import resolve_user_file
 
 if TYPE_CHECKING:  # avoid importing the crypto stack at module load
     from .sink import CompanionSink
@@ -39,8 +40,9 @@ def _state_path_if_paired(state_path: Path | None) -> Path | None:
     if state_path is not None:
         path = state_path
     else:
-        override = os.environ.get("DITING_COMPANION_STATE")
-        path = Path(override).expanduser() if override else Path("diting-companion.json")
+        path = resolve_user_file(
+            "diting-companion.json", env_var="DITING_COMPANION_STATE",
+        )
     return path if path.exists() else None
 
 

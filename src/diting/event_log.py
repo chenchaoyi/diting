@@ -39,6 +39,7 @@ from importlib.metadata import PackageNotFoundError, version as _pkg_version
 from typing import IO, Any, Callable
 
 from .familiarity import FamiliarityStore, familiarity_key
+from .paths import open_private_append
 from .salience import salience as _salience
 from .events import (
     BLEDeviceLeftEvent,
@@ -210,7 +211,7 @@ class EventLogger:
         file. Already-flushed bytes survive even harder kills
         because line-buffering pushes them through write(2) on
         every newline."""
-        sink = open(path, "a", buffering=1, encoding="utf-8")
+        sink = open_private_append(path, mode=0o600)
         logger = cls(sink, owns_sink=True)
         # Weakref so we don't keep the logger alive past intended
         # explicit close(); atexit just needs a function it can

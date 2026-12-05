@@ -8,7 +8,9 @@ produce byte-identical streams; the analyzer assumes this. Crash
 safety, locale stability, and append-mode semantics are load-bearing
 — a session log that loses its last 30 seconds to a crash is worse
 than no log.
+
 ## Requirements
+
 ### Requirement: The writer SHALL flush after every event for crash safety
 EventLogger SHALL open the output file with line-buffering AND
 explicitly flush after every event write, so each event hits the
@@ -127,7 +129,6 @@ The no-op logger contract (writer accepts `None` for `enable_logging=False` runs
 #### Scenario: No-op logger swallows new event types
 - **WHEN** `EventLogger(None)` has any of the seven new methods called on it
 - **THEN** the call returns silently; no file is opened, no exception is raised
-
 
 ### Requirement: Every session JSONL SHALL open with a `session_meta` event
 On `EventLogger` open (when a writable path is supplied), the writer SHALL emit exactly one `session_meta` line as the **first line** of the file, before any other event. The line carries the session-wide context that downstream tools (the analyzer, the `--for-llm` bundle, third-party `jq` consumers) need to interpret per-event data correctly.
@@ -279,3 +280,10 @@ interference context that roam events cannot. `scan_summary` is local-only
 #### Scenario: scan_summary is local-only
 - **WHEN** a `scan_summary` is emitted with the companion observer attached
 - **THEN** the observer is not invoked (sink-only); only the JSONL records it
+
+### Requirement: File-mode JSONL event logs SHALL be created with owner-only `0600` permissions
+`EventLogger.to_path()` SHALL open capture files with mode `0600` so BSSIDs, SSIDs, device names, and LAN addresses logged to disk are never world-readable.
+
+#### Scenario: New JSONL capture log has 0600 permissions
+- **WHEN** `EventLogger.to_path(path)` creates a new JSONL log file
+- **THEN** the file's permission bits are `0600`

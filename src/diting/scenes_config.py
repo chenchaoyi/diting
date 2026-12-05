@@ -27,7 +27,6 @@ Contract pinned in ``openspec/specs/scenes/spec.md``.
 """
 from __future__ import annotations
 
-import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -84,15 +83,16 @@ class SceneRegistry:
         return self.lookup_by_ssid(ssid)
 
 
+from .paths import config_dir, resolve_user_file
+
+
 def default_scenes_path() -> Path:
-    """``./scenes.yaml`` in cwd — mirrors :func:`network.default_config_path`.
-    Resolved at lookup time (not import time)."""
-    return Path("scenes.yaml")
+    """``~/.config/diting/scenes.yaml`` — mirrors :func:`network.default_config_path`."""
+    return config_dir() / "scenes.yaml"
 
 
 def resolve_scenes_path() -> Path:
-    override = os.environ.get("DITING_SCENES_FILE")
-    return Path(override).expanduser() if override else default_scenes_path()
+    return resolve_user_file("scenes.yaml", env_var="DITING_SCENES_FILE")
 
 
 def load_scenes_registry(path: Path | None = None) -> SceneRegistry:

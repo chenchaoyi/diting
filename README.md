@@ -662,9 +662,10 @@ push-worthy events, and the phone pulls and decrypts them.
 - **Honest limit.** The event source is this Mac — a sleeping laptop emits
   nothing. 24/7 home monitoring is a separate always-on device, not this.
 
-Pairing state lives in `./diting-companion.json` (git-ignored — it holds the
-secret key). Closed-app push needs APNs configured on the relay; see
-[`relay/README.md`](relay/README.md).
+Pairing state lives in `~/.config/diting/diting-companion.json` (`0600`, with a
+dedicated sibling `.seq` cursor and backward-compatible fallback to an existing
+`./diting-companion.json`). Closed-app push needs APNs configured on the relay;
+see [`relay/README.md`](relay/README.md).
 
 ## Configuration
 
@@ -677,7 +678,8 @@ between APs still works.
 
 If you want **human-readable AP names** (`2F-living` instead of
 `?40:fe:95`) in the scan list and roam log, drop a file at
-`./aps.yaml` (next to the executable / the cloned repo's
+`~/.config/diting/aps.yaml` (or `./aps.yaml` in your working directory —
+existing CWD files still load automatically as a fallback; see
 `aps.example.yaml`):
 
 ```yaml
@@ -720,14 +722,15 @@ somewhere other than the current working directory.
 | Variable | Default | Effect |
 |---|---|---|
 | `DITING_LANG` | autodetected | UI language: `en` or `zh`. Equivalent to `--lang`. |
-| `DITING_INVENTORY` | `./aps.yaml` (CWD-relative) | Path to the AP-aliases YAML. The file is optional; if absent, diting uses auto-cluster labels. |
+| `DITING_CONFIG_DIR` | `~/.config/diting` (or `$XDG_CONFIG_HOME/diting`) | Directory for `aps.yaml`, `scenes.yaml`, `diting-familiarity.json`, and `diting-companion.json`. Existing `./<file>` in CWD still loads as a fallback when absent from this directory. |
+| `DITING_INVENTORY` | `~/.config/diting/aps.yaml` (fallback `./aps.yaml`) | Path to the AP-aliases YAML. The file is optional; if absent, diting uses auto-cluster labels. |
 | `DITING_HELPER` | searched in `/Applications`, `~/Applications`, repo `helper/` | Path to the `diting-tianer.app` bundle or its binary. |
 | `DITING_SCAN_INTERVAL` | `7` | Seconds between scans. CoreWLAN throttles around 5 s, so values below ~6 yield empty scans every other call. Floor 3. |
 | `DITING_LATENCY_WAN_TARGET` | autodetected from `scutil --dns` | IP for the WAN latency anchor. Default picks the first non-gateway nameserver from `SCDynamicStoreCopyValue("State:/Network/Global/DNS")`; if the only configured DNS *is* the gateway, the WAN probe is skipped and the diagnostic line reads `WAN n/a (DNS == gateway)`. Override to pin an explicit IP (e.g. `1.1.1.1` for networks that allow it). |
 | `DITING_LAN_INVENTORY_WIDE` | unset | When set to `1`, the LAN view sweeps a /22 (1022 hosts) around your interface IP instead of the default /24 (254 hosts). Useful on home subnets wider than /24; on corporate /16+ VLANs the sweep is still capped at /22 around your IP. |
 | `DITING_COMPANION` | unset | Set to `0` to disable companion forwarding without unpairing. Any other value (or unset) leaves it active when paired. |
 | `DITING_COMPANION_RELAY` | `https://diting-companion-relay.ccy-chenchaoyi.workers.dev` | Override the companion relay base URL used by `diting companion pair`. |
-| `DITING_COMPANION_STATE` | `./diting-companion.json` (CWD-relative) | Path to the companion pairing-state file (holds the secret key; git-ignored). |
+| `DITING_COMPANION_STATE` | `~/.config/diting/diting-companion.json` (fallback `./diting-companion.json`) | Path to the companion pairing-state file (holds the secret key; `0600`, with sibling `.seq` cursor). |
 
 ## macOS caveats
 

@@ -35,7 +35,6 @@ with the DITING_INVENTORY environment variable):
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -142,20 +141,18 @@ def _last_byte(mac: str) -> int:
         return -1
 
 
+from .paths import config_dir, resolve_user_file
+
+
 def default_config_path() -> Path:
-    """Default AP-aliases location: ``./aps.yaml`` in the current working
-    directory. Resolved against CWD at lookup time (not at import time)
-    so users running diting from inside the cloned repo find the file
-    next to ``aps.example.yaml`` without having to ``mkdir -p
-    ~/.config/diting/`` first. Set ``DITING_INVENTORY=/path`` to
-    point elsewhere.
+    """Default AP-aliases location: ``~/.config/diting/aps.yaml`` (respecting
+    ``DITING_CONFIG_DIR`` / ``XDG_CONFIG_HOME``).
     """
-    return Path("aps.yaml")
+    return config_dir() / "aps.yaml"
 
 
 def resolve_config_path() -> Path:
-    override = os.environ.get("DITING_INVENTORY")
-    return Path(override).expanduser() if override else default_config_path()
+    return resolve_user_file("aps.yaml", env_var="DITING_INVENTORY")
 
 
 def load_inventory(path: Path | None = None) -> NetworkInventory:

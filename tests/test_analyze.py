@@ -1368,3 +1368,137 @@ def test_observability_in_json_and_zh():
         assert "Monitoring coverage" not in md
     finally:
         i18n.set_lang(saved)
+
+
+# ------------------------------------------------------------------
+# Anonymization hardening (W-P0-2)
+# ------------------------------------------------------------------
+
+
+def test_anonymizer_redacts_cgnat_link_local_and_ipv6():
+    a = Anonymizer()
+    assert a.map("ip", "100.64.12.34").startswith("IP_")
+    assert a.map("ip", "169.254.10.20").startswith("IP_")
+    assert a.map("ip", "fe80::1234%en0").startswith("IP_")
+    assert a.map("ip", "fd12:3456::1").startswith("IP_")
+    assert a.map("ip", "240e:390:1234::ab").startswith("IP_")
+    # Well-known public DNS stays verbatim.
+    assert a.map("ip", "1.1.1.1") == "1.1.1.1"
+    assert a.map("ip", "8.8.8.8") == "8.8.8.8"
+    assert a.map("ip", "2606:4700:4700::1111") == "2606:4700:4700::1111"
+
+
+def test_scrub_event_redacts_addresses_location_and_insight_detail():
+    from diting.analyze import scrub_event
+
+    a = Anonymizer()
+    bonjour = {
+        "type": "bonjour_service_seen",
+        "name": "Alice MacBook",
+        "host": "alice-mbp.local",
+        "addresses": ["192.168.1.50", "fe80::1%en0", "1.1.1.1"],
+    }
+    b_out = scrub_event(bonjour, a)
+    assert b_out["addresses"][0].startswith("IP_")
+    assert b_out["addresses"][1].startswith("IP_")
+    assert b_out["addresses"][2] == "1.1.1.1"
+    assert "192.168.1.50" not in str(b_out)
+    assert "fe80::1" not in str(b_out)
+
+    stir = {
+        "type": "rf_stir",
+        "bssid": "aa:bb:cc:11:22:33",
+        "ssid": "SecretHome",
+        "location": "Master Bedroom",
+    }
+    s_out = scrub_event(stir, a)
+    assert s_out["location"].startswith("LOC_")
+    assert "Master Bedroom" not in str(s_out)
+
+    insight = {
+        "type": "insight",
+        "code": "evil_twin",
+        "severity": "critical",
+        "detail": {
+            "ssid": "SecretHome",
+            "bssid": "aa:bb:cc:11:22:33",
+            "known_vendor": "Apple, Inc.",
+            "new_vendor": "TP-Link",
+            "note": "saw 100.64.5.6 on aa:bb:cc:11:22:33",
+        },
+    }
+    i_out = scrub_event(insight, a)
+    assert i_out["detail"]["ssid"] == s_out["ssid"]
+    assert i_out["detail"]["bssid"] == s_out["bssid"]
+    assert i_out["detail"]["known_vendor"] == "Apple, Inc."
+    assert "100.64.5.6" not in i_out["detail"]["note"]
+    assert "aa:bb:cc:11:22:33" not in i_out["detail"]["note"]
+
+
+def test_render_markdown_redacts_insight_detail_ips_and_locations():
+    a = Anonymizer()
+    events = [
+        _ev_b(20, type_="link_state", state="associated",
+              bssid="aa:bb:cc:11:22:33", ssid="SecretHome"),
+        _ev_b(20, type_="network_change",
+              previous_router_ip="192.168.1.1", new_router_ip="10.0.0.1"),
+        _ev_b(20, type_="rf_stir", bssid="aa:bb:cc:11:22:33",
+              location="Master Bedroom", confidence="high", sigma_db=3.2),
+    ]
+    report = analyze(events, source_paths=["a.jsonl"])
+    md = render_markdown(report, anonymizer=a)
+    assert "192.168.1.1" not in md
+    assert "10.0.0.1" not in md
+    assert "SecretHome" not in md
+    assert "aa:bb:cc:11:22:33" not in md
+    assert "IP_" in md
+
+
+def test_render_and_report_to_dict_support_anonymizer():
+    from diting.analyze import report_to_dict
+
+    events = [
+        _ev_b(20, type_="link_state", state="associated",
+              bssid="aa:bb:cc:11:22:33", ssid="SecretHome",
+              quality={"rssi_dbm": -50, "channel": 36}),
+        _ev_b(20, type_="network_change",
+              previous_router_ip="192.168.1.1", new_router_ip="100.64.0.1"),
+        _ev_b(20, type_="rf_stir", bssid="aa:bb:cc:11:22:33",
+              location="Master Bedroom", confidence="high", sigma_db=3.2),
+        _ev_b(20, type_="rf_stir", bssid="aa:bb:cc:11:22:34",
+              location="Study Room", confidence="high", sigma_db=2.8),
+    ]
+    report = analyze(events, source_paths=["a.jsonl"])
+
+    a_plain = Anonymizer()
+    txt = render(report, anonymizer=a_plain)
+    for leaked in ("SecretHome", "aa:bb:cc:11:22:33", "192.168.1.1",
+                   "100.64.0.1", "Master Bedroom", "Study Room"):
+        assert leaked not in txt
+    assert "SSID_1" in txt and "LOC_" in txt
+
+    a_json = Anonymizer()
+    data = report_to_dict(report, anonymizer=a_json)
+    blob = str(data)
+    for leaked in ("SecretHome", "aa:bb:cc:11:22:33", "192.168.1.1", "100.64.0.1"):
+        assert leaked not in blob
+
+
+def test_scrub_capture_script_shares_canonical_fields():
+    import importlib.util
+    from pathlib import Path
+
+    from diting.analyze import _SCRUB_FIELDS
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "scrub_capture.py"
+    spec = importlib.util.spec_from_file_location("scrub_capture", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.SCRUB_FIELDS is _SCRUB_FIELDS
+    lines = mod.scrub_lines([
+        '{"type":"bonjour_service_seen","addresses":["192.168.1.9"],"location":"Bedroom"}\n',
+    ])
+    assert len(lines) == 1
+    assert "192.168.1.9" not in lines[0]
+    assert "Bedroom" not in lines[0]

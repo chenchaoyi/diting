@@ -36,11 +36,13 @@ Design tenets:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import re
 import socket
 import struct
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from xml.etree import ElementTree as ET
@@ -56,8 +58,16 @@ _NBNS_TIMEOUT_MS_DEFAULT = 100
 _NBNS_CONCURRENCY = 30
 _SSDP_LISTEN_S_DEFAULT = 3.0
 _SSDP_MX_DEFAULT = 2  # advertised max-wait in MX header, seconds
+_SSDP_MAX_RESPONSES = 256
 _UPNP_FETCH_TIMEOUT_S = 0.5
 _UPNP_FETCH_MAX_BYTES = 4096
+_UPNP_FETCH_CONCURRENCY = 10
+
+_RFC1918_NETS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+)
 
 
 # ---------- NBNS Name Query ----------
@@ -116,50 +126,83 @@ class NBNSNameEntry:
     group: bool
 
 
-def parse_nbns_status_response(data: bytes) -> list[NBNSNameEntry]:
-    """Pull the name table out of an NBNS Status Response.
+def _skip_nbns_name(data: bytes, offset: int) -> int | None:
+    """Advance past one DNS/NBNS encoded name (label list or 0xC0 pointer).
 
-    Returns ``[]`` on any structural error — caller should treat an
-    empty list as "no name found". The function NEVER raises; this
-    is the wire protocol's response-handler position so failure
-    must be confined.
+    Returns the offset immediately after the name, or ``None`` if truncated
+    or structurally invalid.
+    """
+    n = len(data)
+    for _ in range(64):
+        if offset >= n:
+            return None
+        length = data[offset]
+        if length == 0:
+            return offset + 1
+        if (length & 0xC0) == 0xC0:
+            return offset + 2 if offset + 2 <= n else None
+        if (length & 0xC0) != 0:
+            return None
+        offset += 1 + length
+        if offset > n:
+            return None
+    return None
+
+
+def parse_nbns_status_response(
+    data: bytes,
+    *,
+    expected_txn_id: int | None = None,
+) -> list[NBNSNameEntry]:
+    """Pull the name table out of an NBNS Status Response (RFC 1002 §4.2.18).
+
+    Honours ``QDCOUNT`` so both standard ``QDCOUNT=0`` responses (Windows,
+    Samba, NAS — answer starts at byte 12) and ``QDCOUNT=1`` mirrored-
+    question responses parse cleanly.
+
+    Returns ``[]`` on any structural error, non-response packet, or
+    ``expected_txn_id`` mismatch. NEVER raises.
     """
     try:
         if len(data) < 12:
             return []
-        # Skip the 12-byte header.
+        txn_id, flags, qdcount, ancount, _nscount, _arcount = struct.unpack(
+            ">HHHHHH", data[:12],
+        )
+        if not (flags & 0x8000):
+            return []
+        if expected_txn_id is not None and txn_id != expected_txn_id:
+            return []
+        if ancount < 1:
+            return []
         offset = 12
-        # Skip the question section: length-prefixed name + null +
-        # type + class. The first byte gives the encoded-name length.
-        if offset >= len(data):
+        # Skip QDCOUNT question records (0 in RFC 1002 §4.2.18 responses).
+        for _ in range(qdcount):
+            next_off = _skip_nbns_name(data, offset)
+            if next_off is None or next_off + 4 > len(data):
+                return []
+            offset = next_off + 4  # QTYPE (2) + QCLASS (2)
+        # Parse the first Answer RR.
+        next_off = _skip_nbns_name(data, offset)
+        if next_off is None or next_off + 10 > len(data):
             return []
-        name_len = data[offset]
-        # The encoded name is `name_len` bytes long. Standard form is
-        # 0x20 (32). Skip name_len + 1 (for the terminating null byte)
-        # + 4 (type + class).
-        offset += 1 + name_len + 1 + 4
-        if offset >= len(data):
-            return []
-        # Skip the answer record's name. It's either a 2-byte
-        # compression pointer (high bits 0xC0) or another length-
-        # prefixed sequence. Common case: 0xC0 0x0C → compressed
-        # pointer to offset 0x0C (the question name).
-        if data[offset] & 0xC0 == 0xC0:
-            offset += 2
-        else:
-            # Length-prefixed form. Read length byte and skip.
-            answer_name_len = data[offset]
-            offset += 1 + answer_name_len + 1
-        # Skip type (2) + class (2) + TTL (4) + RDLENGTH (2).
+        offset = next_off
+        rr_type, _rr_class, _ttl, rdlength = struct.unpack(
+            ">HHIH", data[offset : offset + 10],
+        )
         offset += 10
-        if offset > len(data):
+        if rr_type != _NBSTAT_TYPE:
             return []
-        # RDATA: NUM_NAMES (1 byte) + NUM_NAMES * 18 bytes (15 byte name + 1 byte suffix + 2 byte flags).
+        rdata_end = min(len(data), offset + rdlength)
+        if offset >= rdata_end:
+            return []
+        # RDATA: NUM_NAMES (1 byte) + NUM_NAMES * 18 bytes
+        # (15-byte name + 1-byte suffix + 2-byte flags).
         num_names = data[offset]
         offset += 1
         entries: list[NBNSNameEntry] = []
         for _ in range(num_names):
-            if offset + 18 > len(data):
+            if offset + 18 > rdata_end:
                 break
             raw_name = data[offset : offset + 15]
             suffix = data[offset + 15]
@@ -211,14 +254,26 @@ async def _nbns_one(
                 sock.sendto(packet, (ip, NBNS_PORT))
             except OSError:
                 return ip, None
-            try:
-                data, _addr = await asyncio.wait_for(
-                    loop.sock_recvfrom(sock, 4096), timeout=timeout_s,
+            deadline = loop.time() + timeout_s
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return ip, None
+                try:
+                    data, addr = await asyncio.wait_for(
+                        loop.sock_recvfrom(sock, 4096), timeout=remaining,
+                    )
+                except (asyncio.TimeoutError, OSError):
+                    return ip, None
+                # Reject spoofed replies from other hosts or mismatched txn_id.
+                if not addr or addr[0] != ip:
+                    continue
+                if len(data) < 2 or struct.unpack(">H", data[:2])[0] != txn_id:
+                    continue
+                entries = parse_nbns_status_response(
+                    data, expected_txn_id=txn_id,
                 )
-            except (asyncio.TimeoutError, OSError):
-                return ip, None
-            entries = parse_nbns_status_response(data)
-            return ip, workstation_name(entries)
+                return ip, workstation_name(entries)
         finally:
             sock.close()
 
@@ -367,7 +422,7 @@ async def probe_ssdp(
             except OSError:
                 continue
             ip = addr[0]
-            if ip in out:
+            if ip in out or len(out) >= _SSDP_MAX_RESPONSES:
                 continue
             resp = parse_ssdp_response(data, ip=ip)
             if resp is not None:
@@ -393,21 +448,81 @@ def _find_local(elem: ET.Element, local_name: str) -> ET.Element | None:
     return None
 
 
+def validate_upnp_location_url(
+    url: str | None,
+    *,
+    expected_ip: str | None = None,
+) -> str | None:
+    """Return ``url`` iff it is safe to HTTP-GET as a LAN UPnP LOCATION.
+
+    Blocks SSRF and local-file-read vectors:
+    - Scheme MUST be ``http`` or ``https`` (rejects ``file://``, ``ftp://``, etc.).
+    - No embedded userinfo (``user:pass@host``).
+    - Host MUST be a literal RFC 1918 private IPv4 address (rejects hostnames,
+      public IPs, loopback ``127.0.0.0/8``, link-local / cloud IMDS
+      ``169.254.0.0/16``, multicast, and ``0.0.0.0``).
+    - Port (when present) MUST be in ``1..65535``.
+    - When ``expected_ip`` is given, the URL host MUST equal ``expected_ip``.
+    """
+    if not url or not isinstance(url, str):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    host = parsed.hostname
+    if not host:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if not isinstance(addr, ipaddress.IPv4Address):
+        return None
+    if not any(addr in net for net in _RFC1918_NETS):
+        return None
+    if expected_ip is not None:
+        try:
+            expected_addr = ipaddress.ip_address(expected_ip)
+        except ValueError:
+            return None
+        if addr != expected_addr:
+            return None
+    return url.strip()
+
+
 def parse_upnp_location_xml(
     xml_bytes: bytes,
 ) -> tuple[str | None, str | None]:
     """Pull ``(friendly_name, model_name)`` from a UPnP description XML.
 
-    Uses stdlib ``ElementTree`` — which by default does NOT resolve
-    external entities (DOCTYPE-based attacks are inert) — and bounds
-    its work via the caller-supplied 4 KB byte cap.
+    Rejects any DTD / entity declaration (``<!DOCTYPE`` / ``<!ENTITY`` and
+    expat ``EntityDeclHandler``) to prevent both XXE and internal entity
+    expansion (Billion Laughs / quadratic blowup), and bounds work via the
+    caller's 4 KB byte cap.
     """
+    lowered = xml_bytes.lower()
+    if b"<!doctype" in lowered or b"<!entity" in lowered:
+        return None, None
     try:
-        # Use XMLParser explicitly so a future stdlib change can't
-        # accidentally enable entity expansion.
         parser = ET.XMLParser()
+        expat_parser = getattr(parser, "parser", None)
+        if expat_parser is not None:
+            def _forbid_entity(*_args: object) -> None:
+                raise ValueError("XML entity declarations are disallowed")
+            expat_parser.EntityDeclHandler = _forbid_entity
         root = ET.fromstring(xml_bytes, parser=parser)
-    except ET.ParseError:
+    except (ET.ParseError, ValueError):
         return None, None
     friendly = _find_local(root, "friendlyName")
     model = _find_local(root, "modelName")
@@ -417,23 +532,56 @@ def parse_upnp_location_xml(
     )
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject every HTTP 30x redirect so a LAN peer cannot bounce a fetch."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"redirect blocked: {msg}", headers, fp,
+        )
+
+
+def _build_upnp_opener() -> urllib.request.OpenerDirector:
+    """HTTP(S)-only opener: no FileHandler, no FTPHandler, no proxies, no redirects."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler({}),
+        _NoRedirectHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.HTTPDefaultErrorHandler(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+_UPNP_OPENER = _build_upnp_opener()
+
+
 def _fetch_upnp_location_sync(
-    url: str, *, timeout_s: float, max_bytes: int,
+    url: str,
+    *,
+    timeout_s: float,
+    max_bytes: int,
+    expected_ip: str | None = None,
 ) -> bytes:
     """Blocking HTTP GET capped at ``max_bytes`` bytes / ``timeout_s``.
 
-    Returns the (truncated) response body on success. Raises on
-    any urllib error or timeout — caller wraps in ``asyncio.to_thread``
-    + exception swallow.
+    Validates ``url`` before opening any socket and refuses redirects /
+    non-HTTP schemes. Raises on validation failure, urllib error, or timeout.
     """
+    safe_url = validate_upnp_location_url(url, expected_ip=expected_ip)
+    if safe_url is None:
+        raise ValueError(f"rejected unsafe UPnP LOCATION URL: {url!r}")
     req = urllib.request.Request(
-        url,
+        safe_url,
         headers={
             "User-Agent": "diting-lan-probes/1.0",
             "Accept": "application/xml,text/xml,*/*",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+    with _UPNP_OPENER.open(req, timeout=timeout_s) as resp:
         return resp.read(max_bytes + 1)[:max_bytes]
 
 
@@ -442,21 +590,24 @@ async def fetch_upnp_location(
     *,
     timeout_s: float = _UPNP_FETCH_TIMEOUT_S,
     max_bytes: int = _UPNP_FETCH_MAX_BYTES,
+    expected_ip: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Fetch the UPnP description XML at ``url`` and parse it.
 
     Returns ``(friendly_name, model_name)``. Fails soft to
-    ``(None, None)`` on any HTTP error, timeout, or parse error.
-    Returns ``(None, None)`` immediately when ``url`` is falsy.
+    ``(None, None)`` on any validation failure, HTTP error, redirect,
+    timeout, or parse error.
     """
-    if not url:
+    safe_url = validate_upnp_location_url(url, expected_ip=expected_ip)
+    if safe_url is None:
         return None, None
     try:
         body = await asyncio.to_thread(
             _fetch_upnp_location_sync,
-            url,
+            safe_url,
             timeout_s=timeout_s,
             max_bytes=max_bytes,
+            expected_ip=expected_ip,
         )
     except (
         urllib.error.URLError,

@@ -582,8 +582,9 @@ channel + 密钥并打印二维码；在 app 里扫一下即可。之后只要 `
 - **诚实的边界。** 事件源是这台 Mac —— 笔记本睡了就没有事件。7×24 的
   家庭监听是另一台常开设备的事，不是这个功能。
 
-配对状态存在 `./diting-companion.json`（git 忽略 —— 内含密钥）。app
-关闭时的推送需要中继配置好 APNs，见
+配对状态默认存在 `~/.config/diting/diting-companion.json`（`0600` 权限，
+序号游标拆分为同目录 `.seq` 文件，并自动兼容已有的 `./diting-companion.json`）。
+app 关闭时的推送需要中继配置好 APNs，见
 [`relay/README.md`](../../relay/README.md)。
 
 ## 配置
@@ -595,8 +596,8 @@ channel + 密钥并打印二维码；在 app 里扫一下即可。之后只要 `
 跨 AP 漫游分类也照常工作。
 
 如果你想在扫描列表和漫游日志里看到**可读的 AP 名字**（比如 `2F-客厅`
-而不是 `?40:fe:95`），在 `./aps.yaml`（与 `aps.example.yaml` 同目录，
-通常是 clone 出来的仓库根目录）放一份配置：
+而不是 `?40:fe:95`），在 `~/.config/diting/aps.yaml` 放一份配置（如果当前目录
+已有旧的 `./aps.yaml`，仍会自动回退加载；模板见 `aps.example.yaml`）：
 
 ```yaml
 aps:
@@ -635,14 +636,15 @@ BSSID，漫游事件会显示成 `[同 AP 切频段 2F-客厅: 5G → 2.4G]` 或
 | 变量 | 默认值 | 作用 |
 |---|---|---|
 | `DITING_LANG` | 自动嗅探 | 界面语言：`en` 或 `zh`。也可用 `--lang`。 |
-| `DITING_INVENTORY` | `./aps.yaml`（相对当前目录） | AP 别名 YAML 路径。文件可选，没有就走自动聚簇标签。 |
+| `DITING_CONFIG_DIR` | `~/.config/diting`（或 `$XDG_CONFIG_HOME/diting`） | `aps.yaml`、`scenes.yaml`、`diting-familiarity.json`、`diting-companion.json` 的默认目录；该目录不存在对应文件时自动回退读取当前目录已有文件。 |
+| `DITING_INVENTORY` | `~/.config/diting/aps.yaml`（回退 `./aps.yaml`） | AP 别名 YAML 路径。文件可选，没有就走自动聚簇标签。 |
 | `DITING_HELPER` | 在 `/Applications`、`~/Applications`、仓库 `helper/` 中查找 | 指定 `diting-tianer.app` 包或其二进制路径。 |
 | `DITING_SCAN_INTERVAL` | `7` | 扫描间隔秒数。CoreWLAN 大约 5 秒限流一次，低于 ~6 秒时每隔一次返回空。最小 3。 |
 | `DITING_LATENCY_WAN_TARGET` | 由 `scutil --dns` 自动检测 | WAN 延迟探针的 IP。默认从 `SCDynamicStoreCopyValue("State:/Network/Global/DNS")` 取第一条非网关 DNS；如果配置的 DNS 就是网关，WAN 探测被跳过，诊断行写 `WAN n/a (DNS = 网关)`。可以指定固定 IP（如 `1.1.1.1`，仅在网络允许时使用）。 |
 | `DITING_LAN_INVENTORY_WIDE` | 未设置 | 设为 `1` 时，LAN 视图把扫描范围从默认的 /24（254 台）放宽到 /22（1022 台）；在企业 /16 及以上子网仍然会截断到本机 IP 周围的 /22。家庭子网比 /24 大时有用。 |
 | `DITING_COMPANION` | 未设置 | 设为 `0` 可在不解除配对的情况下禁用 companion 转发；其它值（或未设置）在已配对时保持启用。 |
 | `DITING_COMPANION_RELAY` | `https://diting-companion-relay.ccy-chenchaoyi.workers.dev` | 覆盖 `diting companion pair` 使用的中继地址。 |
-| `DITING_COMPANION_STATE` | `./diting-companion.json`（相对当前目录） | companion 配对状态文件路径（内含密钥；git 忽略）。 |
+| `DITING_COMPANION_STATE` | `~/.config/diting/diting-companion.json`（回退 `./diting-companion.json`） | companion 配对状态文件路径（内含密钥；`0600` 权限，配独立 `.seq` 游标）。 |
 
 ## macOS 注意事项
 

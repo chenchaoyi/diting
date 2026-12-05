@@ -17,11 +17,12 @@ git-ignored JSON file, bounded (capped + aged out), and reads fail-soft
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from .paths import atomic_write_text, resolve_user_file
 
 # Classification thresholds (fixed defaults; a later phase makes these
 # scene-tunable).
@@ -47,13 +48,13 @@ RETURNING = "returning"
 def default_store_path() -> Path:
     """Default on-disk location for the familiarity store.
 
-    ``./diting-familiarity.json`` in the working directory, overridable via
-    ``DITING_FAMILIARITY_STORE`` — mirroring how the companion-pairing state
-    (``diting-companion.json``) is sited. The file holds real BSSIDs / MACs /
-    BLE payloads, so it is git-ignored like the captures; a public
-    ``diting-familiarity.example.json`` documents the shape."""
-    override = os.environ.get("DITING_FAMILIARITY_STORE")
-    return Path(override).expanduser() if override else Path("diting-familiarity.json")
+    ``~/.config/diting/diting-familiarity.json`` (with legacy fallback to an
+    existing ``./diting-familiarity.json`` in CWD), overridable via
+    ``DITING_FAMILIARITY_STORE``. The file holds real BSSIDs / MACs /
+    BLE payloads, so it is written with ``0600`` permissions and git-ignored."""
+    return resolve_user_file(
+        "diting-familiarity.json", env_var="DITING_FAMILIARITY_STORE",
+    )
 
 
 def familiarity_key(
@@ -249,11 +250,12 @@ class FamiliarityStore:
         now = _aware(now) if now is not None else datetime.now().astimezone()
         self._prune(now)
         try:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
             payload = {k: r.to_json() for k, r in self._records.items()}
-            tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-            tmp.write_text(json.dumps(payload, ensure_ascii=False), "utf-8")
-            tmp.replace(self._path)
+            atomic_write_text(
+                self._path,
+                json.dumps(payload, ensure_ascii=False),
+                mode=0o600,
+            )
         except OSError:
             pass  # best-effort persistence; never crash the monitor
 
