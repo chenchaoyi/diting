@@ -4073,3 +4073,60 @@ def test_help_content_separates_label_from_description():
     assert "Events strip" in text
     assert "iinspect" not in text
     assert "enter / i inspect" in text
+
+
+def test_base_list_panel_scrolls_selection_into_view_without_hijacking_manual_scroll():
+    """BaseListPanel.scroll_selection_into_view scrolls when keyboard selection
+    moves outside the viewport, and does not re-scroll on unchanged refreshes."""
+    from types import SimpleNamespace
+    from diting.tui.list_panel import BaseListPanel
+
+    class _DummyPanel(BaseListPanel):
+        _VIEW_KEY = "wifi"
+        _BODY_ID = "dummy-body"
+        _WAIT_BODY_ID = "#dummy-body"
+        _WAIT_CAPTION_KEY = "(scanning...)"
+        _SUBTITLE_KEY = "Nearby BSSIDs"
+        _SELECT_CALLBACK = "_wifi_set_selected"
+
+        def __init__(self) -> None:
+            self._y_to_key = [None] + [f"k{i}" for i in range(30)]
+            self._last_scrolled_key = None
+            self._fake_scroll_y = 0
+            self.scroll_calls: list[tuple[int, bool]] = []
+
+        @property
+        def size(self):
+            return SimpleNamespace(height=12)  # viewport_h = 10
+
+        @property
+        def scroll_y(self):
+            return self._fake_scroll_y
+
+        def scroll_to(self, *, y=None, animate=True, **_kw):
+            self.scroll_calls.append((y, animate))
+            self._fake_scroll_y = y
+
+    panel = _DummyPanel()
+    # Row k20 sits at y=21 (>= cur_y=0 + viewport_h=10) -> scrolls down.
+    panel.scroll_selection_into_view("k20")
+    assert panel.scroll_calls == [(12, False)]
+
+    # Background refresh with unchanged selection must NOT hijack manual scroll.
+    panel._fake_scroll_y = 5
+    panel.scroll_selection_into_view("k20")
+    assert panel.scroll_calls == [(12, False)]
+
+    # Moving cursor up to k2 (y=3 < cur_y=5) scrolls up to row 3.
+    panel.scroll_selection_into_view("k2")
+    assert panel.scroll_calls == [(12, False), (3, False)]
+
+
+def test_tui_scoring_module_has_no_textual_imports():
+    """Pure scoring module must stay free of Textual widget imports."""
+    import inspect
+    from diting.tui import scoring
+
+    src = inspect.getsource(scoring)
+    assert "textual" not in src
+    assert "rich" not in src

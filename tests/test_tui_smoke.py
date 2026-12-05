@@ -1309,9 +1309,8 @@ def test_consumers_launch_wrapped_in_guard():
     guard — a new consumer added without the wrap reintroduces the
     teardown race, so pin the count."""
     import inspect
-    import diting.tui as tui_mod
 
-    source = inspect.getsource(tui_mod)
+    source = inspect.getsource(DitingApp)
     assert source.count("self._consumer_guard(self._consume") == 5
 
 
@@ -1581,6 +1580,58 @@ def test_modal_blocks_app_priority_keybindings():
             await pilot.press("i")
             await pilot.pause(0.2)
             assert len(app.screen_stack) == 1
+            await pilot.press("q")
+
+    asyncio.run(go())
+
+
+def test_hidden_list_panels_skip_redraw_until_shown():
+    """Background refreshes skip update_* on hidden list panels (display=False)
+    and repaint immediately once action_toggle_view switches to that panel."""
+    import asyncio
+    from diting.tui import BLEPanel, ScanPanel
+
+    async def go():
+        app = DitingApp(_FakeBackend(), _INVENTORY)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause(0.4)
+            assert app._view_mode == "wifi"
+            ble = app.query_one("#ble", BLEPanel)
+            scan = app.query_one("#scan", ScanPanel)
+            assert scan.display is True and ble.display is False
+
+            ble_calls = 0
+            orig_ble = ble.update_devices
+
+            def _count_ble(*a, **k):
+                nonlocal ble_calls
+                ble_calls += 1
+                return orig_ble(*a, **k)
+
+            ble.update_devices = _count_ble  # type: ignore[method-assign]
+            # Refreshing hidden BLE panel must skip update_devices.
+            app._refresh_ble_panel()
+            assert ble_calls == 0
+
+            # Switching to BLE view repaints immediately.
+            await pilot.press("n")
+            await pilot.pause(0.2)
+            assert app._view_mode == "ble"
+            assert ble.display is True and scan.display is False
+            assert ble_calls >= 1
+
+            # Now hidden ScanPanel skips redraws.
+            scan_calls = 0
+            orig_scan = scan.update_scan
+
+            def _count_scan(*a, **k):
+                nonlocal scan_calls
+                scan_calls += 1
+                return orig_scan(*a, **k)
+
+            scan.update_scan = _count_scan  # type: ignore[method-assign]
+            app._refresh_scan_panel()
+            assert scan_calls == 0
             await pilot.press("q")
 
     asyncio.run(go())
