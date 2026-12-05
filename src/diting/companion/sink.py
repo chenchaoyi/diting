@@ -9,6 +9,7 @@ is safe to call from the TUI / monitor event loop; a separate periodic
 
 from __future__ import annotations
 
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -21,7 +22,25 @@ from .push_policy import PushPolicy
 from .push_summary import push_summary
 from .relay_client import RelayClient
 from .protocol.events_schema import LOCAL_ONLY_FIELDS as _LOCAL_ONLY_FIELDS
-from .state import PairingState
+from .state import PairingState, load_state
+
+PUSH_PRIVACY_ENV = "DITING_COMPANION_PUSH_PRIVACY"
+PUSH_PRIVACY_OPAQUE = "opaque"
+PUSH_PRIVACY_SUMMARY = "summary"
+
+
+def push_privacy_mode() -> str:
+    """Resolve push doorbell privacy mode from ``DITING_COMPANION_PUSH_PRIVACY``.
+
+    Defaults to ``opaque`` (content-free coarse category doorbell — no SSID,
+    BSSID, IP, or device name ever transits the relay or APNs in cleartext).
+    Set ``DITING_COMPANION_PUSH_PRIVACY=summary`` to opt into cleartext
+    one-line summaries on the doorbell notification.
+    """
+    raw = os.environ.get(PUSH_PRIVACY_ENV, "").strip().lower()
+    if raw == PUSH_PRIVACY_SUMMARY:
+        return PUSH_PRIVACY_SUMMARY
+    return PUSH_PRIVACY_OPAQUE
 
 
 class CompanionSink:
@@ -33,13 +52,21 @@ class CompanionSink:
         *,
         state_path: Path | None = None,
         monotonic: Callable[[], float] = time.monotonic,
+        push_privacy: str | None = None,
     ) -> None:
         self._state = state
         self._client = client
         self._policy = policy
         self._state_path = state_path
         self._monotonic = monotonic
+        self._push_privacy = push_privacy
         self._key = state.key_bytes()
+        self._state_mtime_ns: int | None = None
+        if state_path is not None:
+            try:
+                self._state_mtime_ns = state_path.stat().st_mtime_ns
+            except OSError:
+                self._state_mtime_ns = None
         # Media rides its own in-memory sequence, NOT the persisted event
         # `last_seq`: media is ephemeral (delete-on-read) so it needs no
         # durable cursor, and sharing the event cursor would make the phone's
@@ -53,6 +80,34 @@ class CompanionSink:
     @property
     def camera_enabled(self) -> bool:
         return self._state.camera_enabled
+
+    def refresh_camera_enabled(self) -> bool:
+        """Re-check ``camera_enabled`` on disk (via cheap stat mtime check) so
+        ``diting companion camera on/off`` from another terminal takes effect
+        live in a running TUI or headless capture daemon."""
+        path = self._state_path
+        if path is None:
+            return self._state.camera_enabled
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            # State file removed (unpaired externally) → camera must turn off.
+            self._state_mtime_ns = None
+            self._state.camera_enabled = False
+            return False
+        if mtime_ns != self._state_mtime_ns:
+            self._state_mtime_ns = mtime_ns
+            reloaded = load_state(path)
+            if reloaded is None or reloaded.channel != self._state.channel:
+                self._state.camera_enabled = False
+            else:
+                self._state.camera_enabled = reloaded.camera_enabled
+        return self._state.camera_enabled
+
+    def _effective_push_privacy(self) -> str:
+        if self._push_privacy is not None:
+            return self._push_privacy
+        return push_privacy_mode()
 
     # ---------- remote-camera control/media plane ----------
     # Command/media ride the same channel key + monotonic seq cursor as
@@ -84,11 +139,7 @@ class CompanionSink:
         )
         return self._client.post_media(envelope)
 
-    def offer(self, payload: dict[str, Any]) -> bool:
-        """Consider one wire payload for forwarding. Returns True if it was
-        sealed and enqueued, False if the policy declined it."""
-        if not self._policy.should_push(payload, self._monotonic()):
-            return False
+    def _enqueue_payload(self, payload: dict[str, Any]) -> None:
         if any(k in payload for k in _LOCAL_ONLY_FIELDS):
             payload = {
                 k: v for k, v in payload.items() if k not in _LOCAL_ONLY_FIELDS
@@ -101,11 +152,30 @@ class CompanionSink:
             ts=datetime.now().astimezone().isoformat(),
             payload=payload,
         )
+        summary = (
+            push_summary(payload)
+            if self._effective_push_privacy() == PUSH_PRIVACY_SUMMARY
+            else None
+        )
         self._client.enqueue(
             envelope,
             category=coarse_category(payload.get("type", "")),
-            summary=push_summary(payload),
+            summary=summary,
         )
+
+    def offer(self, payload: dict[str, Any]) -> bool:
+        """Consider one wire payload for forwarding. Returns True if it was
+        sealed and enqueued, False if the policy declined it."""
+        if not self._policy.should_push(payload, self._monotonic()):
+            return False
+        self._enqueue_payload(payload)
+        return True
+
+    def offer_audit(self, payload: dict[str, Any]) -> bool:
+        """Seal and enqueue an audit event (e.g. ``camera_session`` start/stop)
+        directly without silence-window throttling, so paired start/stop events
+        within seconds are never dropped."""
+        self._enqueue_payload(payload)
         return True
 
     def flush(self, max_batch: int | None = None):

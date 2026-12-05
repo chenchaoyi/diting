@@ -645,6 +645,7 @@ BSSID，漫游事件会显示成 `[同 AP 切频段 2F-客厅: 5G → 2.4G]` 或
 | `DITING_COMPANION` | 未设置 | 设为 `0` 可在不解除配对的情况下禁用 companion 转发；其它值（或未设置）在已配对时保持启用。 |
 | `DITING_COMPANION_RELAY` | `https://diting-companion-relay.ccy-chenchaoyi.workers.dev` | 覆盖 `diting companion pair` 使用的中继地址。 |
 | `DITING_COMPANION_STATE` | `~/.config/diting/diting-companion.json`（回退 `./diting-companion.json`） | companion 配对状态文件路径（内含密钥；`0600` 权限，配独立 `.seq` 游标）。 |
+| `DITING_COMPANION_PUSH_PRIVACY` | `opaque` | APNs 推送隐私模式：`opaque` 仅发粗粒度类别门铃（不把 SSID/BSSID/IP/设备名以明文发给中继或 Apple）；设为 `summary` 可显式开启一行明文摘要通知。 |
 
 ## macOS 注意事项
 

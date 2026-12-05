@@ -19,6 +19,7 @@ frame forwarding runs on a daemon pump thread started/stopped by the session.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
 from datetime import datetime
@@ -29,6 +30,12 @@ log = logging.getLogger(__name__)
 # The desktop stops an unattended session after this long without a
 # keepalive/stop; the phone beats well inside it.
 LIVENESS_TIMEOUT_S = 30.0
+
+# Safe clamp bounds for phone-supplied `camera.start.args`.
+_MIN_INTERVAL_S, _MAX_INTERVAL_S = 0.1, 10.0
+_MIN_WIDTH, _MAX_WIDTH = 160, 1920
+_MIN_HEIGHT, _MAX_HEIGHT = 120, 1080
+_MIN_QUALITY, _MAX_QUALITY = 0.1, 0.95
 
 
 class _Sink(Protocol):
@@ -41,9 +48,46 @@ class _Stream(Protocol):
     def close(self) -> None: ...
 
 
-# open_stream() -> a live camera stream, or None when the camera can't be
-# opened (missing/old helper, TCC denied). A None stream ends the session.
-OpenStream = Callable[[], "_Stream | None"]
+# open_stream(**kwargs) -> a live camera stream, or None when the camera can't
+# be opened (missing/old helper, TCC denied). Zero-arg callables remain
+# supported for tests.
+OpenStream = Callable[..., "_Stream | None"]
+
+
+def _clamp_start_args(raw: object) -> dict[str, Any]:
+    """Extract and clamp valid optional camera.start.args."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, Any] = {}
+    iv = raw.get("interval_s")
+    if isinstance(iv, (int, float)) and not isinstance(iv, bool):
+        out["interval_s"] = max(_MIN_INTERVAL_S, min(_MAX_INTERVAL_S, float(iv)))
+    w = raw.get("width")
+    if isinstance(w, int) and not isinstance(w, bool):
+        out["width"] = max(_MIN_WIDTH, min(_MAX_WIDTH, w))
+    h = raw.get("height")
+    if isinstance(h, int) and not isinstance(h, bool):
+        out["height"] = max(_MIN_HEIGHT, min(_MAX_HEIGHT, h))
+    q = raw.get("quality")
+    if isinstance(q, (int, float)) and not isinstance(q, bool):
+        out["quality"] = max(_MIN_QUALITY, min(_MAX_QUALITY, float(q)))
+    return out
+
+
+def _accepts_kwargs(fn: Callable[..., Any]) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for p in sig.parameters.values():
+        if p.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if p.kind in (
+            inspect.Parameter.KEYWORD_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            return True
+    return False
 
 
 def _parse_exp(exp: object) -> datetime | None:
@@ -71,6 +115,7 @@ class CameraSessionDriver:
         self._open_stream = open_stream
         self._now = now or (lambda: datetime.now().astimezone())
         self._liveness_timeout = liveness_timeout
+        self._lock = threading.RLock()
         self._active = False
         self._last_seen: datetime | None = None
         self._seen_ids: set[str] = set()
@@ -80,24 +125,60 @@ class CameraSessionDriver:
 
     @property
     def active(self) -> bool:
-        return self._active
+        with self._lock:
+            return self._active
 
     @property
     def frame_seq(self) -> int:
-        return self._frame_seq
+        with self._lock:
+            return self._frame_seq
 
     def tick(self) -> None:
         """One driver step: apply pending commands and honour the liveness
         timeout. Frame forwarding happens on the pump thread, not here."""
         now = self._now()
-        for cmd in self._sink.drain_commands():
-            self._handle(cmd, now)
-        if (
-            self._active
-            and self._last_seen is not None
-            and (now - self._last_seen).total_seconds() > self._liveness_timeout
-        ):
-            self._stop("liveness timeout")
+        cmds = self._sink.drain_commands()
+        with self._lock:
+            for cmd in cmds:
+                self._handle(cmd, now)
+            if (
+                self._active
+                and self._last_seen is not None
+                and (now - self._last_seen).total_seconds() > self._liveness_timeout
+            ):
+                self._stop("liveness timeout")
+
+    def stop(self, reason: str = "shutdown") -> None:
+        """Idempotently stop any active camera session and reap its pump."""
+        pump: threading.Thread | None = None
+        with self._lock:
+            if not self._active and self._stream is None:
+                return
+            pump = self._pump
+            self._stop(reason)
+        if pump is not None and pump is not threading.current_thread():
+            pump.join(timeout=2.0)
+
+    def _emit_audit(self, *, phase: str, frames: int | None = None, reason: str | None = None) -> None:
+        offer_audit = getattr(self._sink, "offer_audit", None)
+        if not callable(offer_audit):
+            return
+        detail: dict[str, Any] = {"phase": phase}
+        if frames is not None:
+            detail["frames"] = frames
+        if reason is not None:
+            detail["reason"] = reason
+        payload: dict[str, Any] = {
+            "ts": self._now().isoformat(),
+            "type": "insight",
+            "code": "camera_session",
+            "severity": "note",
+            "detail": detail,
+        }
+        try:
+            offer_audit(payload)
+        except Exception:  # noqa: BLE001 — audit failure must never break session control
+            log.warning("remote-camera: failed to emit audit event", exc_info=True)
 
     def _handle(self, cmd: dict[str, Any], now: datetime) -> None:
         cmd_id = cmd.get("cmd_id")
@@ -112,7 +193,7 @@ class CameraSessionDriver:
             if self._active:
                 self._last_seen = now
             else:
-                self._start(now)
+                self._start(now, _clamp_start_args(cmd.get("args")))
         elif name == "camera.keepalive":
             if self._active:
                 self._last_seen = now
@@ -120,8 +201,11 @@ class CameraSessionDriver:
             if self._active:
                 self._stop("stop command")
 
-    def _start(self, now: datetime) -> None:
-        stream = self._open_stream()
+    def _start(self, now: datetime, start_args: dict[str, Any]) -> None:
+        if start_args and _accepts_kwargs(self._open_stream):
+            stream = self._open_stream(**start_args)
+        else:
+            stream = self._open_stream()
         if stream is None:
             log.warning("remote-camera: cannot open the camera stream — session not started")
             return
@@ -133,6 +217,7 @@ class CameraSessionDriver:
             target=self._run_pump, args=(stream,), name="camera-pump", daemon=True
         )
         self._pump.start()
+        self._emit_audit(phase="started")
         log.info("remote-camera session started")
 
     def _run_pump(self, stream: _Stream) -> None:
@@ -140,20 +225,27 @@ class CameraSessionDriver:
         (the stream is closed → its frame iterator ends)."""
         try:
             for frame in stream.frames():
-                if not self._active:
-                    break
-                self._frame_seq += 1
-                self._sink.send_frame({**frame, "seq": self._frame_seq})
+                with self._lock:
+                    if not self._active or self._stream is not stream:
+                        break
+                    self._frame_seq += 1
+                    seq = self._frame_seq
+                self._sink.send_frame({**frame, "seq": seq})
         except Exception:  # noqa: BLE001 — a pump error must not crash the daemon
             log.warning("remote-camera pump ended on error", exc_info=True)
 
     def _stop(self, reason: str) -> None:
+        was_active = self._active
         self._active = False
+        frames = self._frame_seq
         stream, self._stream = self._stream, None
+        self._pump = None
         if stream is not None:
             stream.close()  # ends the pump's frame iterator
+        if was_active:
+            self._emit_audit(phase="stopped", frames=frames, reason=reason)
         log.info(
             "remote-camera session stopped (%s) after %d frames",
             reason,
-            self._frame_seq,
+            frames,
         )

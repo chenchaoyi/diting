@@ -30,7 +30,11 @@ is committed in plaintext.
 - **Pre-push hook (`.githooks/pre-push`)** blocks direct pushes to `main` and
   checks author/committer email identity before pushing to a public remote.
 - **Blind relay contract**: the relay stores only ciphertext envelopes and
-  hashes of derived bearer tokens (`sha256(HMAC(key, ...))`).
+  hashes of derived bearer tokens (`sha256(HMAC(key, ...))`), enforces request
+  body size caps (`413`), validates APNs hex device tokens, and prunes expired
+  rows via Cron. Push notifications default to **opaque** content-free category
+  doorbells (`DITING_COMPANION_PUSH_PRIVACY=opaque`); opt into cleartext
+  summaries only explicitly via `DITING_COMPANION_PUSH_PRIVACY=summary`.
 - **Active LAN probe guards**: UPnP `LOCATION` fetches enforce `http`/`https`
   only, literal RFC 1918 IPv4 pinned to the SSDP sender IP, no redirects or
   proxies, and reject XML `<!DOCTYPE`/`<!ENTITY` declarations; NBNS responses

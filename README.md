@@ -731,6 +731,7 @@ somewhere other than the current working directory.
 | `DITING_COMPANION` | unset | Set to `0` to disable companion forwarding without unpairing. Any other value (or unset) leaves it active when paired. |
 | `DITING_COMPANION_RELAY` | `https://diting-companion-relay.ccy-chenchaoyi.workers.dev` | Override the companion relay base URL used by `diting companion pair`. |
 | `DITING_COMPANION_STATE` | `~/.config/diting/diting-companion.json` (fallback `./diting-companion.json`) | Path to the companion pairing-state file (holds the secret key; `0600`, with sibling `.seq` cursor). |
+| `DITING_COMPANION_PUSH_PRIVACY` | `opaque` | APNs push doorbell privacy mode: `opaque` sends category-only content-free alerts (no SSID/BSSID/IP/device names leave encrypted envelopes); set `summary` to opt into cleartext one-line notification summaries. |
 
 ## macOS caveats
 

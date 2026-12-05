@@ -1321,10 +1321,13 @@ def _companion_relay_url(argv: list[str]) -> str:
 
 
 def _companion_pair(argv: list[str]) -> None:
+    from .companion import runtime as cruntime
     from .companion import state as cstate
 
     relay = _companion_relay_url(argv)
     existing = cstate.load_state()
+    if existing is not None:
+        cruntime.delete_remote_channel(existing)
     st = cstate.PairingState.generate(relay)
     path = st.save()
     if existing is not None:
@@ -1352,8 +1355,12 @@ def _companion_status() -> None:
 
 
 def _companion_unpair() -> None:
+    from .companion import runtime as cruntime
     from .companion import state as cstate
 
+    existing = cstate.load_state()
+    if existing is not None:
+        cruntime.delete_remote_channel(existing)
     if cstate.clear_state():
         print(t("Unpaired."))
     else:
