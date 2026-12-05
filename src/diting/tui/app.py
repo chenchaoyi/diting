@@ -19,7 +19,6 @@ import asyncio
 import os
 import re
 import time
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -34,27 +33,27 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import RichLog, Static
 
-from .backend import WiFiBackend
-from .ble import (
+from ..backend import WiFiBackend
+from ..ble import (
     BLEDevice,
     BLEHistory,
     BLEPoller,
     is_silent_device,
     service_category,
 )
-from ._watchdog import SilenceClock, WatchdogConfig, maybe_notify
-from .environment import (
+from .._watchdog import SilenceClock, WatchdogConfig, maybe_notify
+from ..environment import (
     APBaseline,
     DEFAULT_SPIKE_MIN_DB,
     DEFAULT_SPIKE_RATIO,
     EnvironmentMonitor,
     RFStirEvent,
 )
-from .event_log import EventLogger, build_monitors_manifest
-from .familiarity import FamiliarityStore
-from .insights import InsightEngine, format_insight_summary
-from .threats import ThreatEngine
-from .events import (
+from ..event_log import EventLogger, build_monitors_manifest
+from ..familiarity import FamiliarityStore
+from ..insights import InsightEngine, format_insight_summary
+from ..threats import ThreatEngine
+from ..events import (
     BLEDeviceLeftEvent,
     BLEDeviceSeenEvent,
     BonjourServiceLeftEvent,
@@ -68,73 +67,40 @@ from .events import (
     LinkStateEvent,
     LossBurstEvent,
 )
-from .i18n import cell_len, fit_cells, get_lang, pad_cells, t
-from .latency import LatencyAggregate
-from .models import Connection, ScanResult, normalize_bssid
-from .network import (
+from ..i18n import cell_len, fit_cells, get_lang, pad_cells, t
+from ..latency import LatencyAggregate
+from ..models import Connection, ScanResult
+from ..network import (
     NetworkInventory, band_label, cluster_label, format_bssid,
     lookup_ap_vendor,
 )
-from .poller import (
+from ..poller import (
     ConnectionUpdate,
     RoamEvent,
     ScanUpdate,
     WiFiPoller,
 )
-
-
-# ---------- view-mode display ----------
-
-# Cycle order for the `n` toggle. Lives next to the display map so
-# the order is documented in one place. Kept as a tuple so callers
-# can `list(VIEW_CYCLE).index(mode)` for "next mode" math.
-VIEW_CYCLE: tuple[str, ...] = ("wifi", "ble", "mdns", "lan")
-
-# Internal mode tokens → user-facing display names. The internal
-# tokens (`wifi`, `ble`, `mdns`, `lan`) stay everywhere in code for
-# grep-ability and stability; the display map exists so the user
-# sees `Bonjour` instead of `mdns` and `Wi-Fi` instead of `wifi`.
-# `lan` is an acronym so its display name matches the token. Used
-# by the header subtitle, the third-slot panel's border-title tab
-# indicator, and the GroupedFooter's `n  → <next>` label.
-_VIEW_DISPLAY_NAMES: dict[str, str] = {
-    "wifi": "Wi-Fi",
-    "ble": "BLE",
-    "mdns": "Bonjour",
-    "lan": "LAN",
-}
-
-
-def _view_display_name(mode: str) -> str:
-    """Map an internal view-mode token to its user-facing name.
-
-    Returns the input unchanged for unknown modes so future modes
-    don't crash existing renderers.
-    """
-    return _VIEW_DISPLAY_NAMES.get(mode, mode)
-
-
-def _view_tabs_border_title(active: str) -> str:
-    """Compose the always-visible tab indicator that lives in the
-    third-slot panel's `border_title`.
-
-    Renders as Rich markup so per-segment styling lands when Textual
-    paints the border. The active view is bold-cyan; the others are
-    dimmed. The user can see from any single screen which views
-    exist and which one is active.
-
-    Example outputs:
-    - active="wifi": "[bold cyan]Wi-Fi[/]  ·  [dim]BLE[/]  ·  [dim]Bonjour[/]  ·  [dim]LAN[/]"
-    - active="lan":  "[dim]Wi-Fi[/]  ·  [dim]BLE[/]  ·  [dim]Bonjour[/]  ·  [bold cyan]LAN[/]"
-    """
-    parts: list[str] = []
-    for mode in VIEW_CYCLE:
-        label = _view_display_name(mode)
-        if mode == active:
-            parts.append(f"[bold cyan]{label}[/]")
-        else:
-            parts.append(f"[dim]{label}[/]")
-    return "  ·  ".join(parts)
+from .list_panel import (
+    BaseListPanel,
+    VIEW_CYCLE,
+    _LOGO_MARK_ART,
+    _view_display_name,
+    _view_tabs_border_title,
+)
+from .scoring import (
+    _APGroup,
+    _band_bucket,
+    _band_counts,
+    _best_roam_candidate,
+    _best_same_ssid_candidate,
+    _country_codes,
+    _current_channel_load,
+    _group_by_ap,
+    _link_score,
+    _merge_current,
+    _recommended_channel,
+    _score_style,
+)
 
 
 # ---------- panels ----------
@@ -267,176 +233,13 @@ class ConnectionPanel(Static):
             self.update(Group(header, Text(""), body, signal_line))
 
 
-# ---------- listening mark (animated waiting state) ----------
-
-# Pixel-art rendering of `docs/design/diting-design/assets/logo-mark.svg`.
-# The SVG is a 9-col × 7-row grid on 8-pixel cells (radar antenna + body
-# with a centre cutout + two pairs of feet + an underbar). We collapse
-# each vertical pair of grid rows into one terminal row using Unicode
-# half-block characters (Block Elements range, U+2580..U+259F), which
-# Fira Code renders at exactly the cell grid with no anti-aliasing gaps.
-# The seventh "underbar" grid row is delivered by the BrandHeader's
-# `border-bottom: tall #fea62b` style rather than a fourth content row,
-# which keeps the underbar's width tied to the actual rendered width.
-# Shared by the brand header (`_LogoMark`) and the list panels'
-# waiting-state animation (`_listening_mark`).
-_LOGO_MARK_ART = "  █      \n█▀██████▄\n▀██▀▀▀▀██"
-
-_WAIT_FRAMES = 5      # frame 0 = rest (no pulse), then 4 travelling positions
-_WAIT_TICK_S = 0.6    # ≤2 Hz repaint of one small Static — negligible
-
-
-def _listening_mark(tick: int, caption: str) -> Text:
-    """One frame of the waiting-state mark.
-
-    The beast renders exactly as the brand header draws it (the mark is
-    the only mark — its geometry is never touched); the animation is a
-    single radar pulse dot travelling away from the antenna, a picture
-    of the sweep that is actually in flight. Pure ``(tick, caption) →
-    Text`` so frames are unit-testable without an App. Frame 0 is the
-    rest frame (no dot) so first paints and snapshot captures are
-    deterministic.
-    """
-    rows = _LOGO_MARK_ART.split("\n")
-    phase = tick % _WAIT_FRAMES
-    antenna = list(rows[0].ljust(9))
-    if phase:
-        antenna[3 + phase] = "·"
-    out = Text()
-    out.append("".join(antenna).rstrip(), style="bold #fea62b")
-    out.append("\n")
-    out.append(rows[1], style="bold #fea62b")
-    out.append("\n")
-    out.append(rows[2], style="bold #fea62b")
-    out.append("\n")
-    out.append(caption, style="dim italic")
-    return out
-
-
-class _ListeningWait:
-    """Waiting-state animation shared by the four list panels.
-
-    The timer is created paused and only resumed while the panel is
-    visible AND showing a waiting placeholder — a populated or hidden
-    panel carries zero animation cost. The tick frame-freezes while
-    polling is paused (`p`): the pulse pictures a sweep in flight, so
-    it must not pretend one is running. Subclasses set
-    ``_WAIT_BODY_ID`` and call ``_init_listening_wait`` from
-    ``on_mount``, ``_show_listening_wait`` on every waiting-state
-    paint, and ``_clear_listening_wait`` on every data paint.
-    """
-
-    _WAIT_BODY_ID: str
-
-    def _init_listening_wait(self) -> None:
-        self._wait_tick = 0
-        self._wait_caption: str | None = None
-        self._wait_timer = self.set_interval(
-            _WAIT_TICK_S, self._advance_listening_wait, pause=True,
-        )
-
-    def _show_listening_wait(self, caption: str) -> None:
-        self._wait_caption = caption
-        self._wait_tick = 0
-        try:
-            self.query_one(self._WAIT_BODY_ID, Static).update(
-                _listening_mark(0, caption)
-            )
-        except NoMatches:
-            return
-        # Timer exists only after _init_listening_wait (i.e. mounted);
-        # unmounted panels in unit tests still get the frame painted.
-        timer = getattr(self, "_wait_timer", None)
-        if timer is not None and self.display:
-            timer.resume()
-
-    def _clear_listening_wait(self) -> None:
-        self._wait_caption = None
-        timer = getattr(self, "_wait_timer", None)
-        if timer is not None:
-            timer.pause()
-
-    def _advance_listening_wait(self) -> None:
-        if self._wait_caption is None or not self.display:
-            return
-        if getattr(self.app, "_paused", False):
-            return  # frame-freeze: nothing is sweeping while paused
-        self._wait_tick += 1
-        try:
-            self.query_one(self._WAIT_BODY_ID, Static).update(
-                _listening_mark(self._wait_tick, self._wait_caption)
-            )
-        except NoMatches:
-            pass
-
-    def on_hide(self) -> None:
-        timer = getattr(self, "_wait_timer", None)
-        if timer is not None:
-            timer.pause()
-
-    def on_show(self) -> None:
-        timer = getattr(self, "_wait_timer", None)
-        if timer is not None and self._wait_caption is not None:
-            timer.resume()
-
-
-class ScanPanel(_ListeningWait, VerticalScroll):
-    # ScrollableContainer defaults ALLOW_MAXIMIZE off; the four list
-    # panels opt in so the `z` zoom binding can maximize them in place.
-    ALLOW_MAXIMIZE = True
+class ScanPanel(BaseListPanel):
+    _VIEW_KEY = "wifi"
+    _BODY_ID = "scan-body"
     _WAIT_BODY_ID = "#scan-body"
-    DEFAULT_CSS = """
-    ScanPanel {
-        height: 1fr;
-        border: heavy $accent;
-        padding: 0 1;
-    }
-    ScanPanel > #scan-body {
-        height: auto;
-    }
-    """
-
-    def compose(self) -> ComposeResult:
-        yield Static(Text(t("(scanning...)"), style="dim italic"), id="scan-body")
-
-    def on_mount(self) -> None:
-        # Tab indicator goes in the title; panel-specific detail (count
-        # / sort / scan-age) lands in the subtitle once update_scan runs.
-        self.border_title = _view_tabs_border_title("wifi")
-        self.border_subtitle = t("Nearby BSSIDs")
-        self._init_listening_wait()
-        self._show_listening_wait(t("(scanning...)"))
-        # Per-line mapping populated on every update_scan() call. Mirrors
-        # BLEPanel._y_to_id — index into ``_y_to_key`` by body line, get
-        # back the scan-row identifier (or None for header / group /
-        # spacer rows where a click is a no-op).
-        self._y_to_key: list[str | None] = []
-
-    def on_click(self, event) -> None:
-        """Click-to-select-and-inspect for Wi-Fi scan rows.
-
-        Same gesture pattern as BLEPanel.on_click — turns a click into
-        a (line → key) lookup via the mapping built during render, then
-        delegates to the App's `_wifi_set_selected(key, inspect=True)`.
-        Clicks on header / group-summary / spacer rows land on None and
-        no-op.
-        """
-        try:
-            body = self.query_one("#scan-body", Static)
-        except Exception:
-            return
-        offset = event.get_content_offset(body)
-        if offset is None:
-            return
-        line = offset.y
-        if line < 0 or line >= len(self._y_to_key):
-            return
-        key = self._y_to_key[line]
-        if key is None:
-            return
-        app = self.app
-        if hasattr(app, "_wifi_set_selected"):
-            app._wifi_set_selected(key, inspect=True)
+    _WAIT_CAPTION_KEY = "(scanning...)"
+    _SUBTITLE_KEY = "Nearby BSSIDs"
+    _SELECT_CALLBACK = "_wifi_set_selected"
 
     def update_scan(
         self,
@@ -457,11 +260,7 @@ class ScanPanel(_ListeningWait, VerticalScroll):
         )
         identity = t("  · identity TCC-redacted") if all_redacted else ""
         sort_label = t("  · sort: {mode}", mode=t(sort_mode))
-        # Border title carries the cross-view tab indicator so the
-        # user can see from any screen that three views exist.
         self.border_title = _view_tabs_border_title("wifi")
-        # Detail (count + scan age + sort) moves to the subtitle so
-        # it's still visible without crowding the tab list.
         self.border_subtitle = (
             t("Nearby BSSIDs") + f" ({len(results)}){ago}{identity}{sort_label}"
         )
@@ -469,13 +268,11 @@ class ScanPanel(_ListeningWait, VerticalScroll):
             self._show_listening_wait(
                 t("(no APs from last scan — likely throttle, retrying)")
             )
-            self._y_to_key = []
+            self._set_y_map([])
             return
         self._clear_listening_wait()
 
         lines: list[Text] = [_header_line()]
-        # Per-line key map parallel to ``lines``. Header / group-summary
-        # / spacer rows hold None so a click translates to "no-op".
         y_map: list[str | None] = [None]
 
         def _append_row(r: ScanResult) -> None:
@@ -487,20 +284,12 @@ class ScanPanel(_ListeningWait, VerticalScroll):
             y_map.append(key)
 
         if sort_mode == "ap":
-            # Group by physical AP (inventory name or cluster_label),
-            # sort within each group by RSSI desc, sort groups by best
-            # RSSI desc with the current AP's group floated to position
-            # 0. Each group gets a 1-line summary header above its rows.
             for group in _group_by_ap(results, current_bssid, inv):
                 lines.append(_group_header(group, inv))
                 y_map.append(None)
                 for r in group.rows:
                     _append_row(r)
         else:
-            # Default 'signal' mode. Pin the currently associated AP at
-            # the top, sort everything else by RSSI desc — without the
-            # pin a corporate scan with 100+ rows would push the user's
-            # own row off the viewport.
             cur = (current_bssid or "").lower()
             current_rows = [r for r in results if r.bssid and r.bssid.lower() == cur]
             other_rows = [r for r in results if not (r.bssid and r.bssid.lower() == cur)]
@@ -511,7 +300,8 @@ class ScanPanel(_ListeningWait, VerticalScroll):
             for r in current_rows + other_rows:
                 _append_row(r)
         self.query_one("#scan-body", Static).update(Group(*lines))
-        self._y_to_key = y_map
+        self._set_y_map(y_map)
+        self.scroll_selection_into_view(selected_key)
 
 
 class EnvironmentPanel(Static):
@@ -1682,79 +1472,24 @@ def _basics_content() -> tuple[Text, Text]:
     return body, footer
 
 
-class BLEPanel(_ListeningWait, VerticalScroll):
+class BLEPanel(BaseListPanel):
     """Nearby BLE devices, swapped into the third panel slot when the
-    user toggles to the BLE view via the `n` binding.
+    user toggles to the BLE view via the `n` binding."""
 
-    Sort order is RSSI desc by default. The rolling map of devices is
-    owned by :class:`diting.ble.BLEPoller`; this widget renders
-    whatever the latest snapshot contained, including merge-folded
-    rows (which carry a ``(merged N)`` badge so the user can see the
-    fuzzy-merge happening rather than wondering where rotated UUIDs
-    went).
-    """
-
-    ALLOW_MAXIMIZE = True  # opt in to the `z` zoom (see ScanPanel)
+    _VIEW_KEY = "ble"
+    _BODY_ID = "ble-body"
     _WAIT_BODY_ID = "#ble-body"
+    _WAIT_CAPTION_KEY = "(no BLE devices yet — scanning...)"
+    _SUBTITLE_KEY = "Nearby BLE devices"
+    _SELECT_CALLBACK = "_ble_set_selected"
 
-    DEFAULT_CSS = """
-    BLEPanel {
-        height: 1fr;
-        border: heavy $accent;
-        padding: 0 1;
-    }
-    BLEPanel > #ble-body {
-        height: auto;
-    }
-    """
+    @property
+    def _y_to_id(self) -> list[str | None]:
+        return getattr(self, "_y_to_key", [])
 
-    def compose(self) -> ComposeResult:
-        yield Static(
-            Text(t("(no BLE devices yet — scanning...)"), style="dim italic"),
-            id="ble-body",
-        )
-
-    def on_mount(self) -> None:
-        # Tab indicator in the title; panel-specific detail (count
-        # / state placeholder) lands in the subtitle.
-        self.border_title = _view_tabs_border_title("ble")
-        self.border_subtitle = t("Nearby BLE devices")
-        self._init_listening_wait()
-        self._show_listening_wait(t("(no BLE devices yet — scanning...)"))
-        # Per-line mapping populated on every update_devices() call.
-        # ``_y_to_id[i]`` is the identifier rendered at body line i, or
-        # None for header / spacer rows. Used by ``on_click`` to turn a
-        # mouse click into a selection. Cleared when the panel resets
-        # to its empty / permission-blocked state.
-        self._y_to_id: list[str | None] = []
-
-    def on_click(self, event) -> None:
-        """Click-to-select-and-inspect.
-
-        Translates the click coordinates into a body line via Textual's
-        ``get_content_offset`` (handles border / padding / scroll for
-        us), then matches that line to an identifier via ``_y_to_id``.
-        Single click both selects the row and opens the detail modal —
-        same gesture mobile users expect, and saves the user from
-        having to chase the click with a keyboard ``i``. Clicks on
-        header / spacer / out-of-content land on None and no-op.
-        """
-        try:
-            body = self.query_one("#ble-body", Static)
-        except Exception:
-            return
-        offset = event.get_content_offset(body)
-        if offset is None:
-            return
-        line = offset.y
-        if line < 0 or line >= len(self._y_to_id):
-            return
-        ident = self._y_to_id[line]
-        if ident is None:
-            return
-        app = self.app
-        if hasattr(app, "_ble_set_selected"):
-            app._ble_set_selected(ident, inspect=True)
+    @_y_to_id.setter
+    def _y_to_id(self, value: list[str | None]) -> None:
+        self._y_to_key = value
 
     def update_devices(
         self,
@@ -1764,20 +1499,9 @@ class BLEPanel(_ListeningWait, VerticalScroll):
         *,
         selected_id: str | None = None,
     ) -> None:
-        # Only show a "(N)" device-count suffix when scanning is actually
-        # working. In every other state the count would be 0 and the
-        # body explains why — putting (0) in the title alongside a
-        # "permission required" / "Bluetooth off" message reads as a
-        # contradiction (did the scan run and find nothing? did it
-        # never start?). The Swift helper distinguishes 'denied' /
-        # 'unavailable' / 'error' / 'unknown' on purpose; surface each
-        # with its own actionable placeholder rather than collapsing
-        # everything except 'denied' into "scanning...".
         base_title = t("Nearby BLE devices")
         body = self.query_one("#ble-body", Static)
 
-        # Border title always carries the cross-view tab indicator.
-        # Detail (count / state) goes in the border subtitle.
         self.border_title = _view_tabs_border_title("ble")
         if permission_state == "granted":
             total = len(devices) + len(connected)
@@ -1785,18 +1509,11 @@ class BLEPanel(_ListeningWait, VerticalScroll):
             if not devices and not connected:
                 self._show_listening_wait(
                     t("(no BLE devices yet — scanning...)"))
-                self._y_to_id = []
+                self._set_y_map([])
                 return
             self._clear_listening_wait()
             lines: list[Text] = []
-            # Per-line identifier map for click-to-select. Mirrors
-            # ``lines`` 1:1 — header / spacer rows hold None.
             y_map: list[str | None] = []
-            # Connected section first (per spec layout B): "what's
-            # actually connected to my Mac right now?" answers a more
-            # immediate question than "what's broadcasting nearby?".
-            # Section is omitted entirely when empty so a Mac with no
-            # paired peripherals does not get an empty header.
             if connected:
                 lines.append(_ble_section_header("Connected", len(connected)))
                 y_map.append(None)
@@ -1808,7 +1525,6 @@ class BLEPanel(_ListeningWait, VerticalScroll):
                         row.stylize("reverse")
                     lines.append(row)
                     y_map.append(d.identifier)
-                # Spacer between sections so they read as distinct.
                 lines.append(Text(""))
                 y_map.append(None)
             if devices:
@@ -1820,21 +1536,16 @@ class BLEPanel(_ListeningWait, VerticalScroll):
                 for d in devices:
                     row = _ble_row_line(d, now)
                     if selected_id is not None and d.identifier == selected_id:
-                        # Reverse video makes the cursor stand out without
-                        # adding a new colour role; works in both light
-                        # and dark terminals.
                         row.stylize("reverse")
                     lines.append(row)
                     y_map.append(d.identifier)
             body.update(Group(*lines))
-            self._y_to_id = y_map
+            self._set_y_map(y_map)
+            self.scroll_selection_into_view(selected_id)
             return
 
-        # Non-granted: drop the count, show a state-specific message.
-        # No clickable rows in any of these states. Border title is
-        # already the tab indicator; subtitle is just the panel name.
         self.border_subtitle = base_title
-        self._y_to_id = []
+        self._set_y_map([])
         self._clear_listening_wait()
         if permission_state == "denied":
             body.update(Text(t("(BLE permission required)"),
@@ -1854,71 +1565,20 @@ class BLEPanel(_ListeningWait, VerticalScroll):
                 t("(BLE error — Bluetooth may be off in Control Center)"),
                 style="dim italic",
             ))
-        else:  # 'unknown' or any future state
+        else:
             body.update(Text(t("(BLE state unknown — waiting for helper)"),
                              style="dim italic"))
 
 
-class BonjourPanel(_ListeningWait, VerticalScroll):
-    """Nearby mDNS / Bonjour devices, swapped into the third panel
-    slot when the user toggles to the mDNS view via the `n` binding
-    (third position in the wifi → ble → mdns cycle).
+class BonjourPanel(BaseListPanel):
+    """Nearby mDNS / Bonjour devices, swapped into the third panel slot."""
 
-    Simpler than `BLEPanel`: no RSSI / signal-bar column (mDNS
-    doesn't carry signal strength), no connected-vs-advertising
-    split (one flat list), no per-device history sparkline (mDNS
-    state is a snapshot, not a numeric series).
-    """
-
-    ALLOW_MAXIMIZE = True  # opt in to the `z` zoom (see ScanPanel)
+    _VIEW_KEY = "mdns"
+    _BODY_ID = "mdns-body"
     _WAIT_BODY_ID = "#mdns-body"
-
-    DEFAULT_CSS = """
-    BonjourPanel {
-        height: 1fr;
-        border: heavy $accent;
-        padding: 0 1;
-    }
-    BonjourPanel > #mdns-body {
-        height: auto;
-    }
-    """
-
-    def compose(self) -> ComposeResult:
-        yield Static(
-            Text(t("(no Bonjour devices yet — scanning...)"),
-                 style="dim italic"),
-            id="mdns-body",
-        )
-
-    def on_mount(self) -> None:
-        # Tab indicator in title; panel-specific detail in subtitle.
-        self.border_title = _view_tabs_border_title("mdns")
-        self.border_subtitle = t("Nearby Bonjour devices")
-        self._init_listening_wait()
-        self._show_listening_wait(t("(no Bonjour devices yet — scanning...)"))
-        # Per-line mapping populated on every update_devices() call —
-        # mirrors BLEPanel._y_to_id / ScanPanel._y_to_key. Used by
-        # on_click to turn a click into a selection.
-        self._y_to_key: list[str | None] = []
-
-    def on_click(self, event) -> None:
-        try:
-            body = self.query_one("#mdns-body", Static)
-        except Exception:
-            return
-        offset = event.get_content_offset(body)
-        if offset is None:
-            return
-        line = offset.y
-        if line < 0 or line >= len(self._y_to_key):
-            return
-        key = self._y_to_key[line]
-        if key is None:
-            return
-        app = self.app
-        if hasattr(app, "_bonjour_set_selected"):
-            app._bonjour_set_selected(key, inspect=True)
+    _WAIT_CAPTION_KEY = "(no Bonjour devices yet — scanning...)"
+    _SUBTITLE_KEY = "Nearby Bonjour devices"
+    _SELECT_CALLBACK = "_bonjour_set_selected"
 
     def update_devices(
         self, devices: list, *,
@@ -1926,13 +1586,6 @@ class BonjourPanel(_ListeningWait, VerticalScroll):
         sort_mode: str = "service",
         lan_lookup=None,
     ) -> None:
-        """Refresh the Bonjour panel.
-
-        ``lan_lookup`` is forwarded to the row renderers so they can
-        cross-reference the LAN side's OUI vendor by IPv4 address —
-        Bonjour-derived vendor is often None for non-Apple gear, and
-        the LAN side already knows the IEEE-registered brand.
-        """
         body = self.query_one("#mdns-body", Static)
         base_title = t("Nearby Bonjour devices")
         self.border_title = _view_tabs_border_title("mdns")
@@ -1940,7 +1593,7 @@ class BonjourPanel(_ListeningWait, VerticalScroll):
             self.border_subtitle = base_title
             self._show_listening_wait(
                 t("(no Bonjour devices yet — scanning...)"))
-            self._y_to_key = []
+            self._set_y_map([])
             return
         self._clear_listening_wait()
         now = datetime.now(timezone.utc)
@@ -1963,7 +1616,8 @@ class BonjourPanel(_ListeningWait, VerticalScroll):
             lines.append(row)
             y_map.append(key)
         body.update(Group(*lines))
-        self._y_to_key = y_map
+        self._set_y_map(y_map)
+        self.scroll_selection_into_view(selected_key)
 
 
 # ---------- LAN-inventory column widths ----------
@@ -2135,61 +1789,15 @@ def _lan_row_line(
     return line
 
 
-class LANPanel(_ListeningWait, VerticalScroll):
-    """Nearby LAN hosts (ARP + ICMP discovery), swapped into the
-    third panel slot when the user toggles to the LAN view via the
-    `n` binding (fourth position in the wifi → ble → mdns → lan cycle).
+class LANPanel(BaseListPanel):
+    """Nearby LAN hosts (ARP + ICMP discovery), swapped into the third panel slot."""
 
-    Before the first ``LANInventoryUpdate`` lands, the panel shows a
-    `(sweeping subnet…)` placeholder. After, one row per host
-    sorted self → gateway → IP ascending.
-    """
-
-    ALLOW_MAXIMIZE = True  # opt in to the `z` zoom (see ScanPanel)
+    _VIEW_KEY = "lan"
+    _BODY_ID = "lan-body"
     _WAIT_BODY_ID = "#lan-body"
-
-    DEFAULT_CSS = """
-    LANPanel {
-        height: 1fr;
-        border: heavy $accent;
-        padding: 0 1;
-    }
-    LANPanel > #lan-body {
-        height: auto;
-    }
-    """
-
-    def compose(self) -> ComposeResult:
-        yield Static(
-            Text(t("(sweeping subnet…)"), style="dim italic"),
-            id="lan-body",
-        )
-
-    def on_mount(self) -> None:
-        self.border_title = _view_tabs_border_title("lan")
-        self.border_subtitle = t("Nearby LAN hosts")
-        self._init_listening_wait()
-        self._show_listening_wait(t("(sweeping subnet…)"))
-        # Per-line key map for mouse click → select-and-inspect.
-        self._y_to_key: list[str | None] = []
-
-    def on_click(self, event) -> None:
-        try:
-            body = self.query_one("#lan-body", Static)
-        except Exception:
-            return
-        offset = event.get_content_offset(body)
-        if offset is None:
-            return
-        line = offset.y
-        if line < 0 or line >= len(self._y_to_key):
-            return
-        key = self._y_to_key[line]
-        if key is None:
-            return
-        app = self.app
-        if hasattr(app, "_lan_set_selected"):
-            app._lan_set_selected(key, inspect=True)
+    _WAIT_CAPTION_KEY = "(sweeping subnet…)"
+    _SUBTITLE_KEY = "Nearby LAN hosts"
+    _SELECT_CALLBACK = "_lan_set_selected"
 
     def update_hosts(
         self,
@@ -2198,23 +1806,13 @@ class LANPanel(_ListeningWait, VerticalScroll):
         selected_mac: str | None = None,
         chip_anchor: datetime | None = None,
     ) -> None:
-        """Refresh the panel from a ``LANInventoryUpdate``.
-
-        ``update`` is ``None`` before the first sweep returns; the
-        panel then renders only the sweeping placeholder.
-
-        ``chip_anchor`` is forwarded to ``_lan_row_line`` and is the
-        LAN poller's construction time — used to suppress the
-        `[new]` chip on rows that were observed in the initial
-        sweep (those are session baseline, not actually new).
-        """
         body = self.query_one("#lan-body", Static)
         base_title = t("Nearby LAN hosts")
         self.border_title = _view_tabs_border_title("lan")
         if update is None or not update.hosts:
             self.border_subtitle = base_title
             self._show_listening_wait(t("(sweeping subnet…)"))
-            self._y_to_key = []
+            self._set_y_map([])
             return
         self._clear_listening_wait()
         now = datetime.now(timezone.utc)
@@ -2230,7 +1828,8 @@ class LANPanel(_ListeningWait, VerticalScroll):
             lines.append(row)
             y_map.append(host.mac)
         body.update(Group(*lines))
-        self._y_to_key = y_map
+        self._set_y_map(y_map)
+        self.scroll_selection_into_view(selected_mac)
 
 
 class EventsPanel(RichLog):
@@ -2823,56 +2422,6 @@ RoamLogPanel = EventsPanel
 
 # ---------- helpers ----------
 
-@dataclass(frozen=True, slots=True)
-class _APGroup:
-    """One physical AP and the BSSIDs we observed it broadcasting."""
-    key: str            # inventory name when matched, else cluster_label
-    is_current: bool    # whether the user's current connection is in here
-    rows: tuple[ScanResult, ...]
-
-
-def _group_by_ap(
-    results: list[ScanResult],
-    current_bssid: str | None,
-    inv: NetworkInventory,
-) -> list[_APGroup]:
-    """Bucket scan rows by their physical AP, then sort.
-
-    Group key is `inv.resolve(bssid)` if known, else `cluster_label(bssid)`
-    — this means inventory names and auto-clustered MACs share the same
-    grouping space (an AP that has both is impossible since a name can
-    only resolve to one inventory entry).
-
-    Within each group rows are sorted by RSSI desc. Groups themselves
-    are sorted by the best RSSI in each group, with the group containing
-    the user's current connection floated to the top regardless of
-    signal — same rationale as the pin in 'signal' mode.
-    """
-    buckets: dict[str, list[ScanResult]] = {}
-    for r in results:
-        key = inv.resolve(r.bssid)
-        if key is None:
-            key = cluster_label(r.bssid) if r.bssid else "(redacted)"
-        buckets.setdefault(key, []).append(r)
-    cur = (current_bssid or "").lower()
-    groups: list[_APGroup] = []
-    for key, rows in buckets.items():
-        rows.sort(
-            key=lambda r: r.rssi_dbm if r.rssi_dbm is not None else -200,
-            reverse=True,
-        )
-        is_current = any(r.bssid and r.bssid.lower() == cur for r in rows)
-        groups.append(_APGroup(key=key, is_current=is_current, rows=tuple(rows)))
-    groups.sort(
-        key=lambda g: (
-            0 if g.is_current else 1,
-            -max(
-                (r.rssi_dbm if r.rssi_dbm is not None else -200) for r in g.rows
-            ),
-        )
-    )
-    return groups
-
 
 def _group_header(group: _APGroup, inv: NetworkInventory) -> Text:
     """Render a one-line summary above each group in 'ap' mode."""
@@ -2881,9 +2430,6 @@ def _group_header(group: _APGroup, inv: NetworkInventory) -> Text:
     worst = min(rssis) if rssis else None
     ssids = sorted({r.ssid for r in group.rows if r.ssid})
     n = len(group.rows)
-    # English distinguishes singular / plural; the Chinese catalog
-    # collapses both onto the same translation, so the call site does
-    # not branch on language.
     bssid_word = t("BSSID") if n == 1 else t("BSSIDs")
     rssi_part = (
         f"{best} dBm" if best == worst or best is None or worst is None
@@ -2896,7 +2442,6 @@ def _group_header(group: _APGroup, inv: NetworkInventory) -> Text:
     )
     line = Text()
     line.append("  ── ", style="dim")
-    # cluster labels start with '?'; inventory names never do.
     name_style = "bold dim" if group.key.startswith("?") else "bold cyan"
     line.append(group.key, style=name_style)
     line.append(t("  ·  {n} {bssid_word}  ·  {rssi_part}",
@@ -2905,54 +2450,6 @@ def _group_header(group: _APGroup, inv: NetworkInventory) -> Text:
     if group.is_current:
         line.append(t("  · current"), style="bold cyan")
     return line
-
-
-def _merge_current(
-    scan: list[ScanResult], conn: Connection | None
-) -> list[ScanResult]:
-    """Ensure the panel shows a row for the currently associated AP, with
-    Connection-derived values, even when CoreWLAN's scan omitted it or
-    reported stale channel data.
-
-    Two behaviours combined:
-    - If the scan list does not include the associated BSSID, prepend a
-      synthetic row built from the Connection.
-    - If it does, replace the existing scan row with the synthetic row
-      so the user sees the same RSSI / channel as the Connection panel
-      above. Scan beacons can lag the radio's actual association state
-      (DFS / channel hops) and we do not want the panel to show two
-      different channels for the same BSSID at the same instant.
-    """
-    if conn is None or conn.bssid is None:
-        return scan
-    # Normalize both sides: producers emit the canonical zero-padded
-    # form, but injected backends (tests, snapshot fakes) and the
-    # pre-fix SCDynamicStore spelling ("…:3c:b") must still match.
-    target = normalize_bssid(conn.bssid)
-    synth = ScanResult(
-        ssid=conn.ssid,
-        bssid=conn.bssid,
-        rssi_dbm=conn.rssi_dbm,
-        noise_dbm=conn.noise_dbm,
-        channel=conn.channel,
-        channel_width_mhz=conn.channel_width_mhz,
-        channel_band=conn.channel_band,
-        phy_mode=conn.phy_mode,
-        security=conn.security,
-        timestamp=conn.timestamp,
-        country_code=conn.country_code,
-    )
-    out: list[ScanResult] = []
-    replaced = False
-    for r in scan:
-        if r.bssid and normalize_bssid(r.bssid) == target:
-            out.append(synth)
-            replaced = True
-        else:
-            out.append(r)
-    if not replaced:
-        return [synth, *out]
-    return out
 
 
 def _fmt(value, suffix: str = "") -> str:
@@ -3556,220 +3053,6 @@ def _score_line(results: list[ScanResult], current: Connection | None) -> Text:
         line.append(_format_reason_clause(translated), style="dim")
     line.append(t("  press c to re-roam"), style="dim")
     return line
-
-
-@dataclass(frozen=True, slots=True)
-class _LinkScore:
-    score: int
-    reasons: tuple[str, ...]
-
-
-def _link_score(
-    link: Connection | ScanResult,
-    results: list[ScanResult],
-    *,
-    baseline: Connection,
-) -> _LinkScore:
-    # Reasons vocabulary MUST stay aligned with ``_health_line``;
-    # see openspec/specs/roam-detection/spec.md for the contract.
-    score = 50
-    reasons: list[str] = []
-    rssi = link.rssi_dbm
-    if rssi is None:
-        reasons.append("no signal reading")
-    elif rssi >= -55:
-        score += 30
-        reasons.append("strong signal")
-    elif rssi >= -67:
-        score += 20
-        reasons.append("good signal")
-    elif rssi >= -75:
-        score += 8
-        reasons.append("usable signal")
-    else:
-        score -= 15
-        reasons.append("weak signal")
-
-    noise = link.noise_dbm
-    if rssi is not None and noise is not None:
-        snr = rssi - noise
-        if snr >= 35:
-            score += 10
-        elif snr >= 25:
-            score += 5
-        else:
-            score -= 8
-            reasons.append("low SNR")
-
-    band = _band_bucket(link)
-    if band == "6G":
-        score += 8
-        reasons.append("cleaner 6 GHz band")
-    elif band == "5G":
-        score += 5
-        reasons.append("5 GHz")
-    elif band == "2.4G":
-        score -= 5
-        reasons.append("2.4 GHz crowding risk")
-
-    channel_load = _channel_load(results, link.channel, exclude_bssid=link.bssid)
-    if channel_load >= 8:
-        score -= 10
-        reasons.append("busy channel")
-    elif channel_load >= 4:
-        score -= 5
-        reasons.append("some channel sharing")
-
-    if link.security and baseline.security and link.security != baseline.security:
-        score -= 15
-        reasons.append("different security")
-    elif link.security == "Open":
-        score -= 10
-        reasons.append("open network")
-
-    return _LinkScore(score=max(0, min(100, score)), reasons=tuple(reasons))
-
-
-def _best_roam_candidate(
-    results: list[ScanResult],
-    current: Connection,
-    *,
-    min_score_gain: int = 10,
-) -> tuple[ScanResult, _LinkScore] | None:
-    if not current.ssid:
-        return None
-    current_score = _link_score(current, results, baseline=current)
-    cur_bssid = (current.bssid or "").lower()
-    candidates = [
-        r for r in results
-        if r.ssid == current.ssid
-        and r.bssid
-        and r.bssid.lower() != cur_bssid
-    ]
-    if not candidates:
-        return None
-    scored = [(r, _link_score(r, results, baseline=current)) for r in candidates]
-    best = max(scored, key=lambda item: item[1].score)
-    if best[1].score - current_score.score < min_score_gain:
-        return None
-    return best
-
-
-def _score_style(score: int) -> str:
-    if score >= 75:
-        return "green"
-    if score >= 55:
-        return "yellow"
-    return "red"
-
-
-def _band_counts(results: list[ScanResult]) -> dict[str, int]:
-    counts = {"2.4G": 0, "5G": 0, "6G": 0}
-    for r in results:
-        band = _band_bucket(r)
-        if band in counts:
-            counts[band] += 1
-    return counts
-
-
-def _country_codes(results: list[ScanResult]) -> list[str]:
-    return sorted({r.country_code.upper() for r in results if r.country_code})
-
-
-def _band_bucket(r: ScanResult) -> str | None:
-    label = band_label(r.channel)
-    if label is not None:
-        return label
-    if r.channel_band == "6 GHz":
-        return "6G"
-    return None
-
-
-def _current_channel_load(
-    results: list[ScanResult], current: Connection | None
-) -> int | None:
-    if current is None or current.channel is None:
-        return None
-    return _channel_load(results, current.channel, exclude_bssid=current.bssid)
-
-
-def _channel_load(
-    results: list[ScanResult],
-    channel: int | None,
-    *,
-    exclude_bssid: str | None = None,
-) -> int:
-    if channel is None:
-        return 0
-    exclude = (exclude_bssid or "").lower()
-    return sum(
-        1 for r in results
-        if r.channel == channel
-        and not (r.bssid and r.bssid.lower() == exclude)
-    )
-
-
-def _recommended_channel(results: list[ScanResult], band: str) -> int | None:
-    """Pick a low-observed-load channel from common non-DFS choices.
-
-    This is scan-based occupancy, not Apple's private CCA measurement.
-    Stronger APs cost more; for 2.4 GHz adjacent channels also count.
-    """
-    seen = [r for r in results if _band_bucket(r) == band and r.channel is not None]
-    if band == "2.4G":
-        candidates = [1, 6, 11]
-    else:
-        # Include channels actually visible in the scan so the hint
-        # feels connected to the table, then add common non-DFS choices
-        # for nearby open alternatives.
-        visible = sorted({r.channel for r in seen if r.channel is not None})
-        candidates = sorted({*visible, 36, 40, 44, 48, 149, 153, 157, 161})
-    if not seen:
-        return candidates[0] if candidates else None
-
-    def score(ch: int) -> int:
-        total = 0
-        for r in seen:
-            assert r.channel is not None
-            distance = abs(r.channel - ch)
-            if band == "2.4G" and distance > 4:
-                continue
-            if band != "2.4G" and distance != 0:
-                continue
-            weight = 1
-            if r.rssi_dbm is not None:
-                if r.rssi_dbm >= -65:
-                    weight = 4
-                elif r.rssi_dbm >= -75:
-                    weight = 2
-            total += weight
-        return total
-
-    return min(candidates, key=lambda ch: (score(ch), ch))
-
-
-def _best_same_ssid_candidate(
-    results: list[ScanResult],
-    current: Connection,
-    *,
-    threshold_db: int = 15,
-) -> tuple[ScanResult, int] | None:
-    if not current.ssid or current.rssi_dbm is None:
-        return None
-    cur_bssid = (current.bssid or "").lower()
-    candidates = [
-        r for r in results
-        if r.ssid == current.ssid
-        and r.rssi_dbm is not None
-        and not (r.bssid and r.bssid.lower() == cur_bssid)
-    ]
-    if not candidates:
-        return None
-    best = max(candidates, key=lambda r: r.rssi_dbm or -200)
-    delta = (best.rssi_dbm or -200) - current.rssi_dbm
-    if delta < threshold_db:
-        return None
-    return best, delta
 
 
 def _signal_bar(rssi: int | None, length: int = 12) -> Text:
@@ -4793,7 +4076,7 @@ class BLEDetailScreen(ModalScreen):
         # hex dumps. The section is omitted if no decoder matched, so
         # an iPhone Nearby Info row (no decoder yet) doesn't get an
         # empty header.
-        from .decoders import decode_all
+        from ..decoders import decode_all
         decoded = decode_all(d)
         if decoded:
             out.append("\n")
@@ -5965,7 +5248,7 @@ class BonjourDetailScreen(ModalScreen):
         # the same `_NAME_PATTERN_VENDORS` table from ble.py. Reuse
         # it: if the host matches AND resolves to Apple, we're in
         # Apple territory; look for an Apple-Proximity-class BLE row.
-        from .mdns import _name_pattern_vendor
+        from ..mdns import _name_pattern_vendor
         bare = host.rstrip(".").split(".", 1)[0]
         host_vendor = _name_pattern_vendor(bare)
         if host_vendor != "Apple, Inc.":
@@ -6081,7 +5364,7 @@ class BonjourDetailScreen(ModalScreen):
         # deviceid / …) come out first as named friendly fields. The
         # decoded set lives in `mdns_txt_decoders.py`; each decoder
         # abstains rather than raises on malformed input.
-        from .mdns_txt_decoders import decode_txt, decoded_keys
+        from ..mdns_txt_decoders import decode_txt, decoded_keys
         decoded = decode_txt(d.txt)
         if decoded:
             for label, value in decoded:
@@ -6335,7 +5618,7 @@ class LANDetailScreen(ModalScreen):
         upnp_friendly = getattr(h, "upnp_friendly_name", None)
         model_text: str | None = None
         if bonjour_model_code:
-            from .mdns_txt_decoders import _APPLE_MODELS
+            from ..mdns_txt_decoders import _APPLE_MODELS
             friendly = _APPLE_MODELS.get(bonjour_model_code)
             if friendly:
                 model_text = f"{friendly} ({bonjour_model_code})"
@@ -6641,7 +5924,7 @@ def _import_bonjour_poller():
     to capture `self` (avoiding accidental cross-thread access to
     App state during the import).
     """
-    from .mdns import BonjourPoller
+    from ..mdns import BonjourPoller
     return BonjourPoller
 
 
@@ -6884,8 +6167,8 @@ class CompanionScreen(ModalScreen):
         state rather than disturbing the screen."""
         import os
 
-        from .companion import state as cstate
-        from .companion.relay_client import RelayClient
+        from ..companion import state as cstate
+        from ..companion.relay_client import RelayClient
 
         # Honour the companion mute (`--no-companion` / DITING_COMPANION=0):
         # no relay traffic at all, including the presence poll. Leaves the
@@ -6913,8 +6196,8 @@ class CompanionScreen(ModalScreen):
     def _content(self) -> tuple[Text, Text]:
         import os
 
-        from .companion import DEFAULT_RELAY_URL
-        from .companion import state as cstate
+        from ..companion import DEFAULT_RELAY_URL
+        from ..companion import state as cstate
 
         st = cstate.load_state()
         if st is None:
@@ -6950,9 +6233,9 @@ class CompanionScreen(ModalScreen):
     def action_repair(self) -> None:
         import os
 
-        from .companion import DEFAULT_RELAY_URL
-        from .companion import runtime as cruntime
-        from .companion import state as cstate
+        from ..companion import DEFAULT_RELAY_URL
+        from ..companion import runtime as cruntime
+        from ..companion import state as cstate
 
         existing = cstate.load_state()
         if existing is not None:
@@ -6968,8 +6251,8 @@ class CompanionScreen(ModalScreen):
         self.call_after_refresh(self._poll_presence)
 
     def action_unpair(self) -> None:
-        from .companion import runtime as cruntime
-        from .companion import state as cstate
+        from ..companion import runtime as cruntime
+        from ..companion import state as cstate
 
         existing = cstate.load_state()
         if existing is not None:
@@ -6985,8 +6268,8 @@ class CompanionScreen(ModalScreen):
         rebuilt so capture works live without a restart."""
         if self._camera_busy:
             return
-        from .companion import runtime as cruntime
-        from .companion import state as cstate
+        from ..companion import runtime as cruntime
+        from ..companion import state as cstate
 
         st = cstate.load_state()
         if st is None:
@@ -7151,7 +6434,7 @@ class DitingApp(App):
         self._camera_driver = None
         self._camera_timer = None
         try:
-            from .companion import runtime as _companion_runtime
+            from ..companion import runtime as _companion_runtime
             self._companion_sink = _companion_runtime.build_sink()
         except Exception:
             self._companion_sink = None
@@ -7343,7 +6626,7 @@ class DitingApp(App):
         # running version without pressing a key. __version__ is
         # sourced from importlib.metadata at package import; falls
         # back to "0+unknown" on unusual install layouts.
-        from . import __version__ as _diting_version
+        from .. import __version__ as _diting_version
         self.title = f"diting v{_diting_version}"
         self.sub_title = self._build_subtitle()
 
@@ -7371,7 +6654,7 @@ class DitingApp(App):
         # tests). Calibration is loaded lazily from the configured
         # path; missing file means adaptive baseline only.
         if self._enable_environment:
-            from .environment import load_calibration
+            from ..environment import load_calibration
             cal = load_calibration(self._calibration_path)
             self._environment_monitor = EnvironmentMonitor(
                 inventory=self._inv, calibration=cal,
@@ -7480,7 +6763,7 @@ class DitingApp(App):
         in-TUI modal takes effect live, without a restart."""
         sink = None
         try:
-            from .companion import runtime as _companion_runtime
+            from ..companion import runtime as _companion_runtime
             sink = _companion_runtime.build_sink()
         except Exception:
             sink = None
@@ -7500,7 +6783,7 @@ class DitingApp(App):
             except Exception:
                 pass
         # Rebuild the camera driver from the new pairing (resets any session).
-        from .companion import runtime as _companion_runtime
+        from ..companion import runtime as _companion_runtime
         self._camera_driver = (
             _companion_runtime.make_camera_driver(sink) if sink is not None else None
         )
@@ -7537,7 +6820,7 @@ class DitingApp(App):
                     pass
             return
         if driver is None:
-            from .companion import runtime as _companion_runtime
+            from ..companion import runtime as _companion_runtime
             driver = _companion_runtime.make_camera_driver(sink)
             self._camera_driver = driver
             if driver is None:
@@ -7797,7 +7080,7 @@ class DitingApp(App):
         the JSONL log carries an explicit segmentation marker for
         downstream analysis.
         """
-        from .latency import (
+        from ..latency import (
             LatencyPoller,
             detect_latency_spike,
             detect_loss_burst,
@@ -7970,7 +7253,7 @@ class DitingApp(App):
         readers — the previous-network values come from the
         latency consumer's cached state.
         """
-        from .events import NetworkChangeEvent
+        from ..events import NetworkChangeEvent
         new_ssid = (
             self._latest_connection.ssid
             if self._latest_connection else None
@@ -8132,6 +7415,8 @@ class DitingApp(App):
             keys = {_bonjour_row_key(d) for d in self._latest_mdns}
             if self._bonjour_selected_key not in keys:
                 self._bonjour_selected_key = None
+        if not panel.display:
+            return
         # Build the LAN-by-IP index once per render and hand it as a
         # closure to the panel — turns "(unknown)" Bonjour rows into
         # OUI-resolved vendors when the LAN side has the same IP.
@@ -8172,7 +7457,7 @@ class DitingApp(App):
         press can rebuild it.
         """
         try:
-            from .lan import LANInventoryPoller
+            from ..lan import LANInventoryPoller
             poller = LANInventoryPoller(
                 connection_provider=lambda: self._latest_connection,
                 bonjour_poller=self._mdns_poller,
@@ -8229,8 +7514,6 @@ class DitingApp(App):
             panel = self.query_one("#lan", LANPanel)
         except Exception:
             return
-        # Prune stale selection if the MAC dropped out of the latest
-        # snapshot.
         if (
             self._lan_selected_mac is not None
             and self._latest_lan is not None
@@ -8238,9 +7521,8 @@ class DitingApp(App):
             macs = {h.mac for h in self._latest_lan.hosts}
             if self._lan_selected_mac not in macs:
                 self._lan_selected_mac = None
-        # Forward the LAN poller's construction time as the chip
-        # anchor so `[new]` only fires on hosts that landed AFTER
-        # the initial sweep (audit 2026-05-23 iteration 2 fix).
+        if not panel.display:
+            return
         chip_anchor = (
             getattr(self._lan_inventory_poller, "_constructed_at", None)
             if self._lan_inventory_poller is not None
@@ -8259,34 +7541,30 @@ class DitingApp(App):
             panel = self.query_one("#ble", BLEPanel)
         except Exception:
             return
-        # Reset the selection if the device dropped out of the snapshot
-        # — keeps the cursor pointing at something real instead of a
-        # ghost id the user can no longer see in the table.
         if self._ble_selected_id is not None:
             if self._ble_selected_id not in self._ble_ordered_ids():
                 self._ble_selected_id = None
+        if not panel.display:
+            return
         panel.update_devices(
             self._latest_ble,
             self._latest_ble_connected,
             self._ble_permission_state,
             selected_id=self._ble_selected_id,
         )
-        # Refresh diagnostics whenever the BLE data updates AND the user
-        # is actually looking at the BLE view; otherwise leave the Wi-Fi
-        # diagnostics in place.
         if self._view_mode == "ble":
             self._refresh_environment_panel()
 
     def _refresh_scan_panel(self) -> None:
         merged = _merge_current(self._cached_scan, self._latest_connection)
-        # Prune a selection whose target dropped out of the snapshot.
-        # Keeps the cursor pointing at something real instead of a
-        # ghost BSSID the user can no longer see.
         if self._wifi_selected_key is not None:
             keys = {_scan_row_key(r) for r in merged}
             if self._wifi_selected_key not in keys:
                 self._wifi_selected_key = None
-        self.query_one("#scan", ScanPanel).update_scan(
+        panel = self.query_one("#scan", ScanPanel)
+        if not panel.display:
+            return
+        panel.update_scan(
             merged,
             self._latest_connection,
             self._latest_bssid,
@@ -8295,8 +7573,6 @@ class DitingApp(App):
             self._sort_mode,
             selected_key=self._wifi_selected_key,
         )
-        # Diagnostics goes through the dispatcher so it follows the
-        # active view rather than always showing Wi-Fi data.
         if self._view_mode == "wifi":
             self._refresh_environment_panel()
 
@@ -9034,7 +8310,7 @@ class DitingApp(App):
         flag, and kicks an immediate sweep. The modal closes
         itself.
         """
-        from .events import LANActiveProbeConsentedEvent
+        from ..events import LANActiveProbeConsentedEvent
         poller = self._lan_inventory_poller
         # Estimate the packets this consented sweep will send. NBNS
         # targets are silent hosts; SSDP + mDNS are 1 multicast each.
@@ -9247,7 +8523,7 @@ class DitingApp(App):
         # Companion status — only when paired, so the default (unpaired)
         # subtitle is unchanged.
         if getattr(self, "_companion_sink", None) is not None:
-            from .companion import runtime as _companion_runtime
+            from ..companion import runtime as _companion_runtime
             bits.append(_companion_runtime.subtitle_chip(self._companion_sink))
         if self._paused:
             bits.append(t("PAUSED"))
