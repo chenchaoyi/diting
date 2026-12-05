@@ -224,3 +224,30 @@ def test_stream_sigterm_closes_logger_cleanly(tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_pid_start_time_mismatch_prevents_killing_reused_pid(tmp_path, monkeypatch):
+    """When the recorded pid_start_time differs from the OS start time for the
+    PID, live_status reports exited and stop() does NOT signal the PID."""
+    store = _store(tmp_path)
+    rec = {
+        "name": "reused",
+        "pid": os.getpid(),
+        "pid_start_time": "Mon Jan  1 00:00:00 2020",
+        "status": "running",
+    }
+    store.write_record(rec)
+
+    monkeypatch.setattr(
+        SessionStore,
+        "_pid_start_time",
+        staticmethod(lambda _pid: "Tue Dec  5 12:00:00 2026"),
+    )
+    killed: list[tuple[int, int]] = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append((pid, sig)))
+
+    assert store.live_status(rec) == "exited"
+    result = store.stop("reused")
+    assert result == "exited"
+    # Only signal 0 (liveness probe) may be sent — never SIGTERM/SIGKILL.
+    assert [sig for _pid, sig in killed if sig != 0] == []

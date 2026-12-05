@@ -455,15 +455,11 @@ async def _ping_one(
 ) -> tuple[bool, float | None, int | None]:
     """Send one ICMP echo via unprivileged ``ping``.
 
-    Returns ``(reachable, rtt_ms, ttl)``:
-    - ``(True, <rtt>, <ttl>)`` when ``ping`` exits 0 and stdout
-      contains both parseable ``time=X.XXX ms`` and ``ttl=N`` segments
-    - ``(True, <rtt>, None)`` when RTT parses but TTL doesn't (rare)
-    - ``(True, None, <ttl>)`` when TTL parses but RTT doesn't (rare)
-    - ``(True, None, None)`` when neither parses
-    - ``(False, None, None)`` when ``ping`` exits non-zero or the
-      subprocess errors out
+    Returns ``(reachable, rtt_ms, ttl)``. On ``asyncio.CancelledError``,
+    terminates and reaps the subprocess before re-raising so cancellation
+    never leaks orphaned ``ping`` children.
     """
+    proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
             "/sbin/ping",
@@ -477,7 +473,18 @@ async def _ping_one(
         )
         stdout_bytes, _ = await proc.communicate()
         rc = proc.returncode
-    except (OSError, asyncio.CancelledError):
+    except asyncio.CancelledError:
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                await proc.wait()
+            except Exception:
+                pass
+        raise
+    except OSError:
         return False, None, None
     if rc != 0:
         return False, None, None
@@ -771,7 +778,7 @@ class LANInventoryPoller:
         # with first_seen=now, making the chip universal noise.
         self._constructed_at: datetime = datetime.now(timezone.utc)
         self._state: dict[str, LANHost] = {}
-        self._queue: asyncio.Queue[LANInventoryUpdate] = asyncio.Queue()
+        self._queue: asyncio.Queue[LANInventoryUpdate] = asyncio.Queue(maxsize=64)
         # Transition events (LANHostSeenEvent / LANHostLeftEvent /
         # LANHostDHCPRotationEvent) accumulated during each sweep.
         # Drained via ``drain_transitions()`` so `events()` stays
@@ -904,7 +911,9 @@ class LANInventoryPoller:
                 tz=timezone.utc,
             ),
         )
-        await self._queue.put(update)
+        from .sanitize import put_bounded
+
+        put_bounded(self._queue, update)
 
     async def _merge_arp_into_state(
         self,
@@ -1065,12 +1074,14 @@ class LANInventoryPoller:
             last_rtt_ms, last_reachable_at, ttl = _rtt_for(existing, ip)
             is_gateway_now = (router_ip is not None and ip == router_ip)
             is_self_now = (mac_lc == iface_mac_lc)
+            from .sanitize import sanitize_text
+
             host_entry = LANHost(
                 mac=mac_lc,
                 ip=ip,
                 vendor=vendor,
-                hostname=hostname,
-                bonjour_name=bonjour_host,
+                hostname=sanitize_text(hostname),
+                bonjour_name=sanitize_text(bonjour_host),
                 bonjour_services=bonjour_cats,
                 first_seen=existing.first_seen if existing else now,
                 last_seen=now,
@@ -1278,19 +1289,22 @@ class LANInventoryPoller:
             host = self._state[mac_lc]
             nbns_name = nbns_results.get(ip)
             ssdp = ssdp_results.get(ip)
+            from .sanitize import sanitize_text
+
+            nbns_clean = sanitize_text(nbns_name) if nbns_name else None
             new = replace(
                 host,
-                nbns_name=nbns_name if nbns_name else host.nbns_name,
+                nbns_name=nbns_clean if nbns_clean else host.nbns_name,
                 upnp_server=(
-                    ssdp.server if ssdp and ssdp.server else host.upnp_server
+                    sanitize_text(ssdp.server) if ssdp and ssdp.server else host.upnp_server
                 ),
                 upnp_friendly_name=(
-                    ssdp.friendly_name
+                    sanitize_text(ssdp.friendly_name)
                     if ssdp and ssdp.friendly_name
                     else host.upnp_friendly_name
                 ),
                 upnp_model=(
-                    ssdp.model_name
+                    sanitize_text(ssdp.model_name)
                     if ssdp and ssdp.model_name
                     else host.upnp_model
                 ),

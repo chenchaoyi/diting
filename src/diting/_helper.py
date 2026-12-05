@@ -33,6 +33,7 @@ from pathlib import Path
 
 from .backend import AssociateResult
 from .models import ScanResult, normalize_bssid
+from .sanitize import sanitize_text
 
 # Mirrors CoreWLAN enum values; the helper passes the raw integers
 # straight through so we can decode them once on this side.
@@ -133,9 +134,15 @@ def scan(binary: str, timeout: float = 12.0) -> tuple[list[ScanResult], dict]:
             bssid = normalize_bssid(bssid) or None
         else:
             bssid = None
+        raw_ssid = net.get("ssid")
+        clean_ssid = (
+            (sanitize_text(raw_ssid) or None)
+            if isinstance(raw_ssid, str) and raw_ssid
+            else None
+        )
         out.append(
             ScanResult(
-                ssid=net.get("ssid") or None,
+                ssid=clean_ssid,
                 bssid=bssid,
                 rssi_dbm=_or_none_zero(net.get("rssi_dbm")),
                 noise_dbm=_or_none_zero(net.get("noise_dbm")),

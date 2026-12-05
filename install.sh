@@ -618,11 +618,18 @@ else
   if [ ! -x "${STAGE_DIR}/libexec/diting/diting" ]; then
     die_with_marker 5 "extracted tarball missing libexec/diting/diting"
   fi
+  HAD_OLD_INSTALL=0
   if [ -d "$INSTALL_PREFIX" ]; then
     rm -rf "${INSTALL_PREFIX}.old"
     mv "$INSTALL_PREFIX" "${INSTALL_PREFIX}.old"
+    HAD_OLD_INSTALL=1
   fi
-  mv "$STAGE_DIR" "$INSTALL_PREFIX"
+  if ! mv "$STAGE_DIR" "$INSTALL_PREFIX"; then
+    if [ "$HAD_OLD_INSTALL" -eq 1 ] && [ -d "${INSTALL_PREFIX}.old" ]; then
+      mv "${INSTALL_PREFIX}.old" "$INSTALL_PREFIX" || true
+    fi
+    die_with_marker 5 "failed to move staged install into ${INSTALL_PREFIX}"
+  fi
   rm -rf "${INSTALL_PREFIX}.old"
   ln -snf "${INSTALL_PREFIX}/libexec/diting/diting" "${BIN_DIR}/diting"
   step 5 "Install" "${INSTALL_PREFIX}" "installed to ${INSTALL_PREFIX}"
@@ -656,8 +663,26 @@ else
   if [ ! -d "$SRC_BUNDLE" ]; then
     die_with_marker 6 "extracted tarball missing share/diting-tianer.app"
   fi
-  rm -rf "$DST_BUNDLE"
-  cp -R "$SRC_BUNDLE" "$DST_BUNDLE"
+  HELPER_STAGE="${DST_BUNDLE}.new"
+  rm -rf "$HELPER_STAGE"
+  if ! cp -R "$SRC_BUNDLE" "$HELPER_STAGE"; then
+    rm -rf "$HELPER_STAGE"
+    die_with_marker 6 "failed to stage helper bundle at ${HELPER_STAGE}"
+  fi
+  HAD_OLD_HELPER=0
+  if [ -d "$DST_BUNDLE" ]; then
+    rm -rf "${DST_BUNDLE}.old"
+    mv "$DST_BUNDLE" "${DST_BUNDLE}.old"
+    HAD_OLD_HELPER=1
+  fi
+  if ! mv "$HELPER_STAGE" "$DST_BUNDLE"; then
+    if [ "$HAD_OLD_HELPER" -eq 1 ] && [ -d "${DST_BUNDLE}.old" ]; then
+      mv "${DST_BUNDLE}.old" "$DST_BUNDLE" || true
+    fi
+    rm -rf "$HELPER_STAGE"
+    die_with_marker 6 "failed to move helper bundle into ${DST_BUNDLE}"
+  fi
+  rm -rf "${DST_BUNDLE}.old"
   # Strip the quarantine xattr macOS attaches to anything that came
   # in via curl. Without this Gatekeeper would block first launch.
   # Same trick Homebrew uses for unsigned casks.

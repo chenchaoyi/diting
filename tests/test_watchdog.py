@@ -395,3 +395,43 @@ def test_maybe_notify_fires_for_critical_threat() -> None:
     assert len(notifier.calls) == 1
     _, message = notifier.calls[0]
     assert "evil twin" in message
+
+
+def test_macos_notify_kills_timed_out_subprocess(monkeypatch) -> None:
+    """Timed-out notify helper subprocess must be killed and reaped."""
+    import asyncio as _asyncio
+    from diting import _helper, _watchdog
+
+    monkeypatch.setattr(_helper, "find_helper", lambda: "/fake/helper")
+    state = {"killed": False, "waited": 0}
+
+    class _SlowProc:
+        returncode = None
+
+        def kill(self) -> None:
+            state["killed"] = True
+            self.returncode = -9
+
+        async def wait(self) -> int:
+            state["waited"] += 1
+            if not state["killed"]:
+                await _asyncio.sleep(10)
+            return -9
+
+    async def fake_exec(*_argv, **_kwargs):
+        return _SlowProc()
+
+    monkeypatch.setattr(_asyncio, "create_subprocess_exec", fake_exec)
+    _asyncio.run(_watchdog._macos_notify(title="diting", message="x", timeout_s=0.02))
+    assert state["killed"] is True
+    assert state["waited"] >= 2
+
+
+def test_silence_clock_bounds_entry_count() -> None:
+    """SilenceClock caps its tracked key map during 24x7 operation."""
+    now = 100.0
+    clock = SilenceClock(window_s=60, max_entries=8)
+    for i in range(25):
+        now += 1.0
+        assert clock.should_fire("rf_stir", f"ap-{i}", now) is True
+    assert len(clock._last_fired_at) <= 8

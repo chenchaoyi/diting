@@ -35,9 +35,11 @@ from .events import (
     NetworkChangeEvent,
 )
 from .i18n import t
+from .insights import InsightEngine, format_insight_summary
 from .latency import LatencyPoller, detect_latency_spike, detect_loss_burst
 from .network import lookup_ap_vendor
 from .poller import ConnectionUpdate, RoamEvent, ScanUpdate, WiFiPoller
+from .threats import ThreatEngine
 
 # The full sensor vocabulary `--sensors` accepts (plus `all`). `wifi` is
 # implied whenever `latency` or `rf` is requested (both derive from the
@@ -71,6 +73,8 @@ class CaptureEngine:
         gateway_override: str | None = None,
         wan_override: str | None = None,
         notify: bool = False,
+        insight_interval_s: float = 20.0,
+        familiarity_flush_interval_s: float = 60.0,
     ) -> None:
         self._backend = backend
         self._inv = inv
@@ -85,6 +89,8 @@ class CaptureEngine:
         self._gateway_override = gateway_override
         self._wan_override = wan_override
         self._notify_enabled = notify
+        self._insight_interval_s = insight_interval_s
+        self._familiarity_flush_interval_s = familiarity_flush_interval_s
 
         self._active = self._resolve_active()
         self._rf_active = self._active["rf"]
@@ -95,10 +101,14 @@ class CaptureEngine:
         self._bonjour = None
         self._lan = None
         self._familiarity = None
+        self._insight_engine: InsightEngine | None = None
+        self._threat_engine: ThreatEngine | None = None
         self._companion_sink = None
         self._companion_runtime = None
         self._flush_task: asyncio.Task | None = None
         self._command_poll_task: asyncio.Task | None = None
+        self._insight_task: asyncio.Task | None = None
+        self._familiarity_flush_task: asyncio.Task | None = None
         self._tasks: list[asyncio.Task] = []
         self._last_event_at: dict[tuple[str, str], float] = {}
 
@@ -183,6 +193,13 @@ class CaptureEngine:
         except Exception:
             self._familiarity = None
 
+        # Live insight + threat engines — mirrors the TUI observer wiring so
+        # headless capture produces the same synthesized insights and alerts.
+        self._insight_engine = InsightEngine()
+        self._logger.add_observer(self._insight_engine.observe)
+        self._threat_engine = ThreatEngine()
+        self._logger.add_observer(self._threat_engine.observe)
+
         # `ble` requested but unavailable → tell the user once.
         if ("ble" in self._sensors) and not self._active["ble"]:
             self._note(t(
@@ -259,6 +276,14 @@ class CaptureEngine:
             self._tasks.append(asyncio.create_task(
                 self._lan_consumer(), name="cap-lan",
             ))
+        if self._insight_engine is not None or self._threat_engine is not None:
+            self._insight_task = asyncio.create_task(
+                self._insight_loop(), name="cap-insights",
+            )
+        if self._familiarity is not None:
+            self._familiarity_flush_task = asyncio.create_task(
+                self._familiarity_flush_loop(), name="cap-familiarity-flush",
+            )
         if self._companion_sink is not None and self._companion_runtime is not None:
             self._flush_task = asyncio.create_task(
                 self._companion_runtime.flush_loop(self._companion_sink),
@@ -271,18 +296,54 @@ class CaptureEngine:
                 name="cap-companion-cmdpoll",
             )
 
+    async def _insight_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._insight_interval_s)
+            now = datetime.now(timezone.utc)
+            insights = []
+            if self._insight_engine is not None:
+                insights.extend(self._insight_engine.collect(now))
+            if self._threat_engine is not None:
+                insights.extend(self._threat_engine.collect(now))
+            for ev in insights:
+                self._logger.emit_insight(ev)
+                summary = format_insight_summary(ev.code, ev.detail)
+                await self._notify(
+                    {
+                        "type": "insight",
+                        "code": ev.code,
+                        "severity": ev.severity,
+                        "summary": summary,
+                    },
+                    target=ev.code,
+                )
+
+    async def _familiarity_flush_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._familiarity_flush_interval_s)
+            store = self._familiarity
+            if store is None:
+                return
+            try:
+                await asyncio.to_thread(store.flush)
+            except Exception:  # noqa: BLE001 — persistence must not break capture
+                pass
+
     async def _teardown(self) -> None:
-        # Cancel every consumer + the flush task, then best-effort await so
-        # their generators' finally blocks run (terminating helper
+        # Cancel every consumer + the background loops, then best-effort await
+        # so their generators' finally blocks run (terminating helper
         # subprocesses). The flushes below are synchronous, so even if an
         # await is itself cancelled the logger still closes.
-        for task in self._tasks:
-            task.cancel()
-        if self._flush_task is not None:
-            self._flush_task.cancel()
-        if self._command_poll_task is not None:
-            self._command_poll_task.cancel()
-        for task in [*self._tasks, self._flush_task, self._command_poll_task]:
+        bg_tasks = [
+            self._flush_task,
+            self._command_poll_task,
+            self._insight_task,
+            self._familiarity_flush_task,
+        ]
+        for task in [*self._tasks, *bg_tasks]:
+            if task is not None:
+                task.cancel()
+        for task in [*self._tasks, *bg_tasks]:
             if task is None:
                 continue
             try:
@@ -376,7 +437,8 @@ class CaptureEngine:
                             self._logger.emit_rf_stir(stir)
                             await self._notify(
                                 {"type": "rf_stir", "confidence": stir.confidence,
-                                 "location": stir.location},
+                                 "location": stir.location,
+                                 "magnitude_db": stir.magnitude_db},
                                 target=stir.location,
                             )
                 elif isinstance(event, ScanUpdate):
@@ -401,7 +463,8 @@ class CaptureEngine:
                             self._logger.emit_rf_stir(stir)
                             await self._notify(
                                 {"type": "rf_stir", "confidence": stir.confidence,
-                                 "location": stir.location},
+                                 "location": stir.location,
+                                 "magnitude_db": stir.magnitude_db},
                                 target=stir.location,
                             )
                 elif isinstance(event, RoamEvent):

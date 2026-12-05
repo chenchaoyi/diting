@@ -113,6 +113,31 @@ class SessionStore:
     # ---------- liveness / status ----------
 
     @staticmethod
+    def _pid_start_time(pid: int | None) -> str | None:
+        """Query the OS process start timestamp via ``ps -o lstart= -p <pid>``.
+
+        Used to verify PID identity across reboots or PID wraparound before
+        treating a record as live or sending SIGTERM. Returns None when ``ps``
+        is unavailable or the PID does not exist.
+        """
+        if not pid or pid <= 0:
+            return None
+        try:
+            proc = subprocess.run(
+                ["/bin/ps", "-o", "lstart=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if proc.returncode != 0:
+            return None
+        val = proc.stdout.strip()
+        return val or None
+
+    @staticmethod
     def pid_alive(pid: int | None) -> bool:
         if not pid:
             return False
@@ -126,17 +151,28 @@ class SessionStore:
             return False
         return True
 
+    def _pid_matches_record(self, rec: dict) -> bool:
+        pid = rec.get("pid")
+        if not self.pid_alive(pid):
+            return False
+        recorded_start = rec.get("pid_start_time")
+        if recorded_start:
+            current_start = self._pid_start_time(pid)
+            if current_start is None or current_start != recorded_start:
+                return False
+        return True
+
     def live_status(self, rec: dict) -> str:
         """Derive status, never trusting a stale ``running``.
 
         A record whose status is a terminal value (``stopped`` / ``exited`` /
         ``crashed``) is returned as-is; a ``running`` record is verified
-        against the pid — alive → ``running``, dead → ``exited`` (it ran and
-        ended on its own, e.g. ``--duration`` elapsed)."""
+        against the pid (and its recorded start time when present) — alive
+        and matching → ``running``, otherwise → ``exited``."""
         recorded = rec.get("status")
         if recorded in ("stopped", "exited", "crashed"):
             return recorded
-        return "running" if self.pid_alive(rec.get("pid")) else "exited"
+        return "running" if self._pid_matches_record(rec) else "exited"
 
     def view(self, rec: dict) -> dict:
         v = dict(rec)
@@ -185,6 +221,7 @@ class SessionStore:
         )
         stderr_path = self._stderr_path(name)
         pid = (spawn or self._spawn)(argv, stderr_path)
+        pid_start = self._pid_start_time(pid)
         rec = {
             "name": name,
             "pid": pid,
@@ -196,6 +233,8 @@ class SessionStore:
             "status": "running",
             "argv": argv,
         }
+        if pid_start:
+            rec["pid_start_time"] = pid_start
         self.write_record(rec)
         return rec
 

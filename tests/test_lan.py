@@ -2075,3 +2075,41 @@ def test_merge_arp_preserves_nbns_and_upnp_across_sweeps(monkeypatch):
     assert host.upnp_friendly_name == "LivingRoom NAS"
     assert host.upnp_model == "DS923+"
     assert host.upnp_server == "Synology/7.2"
+
+
+def test_ping_one_kills_subprocess_and_reraises_cancelled(monkeypatch):
+    """Cancelling _ping_one must kill & reap the subprocess and re-raise CancelledError."""
+    from diting import lan
+
+    state = {"killed": False, "waited": False}
+
+    class _HangingProc:
+        returncode = None
+
+        async def communicate(self):
+            await asyncio.sleep(60)
+            return b"", b""
+
+        def kill(self):
+            state["killed"] = True
+            self.returncode = -9
+
+        async def wait(self):
+            state["waited"] = True
+            return -9
+
+    async def _fake_exec(*_a, **_kw):
+        return _HangingProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+
+    async def _run():
+        task = asyncio.create_task(lan._ping_one("192.168.1.99", timeout_ms=10000))
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(_run())
+    assert state["killed"] is True
+    assert state["waited"] is True

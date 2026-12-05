@@ -1137,3 +1137,47 @@ def test_link_sample_and_scan_summary_are_local_only():
     assert "link_sample" in buf.getvalue() and "scan_summary" in buf.getvalue()
     # …but never offered to the observer (local-only)
     assert "link_sample" not in seen and "scan_summary" not in seen
+
+
+def test_event_logger_rotates_on_max_bytes_with_0600(tmp_path):
+    """Oversized JSONL logs rotate to .1/.2/.3 while preserving 0600 mode."""
+    import stat
+
+    path = tmp_path / "events.jsonl"
+    logger = EventLogger.to_path(str(path), max_bytes=250, max_backups=2)
+    ts = datetime(2026, 6, 10, 12, 0, 0, tzinfo=timezone.utc)
+    for i in range(15):
+        logger.emit_latency_spike(LatencySpikeEvent(
+            timestamp=ts, target="router", target_ip=f"192.168.1.{i}",
+            rtt_ms=250.0 + i, loss_pct=0.0,
+        ))
+    logger.close()
+
+    b1 = tmp_path / "events.jsonl.1"
+    b2 = tmp_path / "events.jsonl.2"
+    b3 = tmp_path / "events.jsonl.3"
+    assert path.exists() and b1.exists() and b2.exists()
+    assert not b3.exists()  # max_backups=2 caps backup count
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(b1.stat().st_mode) == 0o600
+    # Active file stays under the limit and parses cleanly.
+    assert path.stat().st_size <= 250
+    assert len(_read_jsonl(path)) >= 1
+
+
+def test_sanitize_text_strips_ansi_and_control_chars_keeps_cjk():
+    """sanitize_text strips CSI/OSC/control bytes while preserving UTF-8/CJK."""
+    from diting.sanitize import put_bounded, sanitize_text
+    import asyncio
+
+    assert sanitize_text(None) is None
+    assert sanitize_text("咖啡馆-5G") == "咖啡馆-5G"
+    assert sanitize_text("\x1b[31mEvil\x1b[0m\x07\x00Net\x1b]0;pwn\x07\x85") == "EvilNet"
+    assert sanitize_text("ok\r\nline\t2") == "okline2"
+
+    # Also verify put_bounded drops oldest when full.
+    q: asyncio.Queue[int] = asyncio.Queue(maxsize=2)
+    put_bounded(q, 1)
+    put_bounded(q, 2)
+    put_bounded(q, 3)
+    assert [q.get_nowait(), q.get_nowait()] == [2, 3]

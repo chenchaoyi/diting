@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from SystemConfiguration import SCDynamicStoreCopyValue, SCDynamicStoreCreate
 
 from .models import normalize_bssid
+from .sanitize import sanitize_text
 
 # macOS uses this as the placeholder when redacting BSSID. Any other
 # locally-administered MAC starting with 02 is technically valid, so
@@ -161,7 +162,7 @@ def read_current_identity(interface_name: str) -> CachedAssociation:
                     bssid = normalize_bssid(raw_b)
                 raw_s = root.get("SSID_STR")
                 if isinstance(raw_s, str) and raw_s:
-                    ssid = raw_s
+                    ssid = sanitize_text(raw_s) or None
                 # Last-ditch channel source if the top-level field was
                 # missing for some reason. Possibly stale, but better
                 # than None.
