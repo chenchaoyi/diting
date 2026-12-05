@@ -444,9 +444,38 @@ class EnvironmentMonitor:
             return "spatial_channel"
         return "ignored"
 
+    def _effective_spike_window(self, state: dict) -> timedelta:
+        """Adapt the spike window to the AP's observed sampling cadence.
+
+        The associated AP is sampled at ~1 Hz (5 samples per 5 s window).
+        Neighbor APs arrive only on scan ticks (~7 s cadence), so a fixed
+        5 s window can never accumulate 3 samples. When the median
+        inter-sample gap exceeds half the configured spike window, widen
+        the effective window to ``median_gap * 3.5`` (capped at one-third
+        of the baseline window) so neighbor σ stays computable.
+        """
+        history = list(state["history"])
+        base_s = self._spike_window.total_seconds()
+        if len(history) < 3:
+            return self._spike_window
+        tail = history[-12:]
+        gaps = [
+            (tail[i][0] - tail[i - 1][0]).total_seconds()
+            for i in range(1, len(tail))
+            if (tail[i][0] - tail[i - 1][0]).total_seconds() > 0
+        ]
+        if len(gaps) < 2:
+            return self._spike_window
+        med_gap = statistics.median(gaps)
+        if med_gap <= base_s / 2.0:
+            return self._spike_window
+        max_s = max(base_s, self._baseline_window.total_seconds() / 3.0)
+        return timedelta(seconds=min(max_s, max(base_s, med_gap * 3.5)))
+
     def _current_sigma(self, state: dict, now: datetime) -> float | None:
-        """σ over the last ``spike_window_s`` seconds."""
-        cutoff = now - self._spike_window
+        """σ over the last effective spike window."""
+        window = self._effective_spike_window(state)
+        cutoff = now - window
         recent = [rssi for ts, rssi in state["history"] if ts >= cutoff]
         if len(recent) < 3:
             return None
@@ -458,7 +487,7 @@ class EnvironmentMonitor:
         """Adaptive trailing-window σ baseline, or calibration override.
 
         With calibration: returns the recorded ``rssi_stddev``.
-        Without: median σ across consecutive ``spike_window_s``
+        Without: median σ across consecutive effective-spike-window
         chunks of the trailing baseline window.
         """
         cal = self._calibration.get(bssid)
@@ -469,22 +498,18 @@ class EnvironmentMonitor:
         history = state["history"]
         if len(history) < 4:
             return None
-        # Walk the window in non-overlapping chunks of spike_window_s
-        # and take the median chunk-σ as the baseline. The current
-        # spike window is excluded — otherwise the burst we are
-        # testing for would be folded back into its own baseline,
-        # masking any threshold crossing wider than the typical
-        # baseline σ. This is the spec's "trailing 5-minute median σ"
-        # with the obvious "trailing" interpretation of the trailing
-        # word.
-        spike_cutoff = now - self._spike_window
+        window = self._effective_spike_window(state)
+        # Walk the window in non-overlapping chunks of `window` and take
+        # the median chunk-σ as the baseline, excluding the current spike
+        # window so the burst cannot dilute itself into its own baseline.
+        spike_cutoff = now - window
         chunks: list[float] = []
         chunk: list[int] = []
         chunk_start = history[0][0]
         for ts, rssi in history:
             if ts >= spike_cutoff:
                 break
-            if ts - chunk_start > self._spike_window:
+            if ts - chunk_start > window:
                 if len(chunk) >= 3:
                     chunks.append(statistics.pstdev(chunk))
                 chunk = []
@@ -497,19 +522,34 @@ class EnvironmentMonitor:
         return statistics.median(chunks)
 
     def _duration_above_threshold(self, state: dict, now: datetime) -> float:
-        """How long the current excursion has been above the floor.
+        """How long the current excursion has been above ``spike_min_db``.
 
-        Walked from the most recent sample backwards; stops the moment
-        an in-window σ is below ``spike_min_db``. Caps at
-        ``baseline_window_s`` so a stuck AP does not report an
-        impossible-looking duration.
+        Walks backwards from the most recent sample, checking the trailing
+        effective spike window at each timestamp until σ drops below
+        ``spike_min_db`` (or fewer than 3 samples remain). Caps at
+        ``baseline_window_s``.
         """
         history = list(state["history"])
-        if not history:
+        if len(history) < 3:
             return 0.0
-        oldest = history[0][0]
+        window = self._effective_spike_window(state)
+        earliest_above: datetime | None = None
+        for idx in range(len(history) - 1, -1, -1):
+            t_end = history[idx][0]
+            cutoff = t_end - window
+            win_vals = [
+                rssi for ts, rssi in history[: idx + 1] if ts >= cutoff
+            ]
+            if len(win_vals) < 3:
+                break
+            if statistics.pstdev(win_vals) >= self._spike_min_db:
+                earliest_above = t_end
+            else:
+                break
+        if earliest_above is None:
+            return 0.0
         return min(
-            (now - oldest).total_seconds(),
+            max(0.0, (now - earliest_above).total_seconds()),
             self._baseline_window.total_seconds(),
         )
 

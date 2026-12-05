@@ -129,7 +129,12 @@ _TV_VENDOR_NEEDLES: tuple[str, ...] = (
 _GAMING_VENDOR_NEEDLES: tuple[str, ...] = (
     "nintendo",
     "sony interactive entertainment",
-    "microsoft corporation",  # xbox; also-trips on PCs — gated below by other rules
+)
+
+_GAMING_NAME_NEEDLES: tuple[str, ...] = (
+    "xbox",
+    "playstation",
+    "nintendo-switch",
 )
 
 _SPEAKER_VENDOR_NEEDLES: tuple[str, ...] = (
@@ -396,9 +401,26 @@ _RULES: tuple[Rule, ...] = (
         "phone",
     ),
 
-    # Gaming consoles — Bonjour Nintendo / vendor.
+    # Gaming consoles — dedicated console vendors or explicit Xbox/console names
+    # (never blanket-match Microsoft Corporation OUI, which catches Surface PCs).
     (
-        lambda h: _has_any(_lower(h.vendor_raw), _GAMING_VENDOR_NEEDLES),
+        lambda h: _has_any(_lower(h.vendor_raw), _GAMING_VENDOR_NEEDLES)
+        or _has_any(
+            " ".join(
+                filter(
+                    None,
+                    [
+                        _lower(h.hostname),
+                        _lower(h.bonjour_name),
+                        _lower(h.nbns_name),
+                        _lower(h.upnp_friendly_name),
+                        _lower(h.upnp_model),
+                        _lower(h.upnp_server),
+                    ],
+                )
+            ),
+            _GAMING_NAME_NEEDLES,
+        ),
         "gaming",
     ),
 

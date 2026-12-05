@@ -231,8 +231,9 @@ def test_nearby_info_canonical_short_form():
     assert out["nearby_info.action_code_hi"] == 0x2
     assert out["nearby_info.flags_lo"] == 0x7
     assert out["nearby_info.class_byte_hex"] == "0x1e"
-    assert out["nearby_info.os_hint_hi"] == 0x1
-    assert out["nearby_info.device_class_lo"] == 0xe
+    assert out["nearby_info.device_class_hi"] == 0x1
+    assert out["nearby_info.flags_or_os_lo"] == 0xe
+    assert out["nearby_info.device_class"] == "iPhone"
     assert out["nearby_info.appleid_hash"] == "fe0b8af9"
 
 

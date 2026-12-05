@@ -99,7 +99,8 @@ class InsightEngine:
             return
         if etype in _ARRIVAL_TYPES:
             if (
-                payload.get("familiarity") == "first_time"
+                not payload.get("at_launch")
+                and payload.get("familiarity") == "first_time"
                 and self._arrival_is_near(etype, payload)
             ):
                 self._arrivals.append(ts)

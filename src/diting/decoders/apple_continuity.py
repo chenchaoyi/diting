@@ -80,9 +80,10 @@ def decode_nearby_info(d: BLEDevice) -> dict[str, Any] | None:
       payload[0]   status_flags   — high nibble action_code-ish,
                                     low nibble flag bits; exact
                                     semantics shift per iOS release
-      payload[1]   class_os_byte  — low nibble = device class
-                                    (iPhone / iPad / Mac / ...),
-                                    high nibble = OS-version hint
+      payload[1]   class_os_byte  — high nibble = device class
+                                    (iPhone / iPad / Mac / ... — matches
+                                    ble.py and main.swift),
+                                    low nibble = flags / OS hint
       payload[2..] AppleID hash   — partial SHA hint of the AppleID
                                     enabling cross-device coalescing
                                     on Apple's side; no public
@@ -99,9 +100,14 @@ def decode_nearby_info(d: BLEDevice) -> dict[str, Any] | None:
         "nearby_info.action_code_hi": (status >> 4) & 0x0F,
         "nearby_info.flags_lo": status & 0x0F,
         "nearby_info.class_byte_hex": f"0x{class_os:02x}",
-        "nearby_info.os_hint_hi": (class_os >> 4) & 0x0F,
-        "nearby_info.device_class_lo": class_os & 0x0F,
+        "nearby_info.device_class_hi": (class_os >> 4) & 0x0F,
+        "nearby_info.flags_or_os_lo": class_os & 0x0F,
     }
+    from ..ble import _apple_nearby_info_device_class
+
+    dc = _apple_nearby_info_device_class(class_os)
+    if dc:
+        out["nearby_info.device_class"] = dc
     if len(payload) > 2:
         out["nearby_info.appleid_hash"] = payload[2:].hex()
     return out

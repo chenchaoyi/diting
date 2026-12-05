@@ -720,7 +720,7 @@ def _run_analyze(args: list[str]) -> None:
     all_events: list[dict] = []
     for p in paths:
         all_events.extend(analyze.parse_jsonl(p))
-    all_events.sort(key=lambda e: e.get("ts", ""))
+    all_events = analyze.sort_events_by_epoch(all_events)
 
     if since is not None:
         all_events = analyze.filter_since(all_events, since)

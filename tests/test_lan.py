@@ -2031,3 +2031,47 @@ def test_ssdp_phase_passes_expected_ip_and_bounds_concurrency(monkeypatch):
     assert len(seen_expected_ips) == 24
     assert seen_expected_ips["http://192.168.1.7:1900/desc.xml"] == "192.168.1.7"
     assert peak_in_flight <= lp._UPNP_FETCH_CONCURRENCY
+
+
+def test_merge_arp_preserves_nbns_and_upnp_across_sweeps(monkeypatch):
+    """Periodic ARP sweeps must not wipe out NBNS / UPnP probe metadata
+    already attached to a known host."""
+    from datetime import timedelta
+
+    from diting import lan
+    from diting import lan_probes as lp
+
+    poller = LANInventoryPoller(connection_provider=lambda: _make_conn())
+    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    triples = [("192.168.1.42", "aa:bb:cc:dd:ee:42", "en0")]
+
+    async def _no_rdns(_ip):
+        return None
+
+    monkeypatch.setattr(lan, "_reverse_dns", _no_rdns)
+    asyncio.run(poller._merge_arp_into_state(triples, conn=_make_conn(), now=now))
+    poller._apply_probe_results(
+        {"192.168.1.42": "NAS-BOX"},
+        {
+            "192.168.1.42": lp.SSDPResponse(
+                ip="192.168.1.42",
+                server="Synology/7.2",
+                usn="uuid:nas",
+                st="upnp:rootdevice",
+                location="http://192.168.1.42:5000/desc.xml",
+                friendly_name="LivingRoom NAS",
+                model_name="DS923+",
+            )
+        },
+    )
+    # Run a second ARP sweep without new active probes.
+    asyncio.run(
+        poller._merge_arp_into_state(
+            triples, conn=_make_conn(), now=now + timedelta(seconds=60)
+        )
+    )
+    host = poller._state["aa:bb:cc:dd:ee:42"]
+    assert host.nbns_name == "NAS-BOX"
+    assert host.upnp_friendly_name == "LivingRoom NAS"
+    assert host.upnp_model == "DS923+"
+    assert host.upnp_server == "Synology/7.2"

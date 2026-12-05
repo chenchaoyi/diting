@@ -9075,7 +9075,7 @@ class DitingApp(App):
             if callable(sync):
                 sync()
 
-    def action_reroam(self) -> None:
+    async def action_reroam(self) -> None:
         """Force a fresh association so the OS reselects the best BSSID.
 
         macOS does not roam off a 'good enough' AP (~ -75 dBm threshold,
@@ -9083,8 +9083,10 @@ class DitingApp(App):
         Wi-Fi radio off then on, which is the same path as
         click-menu-off, click-menu-on — full auto-join with Keychain
         credentials, works for both WPA personal and 802.1X Enterprise.
+        Runs off the UI thread so its radio-cycle sleep never stalls TUI input.
         """
-        ok = bool(getattr(self._backend, "force_reroam", lambda: False)())
+        fn = getattr(self._backend, "force_reroam", None)
+        ok = bool(await asyncio.to_thread(fn)) if callable(fn) else False
         if ok:
             self.notify(
                 t("Wi-Fi off → on — reconnecting via auto-join (2-5 s)")

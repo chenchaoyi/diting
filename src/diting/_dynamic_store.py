@@ -40,6 +40,63 @@ _REDACTED_BSSID = "02:00:00:00:00:00"
 _MAX_AGE_MS = 30_000
 
 
+# Module-level cached SCDynamicStore handle (cheap, thread-safe for
+# read-only SCDynamicStoreCopyValue calls; avoids recreating an IPC
+# session to configd on every 1 Hz poll tick).
+_CACHED_STORE = None
+
+
+def _get_store():
+    global _CACHED_STORE
+    if _CACHED_STORE is None:
+        _CACHED_STORE = SCDynamicStoreCreate(None, "diting", None, None)
+    return _CACHED_STORE
+
+
+def read_ipv4_and_router(interface_name: str) -> tuple[str | None, str | None]:
+    """Read interface IPv4 address and default IPv4 router directly from
+    SCDynamicStore (zero subprocess forks). Returns ``(ipv4, router)``.
+    """
+    ds = _get_store()
+    if ds is None:
+        return None, None
+    ipv4: str | None = None
+    router: str | None = None
+    if interface_name:
+        try:
+            iface_val = SCDynamicStoreCopyValue(
+                ds, f"State:/Network/Interface/{interface_name}/IPv4"
+            )
+        except Exception:
+            iface_val = None
+        if iface_val is not None:
+            try:
+                addrs = iface_val.get("Addresses")
+                if addrs and len(addrs) > 0 and isinstance(addrs[0], str) and addrs[0]:
+                    ipv4 = str(addrs[0])
+            except Exception:
+                pass
+            try:
+                r = iface_val.get("Router")
+                if isinstance(r, str) and r:
+                    router = r
+            except Exception:
+                pass
+    if router is None:
+        try:
+            global_val = SCDynamicStoreCopyValue(ds, "State:/Network/Global/IPv4")
+        except Exception:
+            global_val = None
+        if global_val is not None:
+            try:
+                r = global_val.get("Router")
+                if isinstance(r, str) and r:
+                    router = r
+            except Exception:
+                pass
+    return ipv4, router
+
+
 @dataclass(frozen=True, slots=True)
 class CachedAssociation:
     """What we can recover for the currently associated AP."""
@@ -64,7 +121,7 @@ def read_current_identity(interface_name: str) -> CachedAssociation:
     channel since (DFS, dynamic channel selection on enterprise APs).
     """
     empty = CachedAssociation(bssid=None, ssid=None, channel=None)
-    ds = SCDynamicStoreCreate(None, "diting", None, None)
+    ds = _get_store()
     if ds is None:
         return empty
     val = SCDynamicStoreCopyValue(

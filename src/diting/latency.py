@@ -134,15 +134,21 @@ def _resolve_dns_anchor(
     if not addresses:
         return None
     gw = (gateway_ip or "").strip()
+    # Prefer IPv4 DNS servers first: macOS /sbin/ping is IPv4-only, so
+    # selecting an IPv6 DNS server on a dual-stack network would yield
+    # 100% apparent WAN packet loss.
+    ipv6_fallback: str | None = None
     for addr in addresses:
         if not isinstance(addr, str):
             continue
-        if not addr:
+        addr = addr.strip()
+        if not addr or addr == gw:
             continue
-        if addr == gw:
-            continue
-        return addr
-    return None
+        if ":" not in addr:
+            return addr
+        if ipv6_fallback is None:
+            ipv6_fallback = addr
+    return ipv6_fallback
 
 
 def _read_dns_server_addresses() -> list[str]:
@@ -483,16 +489,22 @@ class LatencyPoller:
             await asyncio.sleep(self._interval_s)
 
     def _ping_once(self, target: str, ip: str) -> LatencySample:
-        """Fork-and-wait one ``ping -c 1 -W 1000 -t 64 <ip>`` call.
+        """Fork-and-wait one ``ping -c 1 -W 1000 -t 64 <ip>`` call (or
+        ``/sbin/ping6 -c 1 <ip>`` for IPv6 addresses when using the default
+        macOS ping binary).
 
         macOS' ``-W`` is in milliseconds (1 ms is meaningless); we pass
         1000 so a network outage caps the call at ~1 s. ``-t`` is the
         IP TTL, not a time bound.
         """
         ts = datetime.now().astimezone()
+        if ":" in ip and self._ping_path == "/sbin/ping":
+            cmd = ["/sbin/ping6", "-c", "1", ip]
+        else:
+            cmd = [self._ping_path, "-c", "1", "-W", "1000", "-t", "64", ip]
         try:
             proc = subprocess.run(
-                [self._ping_path, "-c", "1", "-W", "1000", "-t", "64", ip],
+                cmd,
                 capture_output=True, text=True, timeout=2.0, check=False,
             )
         except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
@@ -528,7 +540,8 @@ class LatencyPoller:
         """
         import socket
         ts = datetime.now().astimezone()
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
         sock.settimeout(1.0)
         start = time.monotonic()
         try:

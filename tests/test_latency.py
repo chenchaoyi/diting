@@ -520,3 +520,25 @@ def test_scutil_dns_fallback_parses_resolver_block():
     ):
         addrs = latency._scutil_dns_fallback()
     assert addrs == ["192.168.1.1", "1.1.1.1"]
+
+
+def test_resolve_dns_anchor_prefers_ipv4_over_ipv6():
+    with patch(
+        "diting.latency._read_dns_server_addresses",
+        return_value=["2400:3200::1", "192.168.1.1", "223.5.5.5"],
+    ):
+        assert latency._resolve_dns_anchor("192.168.1.1", env={}) == "223.5.5.5"
+
+
+def test_ping_once_uses_ping6_for_ipv6_target():
+    poller = latency.LatencyPoller(gateway_ip="192.168.1.1", wan_ip="2606:4700:4700::1111")
+    seen_cmd = []
+
+    def fake_run(cmd, **_kw):
+        seen_cmd.append(cmd)
+        return _proc(stdout="16 bytes from 2606:4700:4700::1111, icmp_seq=0 hlim=57 time=12.4 ms\n")
+
+    with patch("diting.latency.subprocess.run", side_effect=fake_run):
+        sample = poller._ping_once("wan", "2606:4700:4700::1111")
+    assert seen_cmd[0][0] == "/sbin/ping6"
+    assert sample.lost is False and sample.rtt_ms == 12.4

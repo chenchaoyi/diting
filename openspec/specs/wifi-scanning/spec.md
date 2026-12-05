@@ -8,7 +8,9 @@ the system degrades when permissions / IE data are missing. The
 scanner sits at the bottom of the diagnostic stack; the Diagnostics
 panel, the events log, and the analyzer all assume the scan output
 matches this contract.
+
 ## Requirements
+
 ### Requirement: Each scanned BSSID SHALL carry RSSI, channel, band, security mode, and BSSID itself
 A scan result row SHALL include: `rssi_dbm` (int, negative), `channel` (int), `band` (one of `2.4G`, `5G`, `6G`), `security` (one of `OPEN`, `WPA2`, `WPA3`, `ENT`, `WPA2/WPA3`), `bssid` (lowercase colon-separated MAC), and `ssid` (string, possibly empty for hidden APs). Optional fields: `channel_width_mhz`, `noise_dbm`, `country_code`, `phy_modes`, `tx_rate_mbps`. The associated-interface `Connection` snapshot (separate from scan rows) additionally carries `tx_rate_idle: bool` indicating whether the surfaced `tx_rate_mbps` is a cached value substituted in for an idle-radio poll (see the new `tx_rate` idle-cache requirement below).
 
@@ -134,3 +136,9 @@ The behaviour SHALL be purely renderer-side: `Connection.max_link_speed_mbps` is
 - **WHEN** `max_link_speed_mbps is None` (CoreWLAN selector unavailable on older macOS)
 - **THEN** the rendered row reads `Tx <rate> Mbps  /  n/a` — pre-existing behaviour, unchanged
 
+### Requirement: Wi-Fi connection polling SHALL reuse `SCDynamicStore` for IPv4/router reads, preserve 6 GHz bands, and run reroam off the UI loop
+`_dynamic_store` SHALL reuse a cached `SCDynamicStore` handle and read interface IPv4 address and default router directly from `State:/Network/Interface/<iface>/IPv4` and `State:/Network/Global/IPv4` (falling back to `ipconfig`/`netstat` only when unavailable). `MacOSWiFiBackend.get_connection()` SHALL preserve an existing CoreWLAN `"6 GHz"` band label when `CachedScanRecord` reports the same channel number. `DitingApp.action_reroam` SHALL execute `force_reroam()` in a worker thread via `asyncio.to_thread`.
+
+#### Scenario: 6 GHz band is preserved when SCDynamicStore reports matching channel
+- **WHEN** CoreWLAN reports channel 5 on `"6 GHz"` and `SCDynamicStore` reports channel 5
+- **THEN** `Connection.channel_band` remains `"6 GHz"` rather than being overwritten to `"2.4 GHz"`

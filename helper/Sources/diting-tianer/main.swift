@@ -349,6 +349,7 @@ private func runScanViaLaunchOuter() -> Never {
     task.arguments = [
         "-W",                                  // wait for app to exit
         "-g",                                  // do not bring to front
+        "-n",                                  // isolate from concurrent bundle instances
         "-a", bundlePath,                      // target bundle
         "--env", "DITING_SCAN_VIA_LAUNCH=1",
         "--env", "DITING_SCAN_OUT=\(outPath)",
@@ -451,9 +452,13 @@ func decodeBeaconIEs(_ data: Data, into row: inout [String: Any]) {
 // the security level via supportsSecurity for the common modes; on
 // older macOS some constants may be unavailable. Best-effort.
 func sampleSecurity(_ net: CWNetwork) -> Int {
+    // Check strongest cipher first so WPA2/WPA3 transitional APs report WPA3
+    // rather than matching the weaker WPA2 fallback.
     let candidates: [CWSecurity] = [
-        .none, .WEP, .wpaPersonal, .wpa2Personal, .wpa3Personal,
-        .wpaEnterprise, .wpa2Enterprise, .wpa3Enterprise,
+        .wpa3Enterprise, .wpa3Personal,
+        .wpa2Enterprise, .wpa2Personal,
+        .wpaEnterprise, .wpaPersonal,
+        .WEP, .none,
     ]
     for s in candidates where net.supportsSecurity(s) {
         return s.rawValue
@@ -578,7 +583,7 @@ enum BLEAdParser {
                         case 0x00: return BLEDetection(type: "Eddystone-UID", deviceClass: nil)
                         case 0x10: return BLEDetection(type: "Eddystone-URL", deviceClass: nil)
                         case 0x20: return BLEDetection(type: "Eddystone-TLM", deviceClass: nil)
-                        case 0x40: return BLEDetection(type: "Eddystone-EID", deviceClass: nil)
+                        case 0x30: return BLEDetection(type: "Eddystone-EID", deviceClass: nil)
                         default: break
                         }
                     }
@@ -1057,12 +1062,16 @@ private func reExecWithDisclaimedResponsibility() -> Never {
 }
 
 private var g_disclaimChildPid: pid_t = 0
+private var g_bleScanner: BLEScanner?
+private var g_camSession: AVCaptureSession?
+private var g_camStreamer: CamStreamer?
 
 func runBLEScan() -> Never {
     if ProcessInfo.processInfo.environment[kDisclaimEnv] == nil {
         reExecWithDisclaimedResponsibility()
     }
     let scanner = BLEScanner()
+    g_bleScanner = scanner
     scanner.start()
     // Park until the parent closes the pipe (SIGPIPE) or sends SIGTERM.
     // dispatchMain() runs the main run loop forever so CoreBluetooth's
@@ -1346,6 +1355,8 @@ func runCamStreamAndExit(args: [String]) -> Never {
     }
     session.addOutput(output)
 
+    g_camSession = session
+    g_camStreamer = streamer
     session.startRunning()
     // Park forever emitting frames; the parent closing the pipe (SIGPIPE) or
     // SIGTERM ends us — same lifecycle as ble-scan.
@@ -1604,6 +1615,7 @@ private func runNotifyViaLaunchOuter(args: [String]) -> Never {
     task.arguments = [
         "-W",                                       // wait for app to exit
         "-g",                                       // do not bring to front
+        "-n",                                       // isolate from concurrent bundle instances
         "-a", bundlePath,                           // target bundle
         "--env", "DITING_NOTIFY_VIA_LAUNCH=1",
         "--env", "DITING_NOTIFY_TITLE=\(title)",

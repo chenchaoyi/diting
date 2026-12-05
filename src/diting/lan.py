@@ -1034,6 +1034,12 @@ class LANInventoryPoller:
                 vendor_raw=self_vendor_raw,
                 ttl=self_ttl,
                 ttl_class=ttl_class_for(self_ttl),
+                nbns_name=self_entry.nbns_name if self_entry else None,
+                upnp_server=self_entry.upnp_server if self_entry else None,
+                upnp_friendly_name=(
+                    self_entry.upnp_friendly_name if self_entry else None
+                ),
+                upnp_model=self_entry.upnp_model if self_entry else None,
             )
             self._state[iface_mac_lc] = replace(
                 self_host, device_class=_classify_device(self_host),
@@ -1077,6 +1083,12 @@ class LANInventoryPoller:
                 ttl=ttl,
                 ttl_class=ttl_class_for(ttl),
                 bonjour_model=bonjour_model,
+                nbns_name=existing.nbns_name if existing else None,
+                upnp_server=existing.upnp_server if existing else None,
+                upnp_friendly_name=(
+                    existing.upnp_friendly_name if existing else None
+                ),
+                upnp_model=existing.upnp_model if existing else None,
             )
             host_entry = replace(
                 host_entry, device_class=_classify_device(host_entry),
