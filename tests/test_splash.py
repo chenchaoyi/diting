@@ -110,7 +110,7 @@ def test_run_with_splash_tier_c_non_tty():
     assert results == [True, True]
     assert calls == ["a", "b"]
     output = console.file.getvalue()
-    assert "diting starting" in output
+    assert i18n.t("diting starting...") in output
     # No status glyphs leak into Tier C output.
     assert "[..]" not in output
     assert "[✓]" not in output
@@ -129,7 +129,7 @@ def test_run_with_splash_dumb_term_falls_back_to_tier_c(
     )
     assert results == [True, False]
     output = console.file.getvalue()
-    assert "diting starting" in output
+    assert i18n.t("diting starting...") in output
     assert "[✓]" not in output
 
 

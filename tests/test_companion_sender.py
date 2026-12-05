@@ -390,7 +390,10 @@ def test_no_push_sibling_when_no_summary_or_category():
 
 # ---------- push summary ----------
 
-def test_push_summary_is_specific_per_type():
+def test_push_summary_is_specific_per_type(monkeypatch):
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
     assert push_summary(_lan_seen()) == "New on Wi-Fi: 客厅设备.local"
     assert push_summary({"type": "roam", "new_bssid": "aa:bb:cc:dd:ee:ff"}) == "Roamed to aa:bb:cc:dd:ee:ff"
     assert push_summary({"type": "ble_device_seen", "name": "Magic Keyboard"}) == "BLE nearby: Magic Keyboard"
@@ -398,7 +401,10 @@ def test_push_summary_is_specific_per_type():
     assert push_summary(spike) == "Latency spike on 192.168.1.1: 250 ms"
 
 
-def test_push_summary_falls_back_to_a_label_then_type():
+def test_push_summary_falls_back_to_a_label_then_type(monkeypatch):
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
     # No name/vendor/identifier -> placeholder, never a crash.
     assert push_summary({"type": "ble_device_seen"}) == "BLE nearby: ?"
     assert push_summary({"type": "session_meta"}) == "session_meta"

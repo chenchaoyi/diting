@@ -397,6 +397,9 @@ def _cli(monkeypatch, tmp_path):
 
 
 def test_cli_camera_on_enables_after_ok_capture(monkeypatch, tmp_path, capsys):
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
     cli = _cli(monkeypatch, tmp_path)
     from diting.companion import state as cstate
 

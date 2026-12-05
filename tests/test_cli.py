@@ -900,6 +900,9 @@ def test_for_llm_guidance_is_provider_neutral_and_names_deepseek(
     """simplify-llm-bundle: the post-write guidance frames targets as 'any
     AI chat', confirms the clipboard copy, and lists DeepSeek among the
     examples (not just Claude / ChatGPT)."""
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
     monkeypatch.setattr(cli, "_copy_to_clipboard", lambda text: True)
     log = tmp_path / "diting-x.jsonl"
     log.write_text('{"type":"link_state","state":"associated","ts":"2026-05-07T22:00:00+00:00"}\n')
@@ -915,6 +918,9 @@ def test_for_llm_guidance_is_provider_neutral_and_names_deepseek(
 def test_for_llm_raw_references_original_no_rewrite(tmp_path, monkeypatch, capsys):
     """for-llm-raw: --raw references the existing log (no rewrite) and the
     guidance lists it to attach; the prompt mentions the raw log."""
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
     monkeypatch.setattr(cli, "_copy_to_clipboard", lambda text: False)
     log = tmp_path / "diting-x.jsonl"
     log.write_text(
