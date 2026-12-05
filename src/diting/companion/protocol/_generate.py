@@ -187,6 +187,32 @@ def _emit_event_lines() -> list[str]:
             obj["diting_version"] = _FIXTURE_VERSION
             obj["hostname"] = _FIXTURE_HOSTNAME
         lines.append(json.dumps(obj, separators=(",", ":"), ensure_ascii=False))
+    # 16 lan_snapshot (v3 additive): silent desktop LAN/ARP/OUI table sync.
+    lines.append(json.dumps({
+        "ts": _canon_ts(len(lines)),
+        "type": "lan_snapshot",
+        "subnet": "192.168.1.0/24",
+        "gateway_ip": "192.168.1.1",
+        "ssid": "咖啡馆",
+        "hosts": [
+            {
+                "ip": "192.168.1.1",
+                "mac": "aa:bb:cc:dd:ee:01",
+                "vendor": "Apple, Inc.",
+                "device_class": "router",
+                "is_gateway": True,
+            },
+            {
+                "ip": "192.168.1.42",
+                "mac": "de:ad:be:ef:00:01",
+                "vendor": "Apple, Inc.",
+                "device_class": "laptop",
+                "hostname": "my-mbp.local",
+                "bonjour_name": "ccy-MBP",
+                "is_self": True,
+            },
+        ],
+    }, separators=(",", ":"), ensure_ascii=False))
     return lines
 
 

@@ -14,9 +14,11 @@
     "cmd": {
       "type": "string",
       "enum": [
+        "alert.mute",
         "camera.keepalive",
         "camera.start",
-        "camera.stop"
+        "camera.stop",
+        "familiarity.trust"
       ]
     },
     "cmd_id": {

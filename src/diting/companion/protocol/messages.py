@@ -28,10 +28,19 @@ from .events_schema import _TS_RE
 
 # The camera control vocabulary. `start` opens a session, `keepalive` holds
 # it open (the phone beats while its viewer is foregrounded), `stop` closes
-# it. Any other value fails closed.
+# it.
 CAMERA_COMMANDS: frozenset[str] = frozenset(
     {"camera.start", "camera.keepalive", "camera.stop"}
 )
+
+# Mobile → desktop feedback commands (Phase 4B): trust a device in
+# FamiliarityStore or mute a noisy alert code/target.
+FEEDBACK_COMMANDS: frozenset[str] = frozenset(
+    {"familiarity.trust", "alert.mute"}
+)
+
+# Complete closed command set accepted on `/command`. Any other value fails closed.
+ALLOWED_COMMANDS: frozenset[str] = CAMERA_COMMANDS | FEEDBACK_COMMANDS
 
 # The only frame format v1 emits. A future codec is an additive enum entry.
 MEDIA_FORMATS: frozenset[str] = frozenset({"jpeg"})
@@ -52,7 +61,7 @@ def validate_command(obj: Any) -> dict[str, Any]:
     if unknown:
         raise ProtocolError(f"command: unknown field(s): {', '.join(sorted(unknown))}")
     cmd = obj.get("cmd")
-    if cmd not in CAMERA_COMMANDS:
+    if cmd not in ALLOWED_COMMANDS:
         raise ProtocolError(f"command 'cmd' not a known command: {cmd!r}")
     cmd_id = obj.get("cmd_id")
     if not isinstance(cmd_id, str) or not cmd_id:
@@ -105,7 +114,7 @@ def build_command_schema() -> dict[str, Any]:
         "required": ["cmd", "cmd_id", "exp"],
         "additionalProperties": False,
         "properties": {
-            "cmd": {"type": "string", "enum": sorted(CAMERA_COMMANDS)},
+            "cmd": {"type": "string", "enum": sorted(ALLOWED_COMMANDS)},
             "cmd_id": {"type": "string", "minLength": 1},
             "exp": {"type": "string", "pattern": TS_PATTERN},
             "args": {"type": "object"},

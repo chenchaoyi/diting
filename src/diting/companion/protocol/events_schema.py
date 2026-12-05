@@ -44,6 +44,8 @@ def _tag_ok(value: Any, tag: str) -> bool:
     if tag == "obj":
         # A JSON object; inner keys are intentionally unconstrained.
         return isinstance(value, dict)
+    if tag == "objarray":
+        return isinstance(value, list) and all(isinstance(x, dict) for x in value)
     if tag == "strarray":
         return isinstance(value, list) and all(isinstance(x, str) for x in value)
     if tag == "str|null":
@@ -106,6 +108,7 @@ _TAG_SCHEMA: dict[str, dict] = {
     # An open object: the event level stays strict, but this field's inner
     # keys are unconstrained (insight `detail` varies by `code`).
     "obj": {"type": "object"},
+    "objarray": {"type": "array", "items": {"type": "object"}},
 }
 
 

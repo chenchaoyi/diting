@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..i18n import t
 from ..paths import resolve_user_file
@@ -172,31 +172,114 @@ def disable_camera(state_path=None) -> bool:
     return True
 
 
-def make_camera_driver(sink: "CompanionSink", *, open_stream=None):
-    """Build a remote-camera session driver for ``sink``, or None when the
-    camera capability is off. Used by the interactive TUI, which ticks the
-    driver on its own timer (the headless daemon uses ``command_poll_loop``
-    instead)."""
-    if not sink.camera_enabled:
+# Clamp mobile-supplied mute durations to [60s, 30d] so a typo can't mute forever.
+_MIN_MUTE_S = 60.0
+_MAX_MUTE_S = 30.0 * 86400.0
+_DEFAULT_MUTE_S = 24.0 * 3600.0
+FEEDBACK_POLL_INTERVAL_S = 5.0
+
+
+def apply_feedback_command(
+    cmd: dict[str, Any],
+    *,
+    familiarity: Any,
+    now=None,
+) -> bool:
+    """Apply a validated mobile feedback command (``familiarity.trust`` or
+    ``alert.mute``) to ``familiarity`` and flush it to disk. Returns True
+    when state changed."""
+    if familiarity is None or not isinstance(cmd, dict):
+        return False
+    name = cmd.get("cmd")
+    args = cmd.get("args")
+    if not isinstance(args, dict):
+        return False
+    if name == "familiarity.trust":
+        key = args.get("key")
+        if not isinstance(key, str) or not key.strip():
+            return False
+        kind = args.get("kind")
+        familiarity.mark_trusted(
+            key.strip(),
+            kind=kind if isinstance(kind, str) and kind else None,
+            now=now,
+        )
+        familiarity.flush(now)
+        return True
+    if name == "alert.mute":
+        code = args.get("code") or args.get("target")
+        if not isinstance(code, str) or not code.strip():
+            return False
+        raw_dur = args.get("duration_s", _DEFAULT_MUTE_S)
+        try:
+            dur = float(raw_dur)
+        except (TypeError, ValueError):
+            dur = _DEFAULT_MUTE_S
+        dur = max(_MIN_MUTE_S, min(_MAX_MUTE_S, dur))
+        familiarity.mute(f"alert:{code.strip()}", duration_s=dur, now=now)
+        familiarity.flush(now)
+        return True
+    return False
+
+
+def make_feedback_handler(familiarity: Any):
+    """Build an ``on_command`` callback that applies feedback commands to
+    ``familiarity``."""
+    if familiarity is None:
+        return None
+
+    def _handle(cmd: dict[str, Any]) -> None:
+        apply_feedback_command(cmd, familiarity=familiarity)
+
+    return _handle
+
+
+def make_camera_driver(
+    sink: "CompanionSink",
+    *,
+    open_stream=None,
+    on_feedback=None,
+):
+    """Build a command/camera session driver for ``sink``, or None when both
+    camera capability and feedback handling are disabled."""
+    if not sink.camera_enabled and on_feedback is None:
         return None
     from .camera import CameraSessionDriver
 
-    return CameraSessionDriver(sink, open_stream or _default_open_stream)
+    return CameraSessionDriver(
+        sink,
+        open_stream or _default_open_stream,
+        on_command=on_feedback,
+        camera_allowed=lambda: sink.camera_enabled,
+    )
 
 
 async def command_poll_loop(
     sink: "CompanionSink",
     *,
     open_stream=None,
+    on_feedback=None,
     interval: float = CAMERA_POLL_INTERVAL_S,
+    feedback_interval: float = FEEDBACK_POLL_INTERVAL_S,
 ) -> None:
-    """Drive the remote-camera session off the event loop. Each tick checks
-    live ``camera_enabled`` on disk (making zero network requests while off),
-    drains sealed commands and honours the liveness timeout when enabled, and
-    always stops any active camera stream on disable or task cancellation."""
+    """Drive remote-camera and mobile feedback commands off the event loop.
+
+    When ``camera_enabled`` is True, polls at ``interval`` (~1 s). When
+    ``camera_enabled`` is False, stops any active camera immediately and:
+    - makes zero network requests if ``on_feedback`` is None, or
+    - polls at ``feedback_interval`` (~5 s) for ``familiarity.trust`` /
+      ``alert.mute`` while refusing ``camera.start``.
+    """
+    import time as _time
     from .camera import CameraSessionDriver
 
-    driver = CameraSessionDriver(sink, open_stream or _default_open_stream)
+    driver = CameraSessionDriver(
+        sink,
+        open_stream or _default_open_stream,
+        on_command=on_feedback,
+        camera_allowed=lambda: sink.camera_enabled,
+    )
+    last_feedback_poll = 0.0
     try:
         while True:
             await asyncio.sleep(interval)
@@ -205,7 +288,12 @@ async def command_poll_loop(
             if not enabled:
                 if driver.active:
                     await asyncio.to_thread(driver.stop, "camera disabled")
-                continue
+                if on_feedback is None:
+                    continue
+                now_mono = _time.monotonic()
+                if now_mono - last_feedback_poll < feedback_interval:
+                    continue
+                last_feedback_poll = now_mono
             await asyncio.to_thread(driver.tick)
     finally:
         driver.stop("daemon shutdown")

@@ -25,6 +25,8 @@ import threading
 from datetime import datetime
 from typing import Any, Callable, Protocol
 
+from .protocol.messages import FEEDBACK_COMMANDS
+
 log = logging.getLogger(__name__)
 
 # The desktop stops an unattended session after this long without a
@@ -110,11 +112,15 @@ class CameraSessionDriver:
         *,
         now: Callable[[], datetime] | None = None,
         liveness_timeout: float = LIVENESS_TIMEOUT_S,
+        on_command: Callable[[dict[str, Any]], None] | None = None,
+        camera_allowed: Callable[[], bool] | None = None,
     ) -> None:
         self._sink = sink
         self._open_stream = open_stream
         self._now = now or (lambda: datetime.now().astimezone())
         self._liveness_timeout = liveness_timeout
+        self._on_command = on_command
+        self._camera_allowed = camera_allowed
         self._lock = threading.RLock()
         self._active = False
         self._last_seen: datetime | None = None
@@ -189,7 +195,16 @@ class CameraSessionDriver:
         if exp is None or exp < now:
             return  # stale / unparseable — ignore
         self._seen_ids.add(cmd_id)
+        if name in FEEDBACK_COMMANDS:
+            if self._on_command is not None:
+                try:
+                    self._on_command(cmd)
+                except Exception:  # noqa: BLE001 — feedback failure must not break poll loop
+                    log.warning("companion feedback handler failed for %s", name, exc_info=True)
+            return
         if name == "camera.start":
+            if self._camera_allowed is not None and not self._camera_allowed():
+                return
             if self._active:
                 self._last_seen = now
             else:

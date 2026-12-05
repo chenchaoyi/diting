@@ -219,9 +219,11 @@ def test_envelope_validate_fails_closed(mutate):
 # ---------- APNs trigger ----------
 
 def test_coarse_category_covers_pushable_types():
+    from diting.companion.protocol._schema_spec import HEADER_TYPES
+
     for etype in EVENT_SPEC:
         cat = apns.coarse_category(etype)
-        if etype == "session_meta":
+        if etype in HEADER_TYPES:
             assert cat is None
         else:
             assert cat in apns.CATEGORIES

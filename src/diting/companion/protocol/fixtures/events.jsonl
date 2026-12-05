@@ -14,3 +14,4 @@
 {"ts":"2026-05-20T12:00:13+08:00","type":"lan_host_dhcp_rotation","mac":"de:ad:be:ef:00:01","previous_ip":"192.168.1.42","new_ip":"192.168.1.77","vendor":"Apple, Inc.","hostname":"my-mbp.local"}
 {"ts":"2026-05-20T12:00:14+08:00","type":"lan_active_probe_consented","scene":"public","nbns_packets":8,"ssdp_packets":1,"mdns_packets":1,"ssid":"HotelGuest"}
 {"ts":"2026-05-20T12:00:15+08:00","type":"insight","code":"new_device_cluster","severity":"note","detail":{"count":3,"window_s":120}}
+{"ts":"2026-05-20T12:00:16+08:00","type":"lan_snapshot","subnet":"192.168.1.0/24","gateway_ip":"192.168.1.1","ssid":"咖啡馆","hosts":[{"ip":"192.168.1.1","mac":"aa:bb:cc:dd:ee:01","vendor":"Apple, Inc.","device_class":"router","is_gateway":true},{"ip":"192.168.1.42","mac":"de:ad:be:ef:00:01","vendor":"Apple, Inc.","device_class":"laptop","hostname":"my-mbp.local","bonjour_name":"ccy-MBP","is_self":true}]}

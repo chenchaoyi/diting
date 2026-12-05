@@ -179,9 +179,11 @@ class _Record:
     total_sightings: int = 0
     days: set[str] = field(default_factory=set)
     dwell_ewma_s: float | None = None
+    trusted: bool = False
+    muted_until: str | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "kind": self.kind,
             "first_seen_ever": self.first_seen_ever,
             "last_seen": self.last_seen,
@@ -189,6 +191,11 @@ class _Record:
             "days": sorted(self.days),
             "dwell_ewma_s": self.dwell_ewma_s,
         }
+        if self.trusted:
+            out["trusted"] = True
+        if self.muted_until is not None:
+            out["muted_until"] = self.muted_until
+        return out
 
     @classmethod
     def from_json(cls, o: dict[str, Any]) -> "_Record":
@@ -203,6 +210,12 @@ class _Record:
                 if o.get("dwell_ewma_s") is not None
                 else None
             ),
+            trusted=bool(o.get("trusted", False)),
+            muted_until=(
+                str(o["muted_until"])
+                if isinstance(o.get("muted_until"), str) and o.get("muted_until")
+                else None
+            ),
         )
 
 
@@ -210,6 +223,8 @@ def _classify(rec: _Record | None, now: datetime) -> str:
     """Familiarity class from the record state BEFORE this sighting."""
     if rec is None:
         return FIRST_TIME
+    if rec.trusted:
+        return HABITUAL
     was_habitual = len(rec.days) >= _HABITUAL_DAYS
     if was_habitual:
         last = _parse(rec.last_seen)
@@ -308,6 +323,87 @@ class FamiliarityStore:
             else 0.3 * dwell_s + 0.7 * rec.dwell_ewma_s
         )
 
+    # ---- user feedback (trust / mute) ----
+
+    def mark_trusted(
+        self,
+        key: str,
+        *,
+        kind: str | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        """Mark ``key`` as user-trusted so future sightings classify as ``habitual``."""
+        if not key:
+            return
+        now = _aware(now) if now is not None else datetime.now().astimezone()
+        ts = now.isoformat()
+        day = now.date().isoformat()
+        rec = self._records.get(key)
+        if rec is None:
+            inferred_kind = kind or (key.split(":", 1)[0] if ":" in key else "entity")
+            self._records[key] = _Record(
+                kind=inferred_kind,
+                first_seen_ever=ts,
+                last_seen=ts,
+                total_sightings=1,
+                days={day},
+                trusted=True,
+            )
+        else:
+            rec.trusted = True
+            rec.last_seen = ts
+            rec.days.add(day)
+
+    def is_trusted(self, key: str | None) -> bool:
+        if not key:
+            return False
+        rec = self._records.get(key)
+        return bool(rec and rec.trusted)
+
+    def mute(
+        self,
+        key_or_code: str,
+        *,
+        duration_s: float = 86400.0,
+        now: datetime | None = None,
+    ) -> None:
+        """Silence notifications for ``key_or_code`` for ``duration_s`` seconds."""
+        if not key_or_code or duration_s <= 0:
+            return
+        now = _aware(now) if now is not None else datetime.now().astimezone()
+        until = (now + timedelta(seconds=duration_s)).isoformat()
+        ts = now.isoformat()
+        rec = self._records.get(key_or_code)
+        if rec is None:
+            self._records[key_or_code] = _Record(
+                kind="mute",
+                first_seen_ever=ts,
+                last_seen=ts,
+                total_sightings=0,
+                days=set(),
+                muted_until=until,
+            )
+        else:
+            rec.muted_until = until
+            rec.last_seen = ts
+
+    def is_muted(
+        self,
+        key_or_code: str | None,
+        *,
+        now: datetime | None = None,
+    ) -> bool:
+        if not key_or_code:
+            return False
+        rec = self._records.get(key_or_code)
+        if rec is None or not rec.muted_until:
+            return False
+        until = _parse(rec.muted_until)
+        if until is None:
+            return False
+        now = _aware(now) if now is not None else datetime.now().astimezone()
+        return now < until
+
     # ---- persist (bounded) ----
 
     def flush(self, now: datetime | None = None) -> None:
@@ -328,7 +424,7 @@ class FamiliarityStore:
         cutoff = now - timedelta(days=_AGE_OUT_DAYS)
         live = {
             k: r for k, r in self._records.items()
-            if (_parse(r.last_seen) or now) >= cutoff
+            if r.trusted or (_parse(r.last_seen) or now) >= cutoff
         }
         if len(live) > _MAX_ENTITIES:
             ordered = sorted(

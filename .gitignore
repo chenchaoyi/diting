@@ -57,6 +57,8 @@ scenes.yaml
 # reasoning as aps.yaml. The public template diting-companion.example.json
 # stays tracked.
 diting-companion.json
+diting-companion.seq
+diting-companion.seq.lock
 
 # Familiarity / baseline store — accrued by every run. Keyed by real
 # BSSIDs / MACs / BLE manufacturer payloads, same "private, never commit"

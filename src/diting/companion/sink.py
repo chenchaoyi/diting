@@ -139,7 +139,9 @@ class CompanionSink:
         )
         return self._client.post_media(envelope)
 
-    def _enqueue_payload(self, payload: dict[str, Any]) -> None:
+    def _enqueue_payload(
+        self, payload: dict[str, Any], *, silent: bool = False,
+    ) -> None:
         if any(k in payload for k in _LOCAL_ONLY_FIELDS):
             payload = {
                 k: v for k, v in payload.items() if k not in _LOCAL_ONLY_FIELDS
@@ -152,16 +154,24 @@ class CompanionSink:
             ts=datetime.now().astimezone().isoformat(),
             payload=payload,
         )
-        summary = (
-            push_summary(payload)
-            if self._effective_push_privacy() == PUSH_PRIVACY_SUMMARY
-            else None
-        )
+        if silent:
+            category = None
+            summary = None
+        else:
+            category = coarse_category(payload.get("type", ""))
+            summary = (
+                push_summary(payload)
+                if self._effective_push_privacy() == PUSH_PRIVACY_SUMMARY
+                else None
+            )
         self._client.enqueue(
             envelope,
-            category=coarse_category(payload.get("type", "")),
+            category=category,
             summary=summary,
         )
+
+    def set_familiarity(self, store: Any) -> None:
+        self._policy.set_familiarity(store)
 
     def offer(self, payload: dict[str, Any]) -> bool:
         """Consider one wire payload for forwarding. Returns True if it was
@@ -176,6 +186,12 @@ class CompanionSink:
         directly without silence-window throttling, so paired start/stop events
         within seconds are never dropped."""
         self._enqueue_payload(payload)
+        return True
+
+    def offer_silent(self, payload: dict[str, Any]) -> bool:
+        """Seal and enqueue a sync-only event (e.g. ``lan_snapshot``) without
+        firing an APNs doorbell notification."""
+        self._enqueue_payload(payload, silent=True)
         return True
 
     def flush(self, max_batch: int | None = None):
