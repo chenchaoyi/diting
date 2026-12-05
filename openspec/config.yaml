@@ -12,6 +12,8 @@ context: |
 
   Conventions (canonical guide: AGENTS.md):
     - Never commit to `main`; branch off latest `main` (`feature/`, `fix/`, `refactor/`, `chore/`).
+    - Once all CI checks are green on an authorized PR, squash-merge immediately
+      (`gh pr merge --squash --delete-branch`) and sync local `main`.
     - Archive finished OpenSpec changes in the SAME PR (`openspec archive <id> --yes`)
       rather than leaving shipped changes unarchived after merge.
     - Test-first discipline: update `tests/TESTING.md` and `docs/zh/TESTING.md`

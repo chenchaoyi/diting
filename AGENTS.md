@@ -81,6 +81,12 @@ and are archived **in the same PR** once implementation is complete.
 7. **Shell-safe PRs & commits.** Never use `gh pr create --body "$(cat <<'EOF'...)"`
    with double quotes (backticks execute in subshells). Use `--body-file <path>`
    and `git commit -F <path>` for multi-line markdown.
+8. **Auto-merge on green CI.** Once a PR opened for an authorized task passes all
+   required CI checks, squash-merge it immediately (`gh pr merge --squash
+   --delete-branch`) and fast-forward local `main` — do not pause to ask for
+   merge confirmation on routine PRs. Still pause for maintainer confirmation
+   before cutting release tags, deploying `relay/` to production, or making
+   unresolved product/architecture decisions.
 
 Do not hand-edit `openspec/specs/*` outside of an OpenSpec archive step
 (except filling placeholder `## Purpose` headers or fixing validation errors).
