@@ -11,7 +11,9 @@ as deprecation aliases), how flags resolve (`--lang`, `--log <PATH>`,
 just-finished session log. The CLI is both the user's first contact with
 the tool and the entry point an agent drives; predictable, JSON-first,
 self-describing behaviour is load-bearing.
+
 ## Requirements
+
 ### Requirement: Agent-facing subcommands SHALL be `status`, `scan`, `stream`, `calibrate`, `analyze`, `companion`, `capabilities`
 
 The CLI SHALL accept exactly these non-default subcommands, plus the default
@@ -603,3 +605,9 @@ change; the usage text SHALL NOT advertise a subset.
 - **WHEN** the user runs `diting --help`
 - **THEN** the output lists every canonical subcommand (including `capture`, `setup`, and `update`), matching the verb set in `diting capabilities --json`
 
+### Requirement: Non-sensor CLI commands SHALL NOT eagerly import `MacOSWiFiBackend` or run scene auto-detection
+Importing `diting.cli` and invoking non-sensor commands (`--help`, `--version`, `capabilities`, `analyze`, `companion`, `capture`, `setup`, `update`) SHALL NOT eagerly import `diting.macos_backend` or trigger synchronous CoreWLAN/ARP scene auto-detection at startup; scene detection SHALL run only when launching the TUI or `stream` (including its `watch` / `monitor` aliases).
+
+#### Scenario: Offline commands avoid CoreWLAN import and scene probes
+- **WHEN** the user runs `diting --help`, `diting capabilities --json`, or `diting analyze <log.jsonl>`
+- **THEN** `diting.macos_backend` is not imported and `_resolve_scene_at_startup` is not called
