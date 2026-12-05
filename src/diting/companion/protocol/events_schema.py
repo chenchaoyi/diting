@@ -23,7 +23,7 @@ _TS_RE = re.compile(TS_PATTERN)
 # `validate_event`) never sees a key it would reject. Carrying any of these
 # across the wire is a deferred, version-coordinated change.
 LOCAL_ONLY_FIELDS: frozenset[str] = frozenset({
-    "familiarity", "salience", "security",
+    "familiarity", "salience", "security", "stable_id",
     # capture-context: the `associated` link_state's steady-state quality
     # rides under a single nested `quality` object that's stripped before the
     # wire. A nested object (not the bare `rssi_dbm` etc.) avoids colliding

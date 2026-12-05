@@ -103,6 +103,8 @@ def _usage() -> str:
         "  calibrate     record an empty-room RSSI baseline (default 300 s)\n"
         "  analyze       read a JSONL log, print rule-based insights  [--json]\n"
         "                  (newest diting-*.jsonl in cwd when no PATH given)\n"
+        "  replay        replay a recorded JSONL log chronologically  [--json]\n"
+        "  troubleshoot  scenario-guided diagnostics (zoom / slow / roam)  [--json]\n"
         "  companion     manage diting-mobile pairing (pair / status / unpair)\n"
         "  capture       manage a detached named long watch\n"
         "                  actions: start / list / status / stop / tail\n"
@@ -268,6 +270,40 @@ _COMMANDS: list[dict] = [
                      "diting analyze *.jsonl --since 7d --for-llm"],
     },
     {
+        "name": "replay",
+        "summary": "replay a recorded JSONL event log chronologically",
+        "output": "json-lines",
+        "flags": [
+            {"name": "--speed", "type": "string", "default": "0", "repeatable": False,
+             "help": "playback multiplier (> 0; 0 or --no-delay replays immediately)"},
+            {"name": "--type", "type": "string", "default": None, "repeatable": False,
+             "help": "comma-separated event types to include (e.g. roam,loss_burst)"},
+            {"name": "--limit", "type": "string", "default": None, "repeatable": False,
+             "help": "stop after N matching events"},
+            {"name": "--no-delay", "type": "bool", "default": False, "repeatable": False,
+             "help": "print events immediately without sleeping between timestamps"},
+            {"name": "--json", "type": "bool", "default": False, "repeatable": False,
+             "help": "emit sorted/filtered canonical JSONL lines to stdout"},
+        ],
+        "exit_codes": {"0": "replay completed", "2": "usage error"},
+        "examples": ["diting replay diting-20260608.jsonl --type roam,loss_burst",
+                     "diting replay diting-20260608.jsonl --limit 20 --json"],
+    },
+    {
+        "name": "troubleshoot",
+        "summary": "run scenario-guided Wi-Fi diagnostics (zoom / slow / roam)",
+        "output": "json-object",
+        "flags": [
+            {"name": "--log", "type": "path", "default": None, "repeatable": False,
+             "help": "diagnose offline from a saved JSONL capture instead of live link"},
+            {"name": "--json", "type": "bool", "default": False, "repeatable": False,
+             "help": "emit structured {scenario,source,verdict,checks,recommendations} JSON"},
+        ],
+        "exit_codes": {"0": "diagnosis produced", "2": "usage error"},
+        "examples": ["diting troubleshoot zoom --log diting-20260608.jsonl --json",
+                     "diting troubleshoot slow"],
+    },
+    {
         "name": "companion",
         "summary": "manage diting-mobile pairing (pair / status / unpair)",
         "output": "text",
@@ -390,7 +426,10 @@ def _render_help(name: str) -> str:
     """Build a subcommand's `--help` text from its descriptor so help and
     the `capabilities` manifest stay in lock-step."""
     desc = _command(name)
-    positional = " [PATH ...]" if name == "analyze" else ""
+    positional = (
+        " [PATH ...]" if name in ("analyze", "replay")
+        else (" <zoom|slow|roam>" if name == "troubleshoot" else "")
+    )
     usage_flags = " ".join(_flag_usage(f) for f in desc["flags"])
     lines = [
         f"usage: diting {name}{positional}"

@@ -16,7 +16,11 @@ git-ignored JSON file, bounded (capped + aged out), and reads fail-soft
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import os
+import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -55,6 +59,57 @@ def default_store_path() -> Path:
     return resolve_user_file(
         "diting-familiarity.json", env_var="DITING_FAMILIARITY_STORE",
     )
+
+
+def default_salt_path(store_path: Path | None = None) -> Path:
+    """Path to the local 32-byte HMAC salt for privacy-safe ``stable_id``.
+
+    Respects ``DITING_STABLE_ID_SALT``; otherwise lives alongside the
+    familiarity store (``diting-salt``) with ``0600`` permissions so tests
+    using a temp ``FamiliarityStore`` stay completely isolated.
+    """
+    override = os.environ.get("DITING_STABLE_ID_SALT")
+    if override:
+        return Path(override).expanduser()
+    if store_path is not None:
+        return Path(store_path).parent / "diting-salt"
+    return resolve_user_file(
+        "diting-salt",
+        env_var="DITING_STABLE_ID_SALT",
+        legacy_cwd_fallback=False,
+    )
+
+
+def load_or_create_salt(path: Path | None = None) -> bytes:
+    """Load or lazily generate a 32-byte local HMAC salt (0600)."""
+    target = path if path is not None else default_salt_path()
+    try:
+        raw = target.read_text(encoding="utf-8").strip()
+        if raw:
+            return bytes.fromhex(raw)
+    except (OSError, ValueError):
+        pass
+    salt = secrets.token_bytes(32)
+    try:
+        atomic_write_text(target, salt.hex() + "\n", mode=0o600)
+    except OSError:
+        pass
+    return salt
+
+
+def stable_id_for_key(key: str | None, *, salt: bytes) -> str | None:
+    """Derive a privacy-safe, deterministic, truncated HMAC ``stable_id``
+    from a ``familiarity_key`` (e.g. ``ble:0157a1b2c3d4`` -> ``sid:ble:<16hex>``).
+
+    Never embeds raw MACs, BSSIDs, or manufacturer payloads, while keeping
+    identical physical devices linkable across offline JSONL logs on the
+    same host.
+    """
+    if not key:
+        return None
+    kind = key.split(":", 1)[0] if ":" in key else "entity"
+    digest = hmac.new(salt, key.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+    return f"sid:{kind}:{digest}"
 
 
 def familiarity_key(
@@ -187,7 +242,16 @@ class FamiliarityStore:
     def __init__(self, path: Path | str) -> None:
         self._path = Path(path)
         self._records: dict[str, _Record] = {}
+        self._salt: bytes | None = None
         self._load()
+
+    def stable_id_for(self, key: str | None) -> str | None:
+        """Compute the local salted truncated HMAC ``stable_id`` for ``key``."""
+        if not key:
+            return None
+        if self._salt is None:
+            self._salt = load_or_create_salt(default_salt_path(self._path))
+        return stable_id_for_key(key, salt=self._salt)
 
     # ---- read (fail-soft) ----
 

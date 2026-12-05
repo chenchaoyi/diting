@@ -578,20 +578,17 @@ class EventLogger:
         # Classify against the payload-fusion key (manufacturer payload, not
         # the rotating UUID) before the sink guard so the baseline keeps
         # building even when logging is disabled.
+        key = familiarity_key(
+            "ble",
+            manufacturer_hex=event.manufacturer_hex,
+            vendor_id=event.vendor_id,
+            name=event.name,
+            service_data_id=event.service_data_id,
+            vendor=event.vendor,
+        )
         fam = event.familiarity
         if fam is None:
-            fam = self._classify_seen(
-                familiarity_key(
-                    "ble",
-                    manufacturer_hex=event.manufacturer_hex,
-                    vendor_id=event.vendor_id,
-                    name=event.name,
-                    service_data_id=event.service_data_id,
-                    vendor=event.vendor,
-                ),
-                "ble",
-                event.timestamp,
-            )
+            fam = self._classify_seen(key, "ble", event.timestamp)
         if self._sink is None and not self._observers:
             return
         payload: dict[str, Any] = {
@@ -616,20 +613,21 @@ class EventLogger:
             payload["at_launch"] = True
         if fam is not None:
             payload["familiarity"] = fam
+        sid = self._stable_id(key)
+        if sid is not None:
+            payload["stable_id"] = sid
         self._emit(payload)
 
     def emit_ble_device_left(self, event: BLEDeviceLeftEvent) -> None:
-        self._observe_left(
-            familiarity_key(
-                "ble",
-                manufacturer_hex=event.manufacturer_hex,
-                vendor_id=event.vendor_id,
-                name=event.name,
-                service_data_id=event.service_data_id,
-                vendor=event.vendor,
-            ),
-            event.seen_for_seconds,
+        key = familiarity_key(
+            "ble",
+            manufacturer_hex=event.manufacturer_hex,
+            vendor_id=event.vendor_id,
+            name=event.name,
+            service_data_id=event.service_data_id,
+            vendor=event.vendor,
         )
+        self._observe_left(key, event.seen_for_seconds)
         if self._sink is None and not self._observers:
             return
         payload: dict[str, Any] = {
@@ -649,6 +647,9 @@ class EventLogger:
             payload["device_type"] = event.device_type
         if event.device_class is not None:
             payload["device_class"] = event.device_class
+        sid = self._stable_id(key)
+        if sid is not None:
+            payload["stable_id"] = sid
         self._emit(payload)
 
     def emit_bonjour_service_seen(self, event: BonjourServiceSeenEvent) -> None:
@@ -709,13 +710,10 @@ class EventLogger:
         self._emit(payload)
 
     def emit_lan_host_seen(self, event: LANHostSeenEvent) -> None:
+        key = familiarity_key("lan", mac=event.mac)
         fam = event.familiarity
         if fam is None:
-            fam = self._classify_seen(
-                familiarity_key("lan", mac=event.mac),
-                "lan",
-                event.timestamp,
-            )
+            fam = self._classify_seen(key, "lan", event.timestamp)
         if self._sink is None and not self._observers:
             return
         payload: dict[str, Any] = {
@@ -733,12 +731,14 @@ class EventLogger:
             payload["bonjour_name"] = event.bonjour_name
         if fam is not None:
             payload["familiarity"] = fam
+        sid = self._stable_id(key)
+        if sid is not None:
+            payload["stable_id"] = sid
         self._emit(payload)
 
     def emit_lan_host_left(self, event: LANHostLeftEvent) -> None:
-        self._observe_left(
-            familiarity_key("lan", mac=event.mac), event.seen_for_seconds,
-        )
+        key = familiarity_key("lan", mac=event.mac)
+        self._observe_left(key, event.seen_for_seconds)
         if self._sink is None and not self._observers:
             return
         payload: dict[str, Any] = {
@@ -759,6 +759,9 @@ class EventLogger:
             payload["last_reachable_ago_seconds"] = round(
                 event.last_reachable_ago_seconds, 1,
             )
+        sid = self._stable_id(key)
+        if sid is not None:
+            payload["stable_id"] = sid
         self._emit(payload)
 
     def emit_lan_host_dhcp_rotation(
@@ -766,6 +769,7 @@ class EventLogger:
     ) -> None:
         if self._sink is None and not self._observers:
             return
+        key = familiarity_key("lan", mac=event.mac)
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
             "type": "lan_host_dhcp_rotation",
@@ -779,6 +783,9 @@ class EventLogger:
             payload["hostname"] = event.hostname
         if event.bonjour_name is not None:
             payload["bonjour_name"] = event.bonjour_name
+        sid = self._stable_id(key)
+        if sid is not None:
+            payload["stable_id"] = sid
         self._emit(payload)
 
     def emit_lan_active_probe_consented(
@@ -857,6 +864,11 @@ class EventLogger:
         The CLI owns the store's lifecycle (construct + periodic/shutdown
         flush); the logger only observes."""
         self._familiarity = store
+
+    def _stable_id(self, key: str | None) -> str | None:
+        if self._familiarity is None or not key:
+            return None
+        return self._familiarity.stable_id_for(key)
 
     def _classify_seen(self, key: str | None, kind: str, now: datetime) -> str | None:
         """Classify a seen sighting against the store (None when no store).

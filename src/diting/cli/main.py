@@ -15,8 +15,10 @@ from . import (
     capture_cmd as _capture_cmd,
     companion_cmd as _companion_cmd,
     registry as _registry,
+    replay_cmd as _replay_cmd,
     sensors_cmd as _sensors_cmd,
     setup_cmd as _setup_cmd,
+    troubleshoot_cmd as _troubleshoot_cmd,
 )
 
 
@@ -97,6 +99,14 @@ def _dispatch_analyze(rest: list[str], _scene_cli: str | None) -> None:
     _analyze_cmd._run_analyze(rest)
 
 
+def _dispatch_replay(rest: list[str], _scene_cli: str | None) -> None:
+    _replay_cmd._run_replay(rest)
+
+
+def _dispatch_troubleshoot(rest: list[str], _scene_cli: str | None) -> None:
+    _troubleshoot_cmd._run_troubleshoot(rest)
+
+
 def _dispatch_companion(rest: list[str], _scene_cli: str | None) -> None:
     _companion_cmd._run_companion(rest)
 
@@ -124,6 +134,8 @@ _COMMAND_HANDLERS: dict[str, Callable[[list[str], str | None], None]] = {
     "stream": _dispatch_stream,
     "calibrate": _dispatch_calibrate,
     "analyze": _dispatch_analyze,
+    "replay": _dispatch_replay,
+    "troubleshoot": _dispatch_troubleshoot,
     "companion": _dispatch_companion,
     "capture": _dispatch_capture,
     "setup": _dispatch_setup,
@@ -168,10 +180,12 @@ def _dispatch() -> None:
         print(f"diting {__version__}")
         return
     cli_lang = _args._extract_lang_arg(args)
-    cli_log = _args._extract_log_arg(args)
     i18n.set_lang(i18n.resolve_lang(cli_lang))
-    log_path = _args._resolve_log_path(cli_log)
     has_subcommand = any(a in _registry._KNOWN_SUBCOMMANDS for a in args)
+    # Global `--log` belongs to the default TUI; leave subcommand `--log`
+    # flags (e.g. `diting troubleshoot zoom --log cap.jsonl`) intact.
+    cli_log = _args._extract_log_arg(args) if not has_subcommand else None
+    log_path = _args._resolve_log_path(cli_log)
     tui_notify = _args._extract_notify_arg(args) if not has_subcommand else False
     ble_gate_cli = (
         _args._extract_ble_presence_gate_arg(args) if not has_subcommand else None

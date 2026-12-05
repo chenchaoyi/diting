@@ -223,7 +223,7 @@ _SCRUB_FIELDS: dict[str, tuple[str, ...]] = {
         "gateway_ip", "router_ip", "new_router_ip", "previous_router_ip",
     ),
     "host": ("host", "hostname", "bonjour_name"),
-    "ble": ("identifier",),
+    "ble": ("identifier", "stable_id"),
     "mac": ("mac",),
     "location": ("location", "previous_location", "new_location"),
     "name": ("name", "nbns_name", "upnp_friendly_name"),

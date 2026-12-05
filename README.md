@@ -556,8 +556,8 @@ diting analyze diting-20260608.jsonl --json | jq .insights
 diting stream --duration 5m | jq -c 'select(.type=="roam")'  # bounded JSONL
 ```
 
-`status` / `scan` / `analyze` / `setup` / `update` / `capabilities` each
-accept `--json` and print one JSON document; `stream` (and `capture`) emit
+`status` / `scan` / `analyze` / `troubleshoot` / `setup` / `update` / `capabilities` each
+accept `--json` and print one JSON document; `stream` / `replay` (and `capture`) emit
 canonical event-log JSONL (the same schema `analyze` consumes). JSON goes
 to stdout, all human chrome
 (banners, hints) to stderr, and JSON keys stay stable English regardless
@@ -601,7 +601,7 @@ With no override, `diting` autodetects the system locale —
 | `j` | (in the Wi-Fi detail modal) join the inspected SSID — previously-saved networks confirm via Touch ID (or login password on Macs without a sensor) and join silently; new networks get a native macOS password prompt. Not hitless: a cross-SSID switch tears the current connection down for ~2-5 s. Enterprise / 802.1X is refused with a hint. |
 
 The non-TUI subcommands — `status`, `scan`, `stream`, `calibrate`,
-`analyze`, `companion`, `capture`, `setup`, `update`, `capabilities` —
+`analyze`, `replay`, `troubleshoot`, `companion`, `capture`, `setup`, `update`, `capabilities` —
 run diting without the dashboard:
 
 ```bash
@@ -621,6 +621,8 @@ uv run diting setup                      # (re)grant the helper's macOS permissi
 uv run diting setup --json               # check permission state (non-blocking)
 uv run diting update --check             # is a newer release available?
 uv run diting update                     # self-update to the latest release
+uv run diting replay cap.jsonl --no-delay  # replay a recorded JSONL log chronologically
+uv run diting troubleshoot zoom --log cap.jsonl  # scenario-guided Wi-Fi diagnosis (zoom / slow / roam)
 uv run diting calibrate                  # 5 min "empty room" RSSI baseline → ./diting-baseline.json
 uv run diting companion pair             # pair a phone — renders a QR for diting-mobile
 uv run diting companion status           # show pairing + relay queue state
