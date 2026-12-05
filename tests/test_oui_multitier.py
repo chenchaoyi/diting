@@ -190,3 +190,14 @@ def test_lookup_rejects_oversize_octets() -> None:
     the input is corrupted, not stripped-zero — refuse it."""
     ouis = {"38:09:fb": "Apple, Inc."}
     assert lookup_oui_vendor("38:09:fbc:0b:be:60", ouis) is None
+
+
+def test_oui_module_exports_canonical_helpers() -> None:
+    """diting.oui owns OUI loading/lookup directly; diting.ble re-exports them."""
+    import diting.ble as ble_mod
+    import diting.oui as oui_mod
+
+    assert ble_mod.load_ouis is oui_mod.load_ouis
+    assert ble_mod.load_ouis_layered is oui_mod.load_ouis_layered
+    assert ble_mod.lookup_oui_vendor is oui_mod.lookup_oui_vendor
+    assert oui_mod.lookup_oui_vendor("38:09:fb:0b:be:60", oui_mod.load_ouis()) == "Apple, Inc."

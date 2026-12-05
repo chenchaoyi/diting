@@ -15,6 +15,6 @@
     "fixtures/pairing.txt": "bd49fd45494c1320bf00b98ce9780b46a25d3b1dc65c5d8811c428244b7b7e92",
     "fixtures/apns-trigger.json": "31d9e05d1f3733226a66c0c5238f9fc9905f6b8525e860476071eb69c120b0d0",
     "fixtures/relay-auth.json": "66cc5ea726270d34b40d6cce706d65221f99a107024b9b6ff3cd1c4a6beecf3c",
-    "fixtures/ble-decoder-fixtures.json": "b0bde39b86601182c832507d0cdb376eec04ed0ffc9db7aa47aae9a28f40fdd7"
+    "fixtures/ble-decoder-fixtures.json": "5ce3187de3750161ebdd449e0b296bc0696d46c602946727d73a681ffc5a53b6"
   }
 }

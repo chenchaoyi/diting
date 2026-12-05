@@ -118,7 +118,7 @@ One JSON object per line (no enclosing array, no trailing comma) so
 the Python side can read line-by-line. The stream interleaves three
 kinds of rows:
 
-**Schema-3 advertisement (the per-ad event):**
+**Schema-4 advertisement (raw passthrough per-ad event):**
 
 ```json
 {
@@ -129,21 +129,21 @@ kinds of rows:
   "is_connectable": true,
   "service_uuids": ["180D", "1812"],
   "manufacturer_id": 76,
-  "manufacturer_hex": "4c001907...",
-  "type": "AirTag",          // optional, schema-3 only
-  "device_class": "iPhone"   // optional, schema-3 only
+  "manufacturer_hex": "4c0010051118a391",
+  "service_data": {"FEAA": "10aa00abcdef"},
+  "tx_power_dbm": -22
 }
 ```
 
-The optional `type` and `device_class` fields are populated by the
-helper's `BLEAdParser` from public-format detection. `type` covers
-`iBeacon`, `AirTag`, `Find My target`, `Eddystone`, `Eddystone-UID`,
-`Eddystone-URL`, `Eddystone-TLM`, `Eddystone-EID`, `Tile`,
-`SmartTag`, and `Swift Pair`. `device_class` covers Apple Nearby
-Info: `iPhone`, `iPad`, `Mac`, `Apple TV`, `HomePod`, `Apple Watch`.
-Both fields are absent when nothing is recognised — the Python side
-defaults them to `None` so a schema-2 helper bundle still parses
-cleanly.
+The helper forwards raw CoreBluetooth advertisement bytes (`manufacturer_id`,
+`manufacturer_hex`, `service_uuids`, `service_data`, `tx_power_dbm`,
+`solicited_service_uuids`, `overflow_service_uuids`) without duplicating
+protocol classification in Swift. Python's `diting.ble.detect_advertisement()`
+is the single canonical classifier for `type` (`iBeacon`, `AirTag`,
+`Find My target`, `Eddystone*`, `Tile`, `SmartTag`, `Swift Pair`) and
+`device_class` (`iPhone`, `iPad`, `Mac`, `Apple TV`, `HomePod`,
+`Apple Watch`), while continuing to accept legacy `type` / `device_class`
+fields from older schema-3 helper bundles.
 
 **Schema-3 connected-peripheral row** (emitted every ~5 s for each
 peripheral returned by `retrieveConnectedPeripherals`, deduplicated

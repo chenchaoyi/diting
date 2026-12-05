@@ -38,8 +38,9 @@ from zeroconf import (
 from zeroconf.asyncio import AsyncServiceInfo
 from zeroconf.const import _CLASS_IN, _FLAGS_QR_QUERY, _TYPE_PTR
 
-from .ble import _NAME_PATTERN_VENDORS, load_ouis, lookup_oui_vendor
+from .ble import _NAME_PATTERN_VENDORS
 from .events import BonjourServiceLeftEvent, BonjourServiceSeenEvent
+from .oui import load_ouis, lookup_oui_vendor
 from .sanitize import put_bounded, sanitize_text
 
 # Cached OUI table for the vendor-resolution chain. Loaded lazily on

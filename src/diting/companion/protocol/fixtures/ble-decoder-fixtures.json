@@ -47,7 +47,7 @@
           "eddystone.namespace": "00112233445566778899",
           "eddystone.instance": "aabbccddeeff"
         },
-        "type": "Eddystone",
+        "type": "Eddystone-UID",
         "device_class": null
       }
     },
@@ -74,7 +74,7 @@
           "eddystone.tx_power_at_0m": -21,
           "eddystone.url": "https://example.com/"
         },
-        "type": "Eddystone",
+        "type": "Eddystone-URL",
         "device_class": null
       }
     },
@@ -103,7 +103,7 @@
           "eddystone.ad_count": 66,
           "eddystone.uptime_s": 40
         },
-        "type": "Eddystone",
+        "type": "Eddystone-TLM",
         "device_class": null
       }
     },
@@ -128,7 +128,7 @@
         "decoded": {
           "eddystone.frame": "EID"
         },
-        "type": "Eddystone",
+        "type": "Eddystone-EID",
         "device_class": null
       }
     },
