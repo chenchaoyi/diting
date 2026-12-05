@@ -264,13 +264,12 @@ class CaptureEngine:
                 self._companion_runtime.flush_loop(self._companion_sink),
                 name="cap-companion-flush",
             )
-            # Remote-camera command loop — only when the operator has enabled
-            # the camera capability (off by default). Inert otherwise.
-            if self._companion_sink.camera_enabled:
-                self._command_poll_task = asyncio.create_task(
-                    self._companion_runtime.command_poll_loop(self._companion_sink),
-                    name="cap-companion-cmdpoll",
-                )
+            # Remote-camera command loop watches live `camera_enabled` on disk
+            # and makes zero network requests while the capability is off.
+            self._command_poll_task = asyncio.create_task(
+                self._companion_runtime.command_poll_loop(self._companion_sink),
+                name="cap-companion-cmdpoll",
+            )
 
     async def _teardown(self) -> None:
         # Cancel every consumer + the flush task, then best-effort await so

@@ -486,3 +486,92 @@ def test_cli_camera_off_disables(monkeypatch, tmp_path):
     st.save()
     cli._companion_camera(["off"])
     assert load_state().camera_enabled is False
+
+
+# ---------- PR 1D hardening: stop(), start args, audit events, process group ----------
+
+def test_driver_stop_closes_stream_and_is_idempotent():
+    clock = _Clock(datetime(2026, 5, 20, 12, 0, 0, tzinfo=_TZ))
+    stream = _BlockingStream()
+    sink = _FakeSink([[_cmd("camera.start", "s1", exp_at=clock.now + timedelta(seconds=60))]])
+    d = _driver(sink, clock=clock, open_stream=lambda: stream)
+    d.tick()
+    assert d.active
+    d.stop("tui exit")
+    assert not d.active
+    assert stream.closed
+    d.stop("tui exit")  # idempotent second call must not raise
+
+
+def test_driver_clamps_and_forwards_start_args():
+    clock = _Clock(datetime(2026, 5, 20, 12, 0, 0, tzinfo=_TZ))
+    seen: dict = {}
+
+    def open_stream(**kwargs):
+        seen.update(kwargs)
+        return _BlockingStream()
+
+    cmd = {
+        "cmd": "camera.start",
+        "cmd_id": "s1",
+        "exp": (clock.now + timedelta(seconds=60)).isoformat(),
+        "args": {"interval_s": 0.01, "width": 9999, "height": 50, "quality": 2.5},
+    }
+    sink = _FakeSink([[cmd]])
+    d = _driver(sink, clock=clock, open_stream=open_stream)
+    d.tick()
+    assert seen == {"interval_s": 0.1, "width": 1920, "height": 120, "quality": 0.95}
+    d.stop()
+
+
+def test_driver_emits_camera_session_start_and_stop_audit_events(tmp_path):
+    from diting.companion.crypto import open_envelope
+    from diting.companion.protocol.events_schema import validate_event
+
+    clock = _Clock(datetime(2026, 5, 20, 12, 0, 0, tzinfo=_TZ))
+    st, real_sink, _path = _sink(tmp_path)
+    cmd = _cmd("camera.start", "s1", exp_at=clock.now + timedelta(seconds=60))
+    stream = _FakeStream([dict(_A_FRAME), dict(_A_FRAME)])
+
+    # Inject commands via monkeypatched drain_commands on real CompanionSink.
+    batches = [[cmd], []]
+    real_sink.drain_commands = lambda: batches.pop(0) if batches else []
+
+    d = CameraSessionDriver(real_sink, lambda: stream, now=clock)
+    d.tick()
+    _wait_pump(d)
+    d.stop("stop command")
+
+    assert real_sink.client.pending == 2
+    audits = [open_envelope(st.key_bytes(), item[0]) for item in real_sink.client._queue]
+    for ev in audits:
+        validate_event(ev)  # conforms to v2/v3 event schema
+        assert "b64" not in json.dumps(ev)  # zero frame bytes ever logged
+    assert audits[0]["type"] == "insight"
+    assert audits[0]["code"] == "camera_session"
+    assert audits[0]["detail"] == {"phase": "started"}
+    assert audits[1]["detail"] == {"phase": "stopped", "frames": 2, "reason": "stop command"}
+
+
+def test_camstream_starts_new_session_and_kills_process_group(monkeypatch):
+    import os
+    import signal
+
+    seen_popen: dict = {}
+    killed: list[tuple[int, int]] = []
+
+    class _PidProc(_FakeProc):
+        pid = 42424
+
+    def fake_popen(args, **kw):
+        seen_popen.update(kw)
+        return _PidProc([])
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(os, "getpgid", lambda pid: pid)
+    monkeypatch.setattr(os, "killpg", lambda pgid, sig: killed.append((pgid, sig)))
+
+    stream = _helper.camstream("bin")
+    assert seen_popen.get("start_new_session") is True
+    stream.close()
+    assert killed == [(42424, signal.SIGTERM)]

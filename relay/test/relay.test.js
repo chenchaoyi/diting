@@ -4,13 +4,14 @@
 // part of relay bring-up.
 
 import { env, createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.js";
 import { tokenHash } from "../src/auth.js";
 
 const CH = "chan-1";
 const TOKEN = "test-bearer-token";
 const AUTH = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
+const VALID_APNS_TOKEN = "a".repeat(64);
 
 const SCHEMA = [
   "DROP TABLE IF EXISTS envelopes",
@@ -170,10 +171,10 @@ describe("validation", () => {
 });
 
 describe("apns registration + unpair", () => {
-  it("stores an apns token", async () => {
+  it("stores a valid hex apns token", async () => {
     expect(
       (await call("POST", `/v1/channel/${CH}/apns`, {
-        body: { token: "device-token-abc", sandbox: true },
+        body: { token: VALID_APNS_TOKEN, sandbox: true },
         headers: AUTH,
       })).status,
     ).toBe(200);
@@ -182,8 +183,128 @@ describe("apns registration + unpair", () => {
     )
       .bind(CH)
       .first();
-    expect(row.apns_token).toBe("device-token-abc");
+    expect(row.apns_token).toBe(VALID_APNS_TOKEN);
     expect(row.apns_sandbox).toBe(1);
+  });
+
+  it("rejects malformed or path-traversal apns tokens with 400", async () => {
+    for (const bad of ["short", "../evil/" + "a".repeat(64), "z".repeat(64), ""]) {
+      const res = await call("POST", `/v1/channel/${CH}/apns`, {
+        body: { token: bad, sandbox: true },
+        headers: AUTH,
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("suppresses duplicate apns push on idempotent retry and accepts insight category", async () => {
+    // Generate a real P-256 PKCS8 key for providerJwt so sendPush reaches fetch.
+    const kp = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+    let bin = "";
+    for (const b of pkcs8) bin += String.fromCharCode(b);
+    const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(bin)}\n-----END PRIVATE KEY-----`;
+    const pushEnv = {
+      ...env,
+      APNS_KEY: pem,
+      APNS_KEY_ID: "KEYID12345",
+      APNS_TEAM_ID: "TEAM123456",
+      APNS_BUNDLE_ID: "dev.ccy.diting.ditingMobile",
+    };
+
+    const calls = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      calls.push({ url: String(url), body: JSON.parse(init.body) });
+      return new Response(null, { status: 200 });
+    });
+
+    try {
+      await call("POST", `/v1/channel/${CH}/apns`, {
+        body: { token: VALID_APNS_TOKEN, sandbox: true },
+        headers: AUTH,
+      });
+
+      const postOnce = async () => {
+        const ctx = createExecutionContext();
+        const req = new Request(`https://relay.test/v1/channel/${CH}`, {
+          method: "POST",
+          headers: { ...AUTH, "x-diting-category": "insight" },
+          body: JSON.stringify({ ...envelope(1), v: 2 }),
+        });
+        const res = await worker.fetch(req, pushEnv, ctx);
+        await waitOnExecutionContext(ctx);
+        return res;
+      };
+
+      expect((await postOnce()).status).toBe(200);
+      expect((await postOnce()).status).toBe(200); // idempotent retry
+      expect(calls).toHaveLength(1);
+      expect(calls[0].body.c).toBe("insight");
+      expect(calls[0].body.aps.alert.body).toBe("New insight activity");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("clears stale apns_token when APNs returns 410", async () => {
+    const kp = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+    let bin = "";
+    for (const b of pkcs8) bin += String.fromCharCode(b);
+    const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(bin)}\n-----END PRIVATE KEY-----`;
+    const pushEnv = {
+      ...env,
+      APNS_KEY: pem,
+      APNS_KEY_ID: "KEYID12345",
+      APNS_TEAM_ID: "TEAM123456",
+      APNS_BUNDLE_ID: "dev.ccy.diting.ditingMobile",
+    };
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(JSON.stringify({ reason: "Unregistered" }), { status: 410 });
+    });
+
+    try {
+      await call("POST", `/v1/channel/${CH}/apns`, {
+        body: { token: VALID_APNS_TOKEN, sandbox: true },
+        headers: AUTH,
+      });
+      const ctx = createExecutionContext();
+      const req = new Request(`https://relay.test/v1/channel/${CH}`, {
+        method: "POST",
+        headers: AUTH,
+        body: JSON.stringify(envelope(1)),
+      });
+      expect((await worker.fetch(req, pushEnv, ctx)).status).toBe(200);
+      await waitOnExecutionContext(ctx);
+
+      const row = await env.DB.prepare("SELECT apns_token FROM channels WHERE channel=?")
+        .bind(CH)
+        .first();
+      expect(row.apns_token).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("rejects oversized event and media bodies with 413", async () => {
+    const bigEvent = { ...envelope(1), ct: "A".repeat(70 * 1024) };
+    expect(
+      (await call("POST", `/v1/channel/${CH}`, { body: bigEvent, headers: AUTH })).status,
+    ).toBe(413);
+
+    const bigMedia = { ...cmdEnv(1), ct: "A".repeat(520 * 1024) };
+    expect(
+      (await call("POST", `/v1/channel/${CH}/media`, { body: bigMedia, headers: AUTH })).status,
+    ).toBe(413);
   });
 
   it("unpair deletes the channel and its envelopes", async () => {
@@ -302,6 +423,18 @@ describe("camera command queue (phone -> desktop)", () => {
     expect(res.status).toBe(400);
   });
 
+  it("replaces a colliding seq instead of silently dropping a restarted client's command", async () => {
+    await postCommand(1);
+    const replacement = { ...cmdEnv(1), ct: "bmV3LWNtZA" };
+    expect(
+      (await call("POST", `/v1/channel/${CH}/command`, { body: replacement, headers: AUTH }))
+        .status,
+    ).toBe(200);
+    const { envelopes } = await (await drainCommand()).json();
+    expect(envelopes).toHaveLength(1);
+    expect(envelopes[0].ct).toBe("bmV3LWNtZA");
+  });
+
   it("requires the channel token", async () => {
     await store(1); // bind
     const res = await call("GET", `/v1/channel/${CH}/command`, {
@@ -312,23 +445,21 @@ describe("camera command queue (phone -> desktop)", () => {
 });
 
 describe("camera media queue (desktop -> phone)", () => {
-  it("pushes then pulls-then-deletes frames", async () => {
+  it("keeps only the latest frame (replace semantics) and deletes on delivery", async () => {
     await postMedia(1);
     await postMedia(2);
     const first = await (await pullMedia()).json();
-    expect(first.envelopes.map((e) => e.seq)).toEqual([1, 2]);
+    expect(first.envelopes.map((e) => e.seq)).toEqual([2]);
     const second = await (await pullMedia()).json();
     expect(second.envelopes).toEqual([]);
   });
 
-  it("caps a single pull at MAX_MEDIA_PULL (8)", async () => {
+  it("replaces older frames even across bursts so no stale backlog builds", async () => {
     for (let seq = 1; seq <= 12; seq++) await postMedia(seq);
     const { envelopes } = await (await pullMedia()).json();
-    expect(envelopes.length).toBe(8);
-    expect(envelopes.map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    // The remaining frames stay queued for the next pull.
+    expect(envelopes.map((e) => e.seq)).toEqual([12]);
     const rest = await (await pullMedia()).json();
-    expect(rest.envelopes.map((e) => e.seq)).toEqual([9, 10, 11, 12]);
+    expect(rest.envelopes).toEqual([]);
   });
 
   it("excludes expired frames", async () => {
@@ -336,6 +467,42 @@ describe("camera media queue (desktop -> phone)", () => {
     await env.DB.prepare("UPDATE media SET expiry=? WHERE channel=?").bind(1, CH).run();
     const { envelopes } = await (await pullMedia()).json();
     expect(envelopes).toEqual([]);
+  });
+});
+
+describe("scheduled cron cleanup", () => {
+  it("prunes expired rows across envelopes, commands, media, and presence while keeping live rows", async () => {
+    await store(1);
+    await store(2);
+    await postCommand(1);
+    await postMedia(1);
+    await pullFrom("1.1.1.1");
+    await pullFrom("2.2.2.2");
+
+    // Expire seq 1 envelope, command 1, media 1, and one presence row.
+    await env.DB.prepare("UPDATE envelopes SET expiry=1 WHERE channel=? AND seq=1")
+      .bind(CH)
+      .run();
+    await env.DB.prepare("UPDATE commands SET expiry=1 WHERE channel=?").bind(CH).run();
+    await env.DB.prepare("UPDATE media SET expiry=1 WHERE channel=?").bind(CH).run();
+    await env.DB.prepare(
+      "UPDATE presence SET last_seen=1 WHERE rowid = (SELECT MIN(rowid) FROM presence WHERE channel=?)",
+    )
+      .bind(CH)
+      .run();
+
+    const ctx = createExecutionContext();
+    await worker.scheduled({}, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    const envCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM envelopes").first();
+    const cmdCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM commands").first();
+    const medCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM media").first();
+    const presCount = await env.DB.prepare("SELECT COUNT(*) AS n FROM presence").first();
+    expect(envCount.n).toBe(1);
+    expect(cmdCount.n).toBe(0);
+    expect(medCount.n).toBe(0);
+    expect(presCount.n).toBe(1);
   });
 });
 

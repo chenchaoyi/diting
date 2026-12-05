@@ -6945,8 +6945,12 @@ class CompanionScreen(ModalScreen):
         import os
 
         from .companion import DEFAULT_RELAY_URL
+        from .companion import runtime as cruntime
         from .companion import state as cstate
 
+        existing = cstate.load_state()
+        if existing is not None:
+            asyncio.create_task(asyncio.to_thread(cruntime.delete_remote_channel, existing))
         relay = os.environ.get("DITING_COMPANION_RELAY") or DEFAULT_RELAY_URL
         cstate.PairingState.generate(relay).save()
         self.app._reload_companion()  # type: ignore[attr-defined]
@@ -6958,8 +6962,12 @@ class CompanionScreen(ModalScreen):
         self.call_after_refresh(self._poll_presence)
 
     def action_unpair(self) -> None:
+        from .companion import runtime as cruntime
         from .companion import state as cstate
 
+        existing = cstate.load_state()
+        if existing is not None:
+            asyncio.create_task(asyncio.to_thread(cruntime.delete_remote_channel, existing))
         cstate.clear_state()
         self.app._reload_companion()  # type: ignore[attr-defined]
         self.app.pop_screen()
@@ -7404,10 +7412,9 @@ class DitingApp(App):
             self._companion_flush_timer = self.set_interval(
                 3.0, self._companion_flush,
             )
-        # Drive a remote-camera session (only when the operator opted in via
-        # `diting companion camera on`) — drain commands + capture off the UI
-        # thread once a second.
-        if self._camera_driver is not None:
+        # Drive a remote-camera session (watches live camera_enabled on disk
+        # and makes zero network requests while off).
+        if self._companion_sink is not None:
             self._camera_timer = self.set_interval(
                 1.0, self._companion_camera_tick,
             )
@@ -7477,12 +7484,21 @@ class DitingApp(App):
             self._companion_flush_timer = self.set_interval(
                 3.0, self._companion_flush,
             )
+        # Stop any active camera stream before replacing the driver (covers
+        # unpair, re-pair, and toggling camera off in the modal).
+        old_driver = self._camera_driver
+        self._camera_driver = None
+        if old_driver is not None:
+            try:
+                old_driver.stop("companion reload")
+            except Exception:
+                pass
         # Rebuild the camera driver from the new pairing (resets any session).
         from .companion import runtime as _companion_runtime
         self._camera_driver = (
             _companion_runtime.make_camera_driver(sink) if sink is not None else None
         )
-        if self._camera_driver is not None and self._camera_timer is None:
+        if sink is not None and self._camera_timer is None:
             self._camera_timer = self.set_interval(
                 1.0, self._companion_camera_tick,
             )
@@ -7499,16 +7515,41 @@ class DitingApp(App):
     async def _companion_camera_tick(self) -> None:
         """One remote-camera driver step (drain commands + capture/forward a
         frame), run off the UI thread since it does blocking GET / subprocess
-        / POST work."""
-        driver = self._camera_driver
-        if driver is None:
+        / POST work. Watches live ``camera_enabled`` on disk so external
+        ``diting companion camera on/off`` takes effect without restarting."""
+        sink = self._companion_sink
+        if sink is None:
             return
+        enabled = sink.refresh_camera_enabled()
+        driver = self._camera_driver
+        if not enabled:
+            if driver is not None:
+                self._camera_driver = None
+                try:
+                    await asyncio.to_thread(driver.stop, "camera disabled")
+                except Exception:
+                    pass
+            return
+        if driver is None:
+            from .companion import runtime as _companion_runtime
+            driver = _companion_runtime.make_camera_driver(sink)
+            self._camera_driver = driver
+            if driver is None:
+                return
         try:
             await asyncio.to_thread(driver.tick)
         except Exception:
             pass  # a transient capture/relay error must never crash the TUI
 
     def on_unmount(self) -> None:
+        # Stop any live remote-camera stream first so the Mac camera LED
+        # turns off immediately and its stop audit event can be flushed below.
+        if self._camera_driver is not None:
+            try:
+                self._camera_driver.stop("tui exit")
+            except Exception:
+                pass
+            self._camera_driver = None
         # Best-effort final drain so a clean quit isn't lossy.
         if self._companion_sink is not None:
             try:

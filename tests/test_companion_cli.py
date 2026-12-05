@@ -9,8 +9,10 @@ from diting import cli, companion
 
 def test_pair_status_unpair_round_trip(tmp_path, monkeypatch, capsys):
     from diting import i18n
+    from diting.companion import runtime as cruntime
 
     monkeypatch.setattr(i18n, "_lang", i18n.EN)
+    monkeypatch.setattr(cruntime, "delete_remote_channel", lambda st: True)
     state = tmp_path / "companion.json"
     monkeypatch.setenv("DITING_COMPANION_STATE", str(state))
 
@@ -30,6 +32,34 @@ def test_pair_status_unpair_round_trip(tmp_path, monkeypatch, capsys):
 
     cli._run_companion(["status"])  # default action is status
     assert "Not paired" in capsys.readouterr().out
+
+
+def test_unpair_and_repair_call_delete_channel(tmp_path, monkeypatch):
+    from diting.companion import runtime as cruntime
+    from diting.companion import state as cstate
+
+    deleted: list[str] = []
+    monkeypatch.setattr(
+        cruntime,
+        "delete_remote_channel",
+        lambda st: deleted.append(st.channel) or True,
+    )
+    state_path = tmp_path / "companion.json"
+    monkeypatch.setenv("DITING_COMPANION_STATE", str(state_path))
+
+    cli._run_companion(["pair", "--relay", "https://relay.example"])
+    first_ch = cstate.load_state(state_path).channel
+    assert deleted == []
+
+    # Re-pairing deletes the superseded channel on the relay.
+    cli._run_companion(["pair", "--relay", "https://relay.example"])
+    second_ch = cstate.load_state(state_path).channel
+    assert deleted == [first_ch]
+    assert second_ch != first_ch
+
+    # Unpairing deletes the active channel on the relay.
+    cli._run_companion(["unpair"])
+    assert deleted == [first_ch, second_ch]
 
 
 def test_unknown_action_exits_2(tmp_path, monkeypatch):

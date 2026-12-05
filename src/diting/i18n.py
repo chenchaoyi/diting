@@ -450,6 +450,8 @@ _ZH: dict[str, str] = {
     "Possible deauth storm: {n} rapid disconnects": "疑似 deauth 风暴：{n} 次快速断连",
     "A device has stayed with you across {n} locations": "有设备跨 {n} 个地点一直跟着你",
     "Security downgrade on {ssid}: {was} → {now}": "{ssid} 安全性降级：{was} → {now}",
+    "Remote camera session started": "远程摄像头会话已开始",
+    "Remote camera session stopped ({frames} frames, {reason})": "远程摄像头会话已停止（{frames} 帧，{reason}）",
     # Service-category labels for ble.py.service_category() return values
     # are already translated below in the BLE table area; nothing extra
     # needed here.

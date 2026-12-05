@@ -95,7 +95,13 @@ CAMERA_STREAM_HEIGHT = 540
 CAMERA_STREAM_QUALITY = 0.5
 
 
-def _default_open_stream():
+def _default_open_stream(
+    *,
+    interval_s: float | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    quality: float | None = None,
+):
     """Open the helper's live `camstream`, or None when the helper is
     missing/old or the camera is denied. Imported lazily so the crypto/helper
     stack stays off the unpaired path."""
@@ -107,13 +113,26 @@ def _default_open_stream():
     try:
         return _helper.camstream(
             binary,
-            interval=CAMERA_STREAM_INTERVAL_S,
-            width=CAMERA_STREAM_WIDTH,
-            height=CAMERA_STREAM_HEIGHT,
-            quality=CAMERA_STREAM_QUALITY,
+            interval=CAMERA_STREAM_INTERVAL_S if interval_s is None else interval_s,
+            width=CAMERA_STREAM_WIDTH if width is None else width,
+            height=CAMERA_STREAM_HEIGHT if height is None else height,
+            quality=CAMERA_STREAM_QUALITY if quality is None else quality,
         )
     except OSError:
         return None
+
+
+def delete_remote_channel(state) -> bool:
+    """Best-effort DELETE /v1/channel/{id} for ``state`` on unpair / re-pair."""
+    if state is None:
+        return False
+    from .relay_client import RelayClient
+
+    try:
+        client = RelayClient(state.relay_url, state.channel, state.relay_token())
+        return client.delete_channel()
+    except Exception:
+        return False
 
 
 def enable_camera(state_path=None):
@@ -171,19 +190,25 @@ async def command_poll_loop(
     open_stream=None,
     interval: float = CAMERA_POLL_INTERVAL_S,
 ) -> None:
-    """Drive the remote-camera session off the event loop. Each tick drains
-    sealed commands and honours the liveness timeout (run in a worker thread
-    so the blocking GET never stalls the loop); frames are forwarded by the
-    session's own pump thread."""
+    """Drive the remote-camera session off the event loop. Each tick checks
+    live ``camera_enabled`` on disk (making zero network requests while off),
+    drains sealed commands and honours the liveness timeout when enabled, and
+    always stops any active camera stream on disable or task cancellation."""
     from .camera import CameraSessionDriver
 
     driver = CameraSessionDriver(sink, open_stream or _default_open_stream)
     try:
         while True:
             await asyncio.sleep(interval)
+            refresh = getattr(sink, "refresh_camera_enabled", None)
+            enabled = refresh() if callable(refresh) else sink.camera_enabled
+            if not enabled:
+                if driver.active:
+                    await asyncio.to_thread(driver.stop, "camera disabled")
+                continue
             await asyncio.to_thread(driver.tick)
-    except asyncio.CancelledError:
-        raise
+    finally:
+        driver.stop("daemon shutdown")
 
 
 def subtitle_chip(sink: "CompanionSink") -> str:

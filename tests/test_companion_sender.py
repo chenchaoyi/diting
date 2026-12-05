@@ -551,9 +551,10 @@ def test_seal_stamps_per_event_envelope_version():
     assert open_envelope(key, insight) == insight_payload
 
 
-def test_sink_forwards_and_seals_insight_as_v2(tmp_path):
+def test_sink_forwards_and_seals_insight_as_v2(tmp_path, monkeypatch):
     # End-to-end: a critical threat insight forwards, seals at v2, strips the
-    # local-only salience field, and the doorbell summary is its one-liner.
+    # local-only salience field; doorbell summary respects DITING_COMPANION_PUSH_PRIVACY.
+    monkeypatch.setenv("DITING_COMPANION_PUSH_PRIVACY", "summary")
     path = tmp_path / "companion.json"
     st = PairingState.generate("https://r.example")
     st.save(path)
@@ -573,6 +574,75 @@ def test_sink_forwards_and_seals_insight_as_v2(tmp_path):
     assert sealed["type"] == "insight"
     assert "salience" not in sealed           # local-only field stripped
     assert sealed["detail"] == {"ssid": "cafe", "new_vendor": "TP-Link"}
+
+
+def test_sink_push_privacy_defaults_opaque_and_honours_summary_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("DITING_COMPANION_PUSH_PRIVACY", raising=False)
+    path = tmp_path / "companion.json"
+    st = PairingState.generate("https://r.example")
+    st.save(path)
+    tx = _FakeTransport(200)
+    client = RelayClient(st.relay_url, st.channel, st.relay_token(), transport=tx)
+    sink = CompanionSink(st, client, PushPolicy(), state_path=path)
+
+    # Default opaque mode omits cleartext push.body while keeping coarse category.
+    assert sink.offer(_lan_seen("aa:bb:cc:dd:ee:01")) is True
+    _env, cat, summary = client._queue[0]
+    assert cat == "lan"
+    assert summary is None
+    client.flush()
+    assert tx.calls[0]["body"]["push"] == {"category": "lan"}
+
+    # Opting into summary attaches the localized one-liner.
+    monkeypatch.setenv("DITING_COMPANION_PUSH_PRIVACY", "summary")
+    assert sink.offer(_lan_seen("aa:bb:cc:dd:ee:02")) is True
+    _env2, cat2, summary2 = client._queue[0]
+    assert cat2 == "lan"
+    assert summary2 is not None and "客厅设备.local" in summary2
+
+
+def test_flush_drops_permanent_4xx_poison_pill_and_continues():
+    # Envelope 1 gets HTTP 400 (poison pill) -> dropped without blocking seq 2.
+    tx = _FakeTransport(lambda n: 400 if n == 1 else 200)
+    c = _client(tx)
+    c.enqueue({"seq": 1})
+    c.enqueue({"seq": 2})
+    report = c.flush()
+    assert report.sent == 1
+    assert report.pending == 0
+    assert report.dropped == 1
+    assert c.consecutive_failures == 0
+    assert [call["body"]["seq"] for call in tx.calls] == [1, 2]
+
+
+@pytest.mark.parametrize("status", [401, 403, 408, 429])
+def test_flush_retries_transient_429_and_401(status):
+    tx = _FakeTransport(status)
+    c = _client(tx)
+    c.enqueue({"seq": 1})
+    c.enqueue({"seq": 2})
+    report = c.flush()
+    assert report.sent == 0
+    assert report.pending == 2
+    assert report.dropped == 0
+    assert c.consecutive_failures == 1
+
+
+def test_delete_channel_hits_delete_route_and_tolerates_404():
+    seen = []
+
+    def del_tx(url, headers):
+        seen.append((url, headers))
+        return 200 if len(seen) == 1 else 404
+
+    c = RelayClient("https://r.example/", "chan-1", "tok", delete_transport=del_tx)
+    assert c.delete_channel() is True
+    assert c.delete_channel() is True
+    assert seen[0][0] == "https://r.example/v1/channel/chan-1"
+    assert seen[0][1]["authorization"] == "Bearer tok"
+
+    c_fail = RelayClient("https://r.example/", "chan-1", "tok", delete_transport=lambda u, h: 0)
+    assert c_fail.delete_channel() is False
 
 
 # --- presence fetch (show-paired-mobile-count) -----------------------

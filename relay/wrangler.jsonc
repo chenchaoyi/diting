@@ -18,5 +18,8 @@
     "MAX_PULL": 500,
     "APNS_HOST": "https://api.push.apple.com",
     "APNS_BUNDLE_ID": "dev.ccy.diting.ditingMobile"
+  },
+  "triggers": {
+    "crons": ["0 * * * *"]
   }
 }

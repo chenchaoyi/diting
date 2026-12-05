@@ -14,6 +14,8 @@ a network; the default transport is stdlib ``urllib`` (no new dependency).
 from __future__ import annotations
 
 import json
+import logging
+import threading
 import urllib.error
 import urllib.request
 from collections import deque
@@ -21,12 +23,21 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import quote
 
+log = logging.getLogger(__name__)
+
 # (url, headers, body) -> HTTP status code; 0 means transport error.
 Transport = Callable[[str, dict[str, str], bytes], int]
 # (url, headers) -> response body bytes, or None on any error / non-2xx.
 # Separate from Transport because presence is a GET that needs the body,
 # while the producer path is a POST that only needs the status.
 GetTransport = Callable[[str, dict[str, str]], "bytes | None"]
+# (url, headers) -> HTTP status code; 0 means transport error.
+DeleteTransport = Callable[[str, dict[str, str]], int]
+
+# Permanent 4xx statuses indicate a malformed or oversized envelope that will
+# never succeed on retry; drop the poison pill instead of deadlocking the queue.
+# Auth (401/403), timeout (408), and rate-limit (429) remain retryable.
+_RETRYABLE_CLIENT_ERRORS = frozenset({401, 403, 408, 429})
 
 DEFAULT_MAX_QUEUE = 1000
 CATEGORY_HEADER = "X-Diting-Category"
@@ -63,6 +74,18 @@ def urllib_get_transport(url: str, headers: dict[str, str]) -> "bytes | None":
         return None
 
 
+def urllib_delete_transport(url: str, headers: dict[str, str]) -> int:
+    """DELETE ``url`` and return the HTTP status (or 0 on transport error)."""
+    req = urllib.request.Request(url, headers=headers, method="DELETE")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    except (urllib.error.URLError, OSError):
+        return 0
+
+
 @dataclass(frozen=True, slots=True)
 class FlushReport:
     sent: int
@@ -79,6 +102,7 @@ class RelayClient:
         *,
         transport: Transport = urllib_transport,
         get_transport: GetTransport = urllib_get_transport,
+        delete_transport: DeleteTransport = urllib_delete_transport,
         max_queue: int = DEFAULT_MAX_QUEUE,
     ) -> None:
         self._base = relay_url.rstrip("/")
@@ -86,18 +110,22 @@ class RelayClient:
         self._token = token
         self._transport = transport
         self._get_transport = get_transport
+        self._delete_transport = delete_transport
         self._max = max_queue
+        self._lock = threading.Lock()
         self._queue: deque[tuple[dict[str, Any], str | None, str | None]] = deque()
         self._dropped = 0
         self._consecutive_failures = 0
 
     @property
     def pending(self) -> int:
-        return len(self._queue)
+        with self._lock:
+            return len(self._queue)
 
     @property
     def dropped(self) -> int:
-        return self._dropped
+        with self._lock:
+            return self._dropped
 
     @property
     def consecutive_failures(self) -> int:
@@ -106,7 +134,8 @@ class RelayClient:
         empty queue proves nothing and leaves it unchanged. The subtitle
         chip uses this to tell a sustained relay outage apart from a
         transient blip."""
-        return self._consecutive_failures
+        with self._lock:
+            return self._consecutive_failures
 
     def enqueue(
         self,
@@ -115,10 +144,24 @@ class RelayClient:
         category: str | None = None,
         summary: str | None = None,
     ) -> None:
-        if len(self._queue) >= self._max:
-            self._queue.popleft()  # drop oldest — bounded, never silent
-            self._dropped += 1
-        self._queue.append((envelope, category, summary))
+        with self._lock:
+            if len(self._queue) >= self._max:
+                self._queue.popleft()  # drop oldest — bounded, never silent
+                self._dropped += 1
+            self._queue.append((envelope, category, summary))
+
+    def delete_channel(self) -> bool:
+        """Best-effort DELETE /v1/channel/{id} so the relay purges the channel,
+        queued envelopes, and APNs token on unpair / re-pair. Never raises."""
+        headers = {
+            "authorization": f"Bearer {self._token}",
+            "user-agent": USER_AGENT,
+        }
+        try:
+            status = self._delete_transport(self._url(), headers)
+        except Exception:
+            return False
+        return (200 <= status < 300) or status == 404
 
     def _url(self) -> str:
         return f"{self._base}/v1/channel/{quote(self._channel, safe='')}"
@@ -198,30 +241,47 @@ class RelayClient:
         return self._transport(self._url(), headers, body)
 
     def flush(self, max_batch: int | None = None) -> FlushReport:
-        """Drain the queue in order until empty, a POST fails, or — when
-        ``max_batch`` is a positive int — this call has sent that many
-        envelopes. Bounding the batch caps the per-call blocking time at
-        ``max_batch × per-POST latency`` instead of the whole backlog, so a
-        large queue drains incrementally across successive periodic flushes
-        (the driver keeps ``pending`` true and sends the next batch next
-        cycle) rather than blocking one thread for minutes. ``None`` keeps the
-        unbounded drain-all behavior. Ordering, drop-oldest, and the
-        consecutive-failure accounting are unchanged; hitting the batch cap is
-        a success path (a full batch moved → the relay is reachable)."""
-        attempted = bool(self._queue)
+        """Drain the queue in order until empty, a retryable POST fails, or —
+        when ``max_batch`` is a positive int — this call has sent that many
+        envelopes. Permanent 4xx poison-pill rejections (400/404/413/422) drop
+        the offending head envelope instead of head-of-line blocking later
+        envelopes. Thread-safe with concurrent :meth:`enqueue` calls."""
+        with self._lock:
+            attempted = bool(self._queue)
         sent = 0
-        while self._queue:
+        retryable_failure = False
+        while True:
             if max_batch is not None and sent >= max_batch:
                 break  # batch full — leave the rest for the next flush
-            envelope, category, summary = self._queue[0]
+            with self._lock:
+                if not self._queue:
+                    break
+                head = self._queue[0]
+            envelope, category, summary = head
             status = self._post(envelope, category, summary)
             if 200 <= status < 300:
-                self._queue.popleft()
+                with self._lock:
+                    if self._queue and self._queue[0] is head:
+                        self._queue.popleft()
                 sent += 1
+            elif 400 <= status < 500 and status not in _RETRYABLE_CLIENT_ERRORS:
+                # Permanent client error (malformed/oversized envelope): drop
+                # the poison pill rather than deadlocking the queue forever.
+                log.warning(
+                    "companion relay rejected envelope seq=%s with HTTP %d — dropping",
+                    envelope.get("seq"),
+                    status,
+                )
+                with self._lock:
+                    if self._queue and self._queue[0] is head:
+                        self._queue.popleft()
+                    self._dropped += 1
             else:
+                retryable_failure = True
                 break  # keep the rest queued in order; try again later
-        if sent:
-            self._consecutive_failures = 0
-        elif attempted:
-            self._consecutive_failures += 1
-        return FlushReport(sent=sent, pending=len(self._queue), dropped=self._dropped)
+        with self._lock:
+            if sent:
+                self._consecutive_failures = 0
+            elif attempted and retryable_failure:
+                self._consecutive_failures += 1
+            return FlushReport(sent=sent, pending=len(self._queue), dropped=self._dropped)

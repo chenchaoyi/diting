@@ -239,13 +239,34 @@ class CamStream:
                 yield {"fmt": "jpeg", "w": w, "h": h, "b64": b64}
 
     def close(self) -> None:
+        import os
+        import signal
+
+        pid = getattr(self._proc, "pid", None)
+        pgid: int | None = None
+        if isinstance(pid, int) and pid > 0 and hasattr(os, "killpg"):
+            try:
+                pgid = os.getpgid(pid)
+            except OSError:
+                pgid = None
+
         try:
-            self._proc.terminate()
+            if pgid is not None:
+                os.killpg(pgid, signal.SIGTERM)
+            else:
+                self._proc.terminate()
             self._proc.wait(timeout=2)
         except (subprocess.TimeoutExpired, OSError, ValueError):
             try:
-                self._proc.kill()
+                if pgid is not None:
+                    os.killpg(pgid, signal.SIGKILL)
+                else:
+                    self._proc.kill()
             except OSError:
+                pass
+            try:
+                self._proc.wait(timeout=1)
+            except (subprocess.TimeoutExpired, OSError, ValueError):
                 pass
 
 
@@ -259,7 +280,9 @@ def camstream(
 ) -> CamStream:
     """Start the helper's continuous camera stream and return a
     :class:`CamStream`. The caller pumps :meth:`CamStream.frames` on a thread
-    and calls :meth:`CamStream.close` to stop."""
+    and calls :meth:`CamStream.close` to stop. Launched in its own POSIX
+    process group (``start_new_session=True``) so :meth:`CamStream.close`
+    reaps any disclaimed helper grandchildren too."""
     args = [binary, "camstream"]
     if interval is not None:
         args += ["--interval", str(interval)]
@@ -270,7 +293,12 @@ def camstream(
     if quality is not None:
         args += ["--quality", str(quality)]
     proc = subprocess.Popen(
-        args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1
+        args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+        start_new_session=True,
     )
     return CamStream(proc)
 

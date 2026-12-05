@@ -255,4 +255,14 @@ def format_insight_summary(code: str, detail: dict[str, Any] | None) -> str:
             "Security downgrade on {ssid}: {was} → {now}",
             ssid=d.get("ssid", "?"), was=d.get("was", "?"), now=d.get("now", "?"),
         )
+    if code == "camera_session":
+        phase = d.get("phase")
+        if phase == "started":
+            return t("Remote camera session started")
+        if phase == "stopped":
+            return t(
+                "Remote camera session stopped ({frames} frames, {reason})",
+                frames=d.get("frames", 0),
+                reason=d.get("reason", "stopped"),
+            )
     return code

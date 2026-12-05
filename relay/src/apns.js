@@ -71,8 +71,23 @@ export function buildPushPayload(channel, category, detail) {
   };
 }
 
-/** Best-effort send. Returns the APNs HTTP status (or 0 on transport error). */
+const DEVICE_TOKEN_RE = /^[0-9a-fA-F]{64,200}$/;
+const STALE_TOKEN_REASONS = new Set([
+  "BadDeviceToken",
+  "Unregistered",
+  "DeviceTokenNotForTopic",
+]);
+
+/** Raw APNs device tokens are hex strings (typically 64 hex chars = 32 bytes). */
+export function isValidDeviceToken(token) {
+  return typeof token === "string" && DEVICE_TOKEN_RE.test(token);
+}
+
+/** Best-effort send. Returns `{ status, reason, stale }`. */
 export async function sendPush(env, deviceToken, sandbox, payload) {
+  if (!isValidDeviceToken(deviceToken)) {
+    return { status: 0, reason: "InvalidToken", stale: true };
+  }
   const host = sandbox
     ? "https://api.sandbox.push.apple.com"
     : env.APNS_HOST || "https://api.push.apple.com";
@@ -88,8 +103,8 @@ export async function sendPush(env, deviceToken, sandbox, payload) {
       },
       body: JSON.stringify(payload),
     });
+    let reason = "";
     if (res.status !== 200) {
-      let reason = "";
       try {
         reason = (await res.json()).reason ?? "";
       } catch (_) {}
@@ -97,9 +112,12 @@ export async function sendPush(env, deviceToken, sandbox, payload) {
     } else {
       console.log("apns push -> 200");
     }
-    return res.status;
+    const stale =
+      res.status === 410 ||
+      (res.status === 400 && STALE_TOKEN_REASONS.has(reason));
+    return { status: res.status, reason, stale };
   } catch (_e) {
-    return 0;
+    return { status: 0, reason: "", stale: false };
   }
 }
 
