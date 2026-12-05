@@ -1995,4 +1995,55 @@ _ZH: dict[str, str] = {
     "must be joined from the system Wi-Fi menu":
         "Esc / i 关闭 · j：企业网请用系统 Wi-Fi 菜单加入",
     "Cancel": "取消",
+
+    # ---- tui.py ZH completeness (Phase 1B) ----
+    "LAN view": "LAN 视图",
+    "  Toggle with n (fourth in the cycle). ARP + ICMP sweep of the\n"
+    "  local /24, enriched with: multi-tier OUI lookup (MA-L / MA-M /\n"
+    "  MA-S, longest-prefix wins), reverse DNS, Bonjour cross-ref,\n"
+    "  NBNS Status Query, SSDP M-SEARCH, UPnP friendlyName + modelName,\n"
+    "  active mDNS browse, ICMP TTL fingerprint. Each row carries a\n"
+    "  one-word class (phone / laptop / tv / camera / smart-home /\n"
+    "  printer / nas / gaming / speaker / router); `[new]` chip flags\n"
+    "  hosts first seen within the last 24 h.\n\n"
+    "  Active discovery (NBNS / SSDP / mDNS-meta) is scene-gated:\n"
+    "  home / office / audit default on, public defaults off. The\n"
+    "  env var DITING_LAN_PROBE=0|1 overrides; DITING_LAN_UPNP_FETCH=0\n"
+    "  keeps M-SEARCH on but skips the HTTP fetch of LOCATION XML.\n"
+    "  On public Wi-Fi, uppercase P opens a consent modal — confirm\n"
+    "  with y after a 2-second cooldown to run ONE active-probe sweep\n"
+    "  and write a lan_active_probe_consented JSONL event.\n":
+        "  按 n 切换（循环中的第四个视图）。对本机 /24 子网执行 ARP +\n"
+        "  ICMP 扫描，并融合多级 OUI 查询（MA-L / MA-M / MA-S 最长前缀优先）、\n"
+        "  反向 DNS、Bonjour 交叉关联、NBNS 状态查询、SSDP M-SEARCH、UPnP\n"
+        "  friendlyName + modelName、主动 mDNS 浏览和 ICMP TTL 指纹。每行带\n"
+        "  设备分类（phone / laptop / tv / camera / smart-home / printer /\n"
+        "  nas / gaming / speaker / router）；`[new]` 标记 24 小时内首次发现\n"
+        "  的主机。\n\n"
+        "  主动探测（NBNS / SSDP / mDNS-meta）按场景门控：home / office /\n"
+        "  audit 默认开启，public 默认关闭。可用 DITING_LAN_PROBE=0|1 覆盖；\n"
+        "  DITING_LAN_UPNP_FETCH=0 保留 M-SEARCH 但跳过 LOCATION XML 拉取。\n"
+        "  在公共 Wi-Fi 下按大写 P 打开确认弹窗 —— 等待 2 秒冷却后按 y 可\n"
+        "  执行一次主动探测并写入 lan_active_probe_consented JSONL 事件。\n",
+    "[INSIGHT]": "[洞察]",
+    "[THREAT]": "[威胁]",
+    "Signal history": "信号历史",
+    "history": "历史",
+    "Same physical AP": "同一物理 AP",
+    "Roam history": "漫游历史",
+    "Recommendation": "建议",
+    "better candidate": "更优候选",
+    "consider switching to {bssid} on {band}  ·  +{delta} dB":
+        "建议切换到 {band} 上的 {bssid}  ·  +{delta} dB",
+    "Other services on this host": "该主机上的其他服务",
+    "Cross-surface": "跨视图关联",
+    "c camera · r re-pair · u unpair · esc close":
+        "c 摄像头 · r 重新配对 · u 解除配对 · esc 关闭",
+    "Cannot join a hidden SSID": "无法加入隐藏 SSID",
+    "[same-AP]": "[同 AP]",
+    "[cross-AP]": "[跨 AP]",
+    "local Mac (this host is you)": "本机 Mac（当前设备）",
+    "also on BLE as {label}  ·  {rssi}": "同时在 BLE 中可见：{label}  ·  {rssi}",
+    "likely the same device as BLE row {id}": "大概率与 BLE 行 {id} 为同一设备",
+    "σ": "σ",
 }

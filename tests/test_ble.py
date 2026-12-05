@@ -889,6 +889,20 @@ def test_load_member_uuids_ships_xiaomi_and_sony():
     assert "Sony" in (members.get("FD2A") or "")
 
 
+def test_load_ouis_and_uuid_tables_cache_by_stat():
+    """OUI / GATT / member-UUID loaders hit the in-process cache on repeat
+    calls and share the single canonical wifi_ouis*.json files."""
+    from pathlib import Path
+
+    assert load_ouis() is load_ouis()
+    assert load_gatt_services() is load_gatt_services()
+    assert load_member_uuids() is load_member_uuids()
+    data_dir = Path(__file__).resolve().parents[1] / "src" / "diting" / "data"
+    assert not (data_dir / "bluetooth_ouis.json").exists()
+    assert not (data_dir / "bluetooth_ouis_ma_m.json").exists()
+    assert not (data_dir / "bluetooth_ouis_ma_s.json").exists()
+
+
 def test_service_category_falls_through_to_gatt_services():
     """Battery (0x180F) is not in the hand-curated friendly-names map
     but IS in the bundled SIG GATT-services file. Resolution must

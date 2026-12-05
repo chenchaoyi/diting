@@ -27,7 +27,7 @@ from rich.console import Console
 from rich.live import Live
 from rich.text import Text
 
-from .i18n import t
+from .i18n import cell_len, fit_cells, t
 
 
 # Canonical mark from `tui.py:_LOGO_MARK_ART`. Mirrored here (not
@@ -176,11 +176,13 @@ def _render_narrow_status(
                 break
     label = steps[label_idx][0]
     glyph = _STATUS_GLYPHS[statuses[label_idx]]
-    line = f"\r{glyph} {label}"
-    # Trim to the terminal width so we don't wrap into a second row.
-    width = console.size.width
-    if len(line) > width:
-        line = line[:width]
+    body = f"{glyph} {label}"
+    # Trim by display cell width (not Python len) so wide CJK glyphs
+    # never wrap a narrow pane into a second row.
+    width = max(1, console.size.width)
+    if cell_len(body) > width:
+        body = fit_cells(body, width, ellipsis=True).rstrip()
+    line = f"\r{body}"
     # `Console.file.write` skips Rich's own buffering — needed so
     # the `\r` actually overwrites the previous render rather than
     # appending to it.
@@ -221,9 +223,6 @@ def _run_tier_a(
             state.mark_done(i, ok)
             results.append(ok)
             live.update(state.render())
-            # Brief frame tick so the user sees the transition rather
-            # than the whole list resolving in a single redraw.
-            time.sleep(_FRAME_INTERVAL_S)
 
     if pending_exc is not None:
         raise pending_exc

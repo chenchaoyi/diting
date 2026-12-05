@@ -460,7 +460,7 @@ class CaptureEngine:
                     if not history:
                         continue
                     spike = detect_latency_spike(history)
-                    if spike is not None and sample is spike and self._should_fire(
+                    if spike is not None and spike == sample and self._should_fire(
                         "latency_spike", sample.target,
                     ):
                         agg = poller.aggregate(sample.target)

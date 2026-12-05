@@ -27,9 +27,33 @@ def test_ble_key_falls_back_to_vendor_name_without_payload():
 
 
 def test_ble_apple_payload_is_not_used_as_key():
-    # Apple Continuity payloads are generic → fall back to (vendor, name).
-    k = familiarity_key("ble", manufacturer_hex="4c00120200010000", vendor_id=0x004C, name=None)
-    assert k == "ble:vn:76/"
+    # Apple Continuity payloads are generic → never keyed on payload;
+    # anonymous Apple returns None while named Apple uses (vendor_id, name).
+    anon = familiarity_key(
+        "ble",
+        manufacturer_hex="4c00120200010000",
+        vendor_id=0x004C,
+        name=None,
+        vendor="Apple, Inc.",
+    )
+    assert anon is None
+    named = familiarity_key(
+        "ble",
+        manufacturer_hex="4c00120200010000",
+        vendor_id=0x004C,
+        name="Magic Keyboard",
+        vendor="Apple, Inc.",
+    )
+    assert named == "ble:vn:76/Magic Keyboard"
+
+
+def test_ble_apple_anonymous_returns_none():
+    """Anonymous Apple Continuity ads must NOT collapse into ble:vn:76/ or
+    ble:vg:Apple, Inc. — otherwise every stranger's iPhone becomes habitual."""
+    assert familiarity_key(
+        "ble", vendor_id=0x004C, name=None, vendor="Apple, Inc.",
+    ) is None
+    assert familiarity_key("ble", vendor_id=0x004C, name="") is None
 
 
 def test_other_kinds_key_on_address_not_name():
@@ -163,7 +187,9 @@ def test_ble_key_precedence_service_data_over_vendor_name_and_group():
 
 
 def test_ble_key_vendor_name_over_vendor_group():
-    assert familiarity_key("ble", vendor_id=999, vendor="V") == "ble:vn:999/"
+    assert familiarity_key("ble", vendor_id=999, name="SmartTag", vendor="V") == "ble:vn:999/SmartTag"
+    # Without a name, non-Apple falls back cleanly to coarse vendor group (never ble:vn:999/).
+    assert familiarity_key("ble", vendor_id=999, vendor="V") == "ble:vg:V"
 
 
 def test_ble_key_none_when_nothing_identifying():
@@ -216,3 +242,15 @@ def test_classify_across_naive_aware_mix(tmp_path):
     for day in (1, 2, 3):
         s.observe_seen("ble:x", "ble", datetime(2026, 6, day, 12, 0))  # naive
     assert s.observe_seen("ble:x", "ble", _t(20)) == RETURNING
+
+
+def test_utc_and_local_sightings_share_local_calendar_day(tmp_path):
+    """UTC-aware sightings (BLE/Bonjour/LAN) and local-naive sightings
+    (Wi-Fi) at the same instant MUST bucket into the same local day."""
+    s = FamiliarityStore(tmp_path / "f.json")
+    local_ts = datetime(2026, 6, 10, 0, 30, 0).astimezone()
+    utc_ts = local_ts.astimezone(timezone.utc)
+    s.observe_seen("ble:tz", "ble", utc_ts)
+    rec = s.record("ble:tz")
+    assert rec is not None
+    assert rec.days == {local_ts.date().isoformat()}

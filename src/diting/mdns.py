@@ -414,7 +414,7 @@ class BonjourPoller:
     def send_meta_query(self) -> bool:
         """Send one mDNS PTR query for the meta-service record.
 
-        RFC 6763 §9 — querying ``_services._dns-sd._meta._tcp.local``
+        RFC 6763 §9 — querying ``_services._dns-sd._udp.local``
         with type PTR asks every device on the link to enumerate its
         registered service types. Many Apple-ecosystem devices reply
         even when they're not currently in a registered browse set,
@@ -431,7 +431,7 @@ class BonjourPoller:
             out = DNSOutgoing(_FLAGS_QR_QUERY)
             out.add_question(
                 DNSQuestion(
-                    "_services._dns-sd._meta._tcp.local.",
+                    "_services._dns-sd._udp.local.",
                     _TYPE_PTR,
                     _CLASS_IN,
                 )

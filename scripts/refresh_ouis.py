@@ -5,9 +5,9 @@ Pulls all three IEEE OUI tiers — MA-L (24-bit), MA-M (28-bit), and
 MA-S (36-bit) — and rewrites the bundled JSON files under
 ``src/diting/data/``:
 
-- ``wifi_ouis.json`` / ``bluetooth_ouis.json``  — MA-L
-- ``wifi_ouis_ma_m.json`` / ``bluetooth_ouis_ma_m.json`` — MA-M
-- ``wifi_ouis_ma_s.json`` / ``bluetooth_ouis_ma_s.json`` — MA-S
+- ``wifi_ouis.json``      — MA-L (shared by Wi-Fi, BLE, LAN, and mDNS)
+- ``wifi_ouis_ma_m.json`` — MA-M
+- ``wifi_ouis_ma_s.json`` — MA-S
 
 Two sources are supported, picked via ``--source``:
 
@@ -68,32 +68,26 @@ class Registry:
     output_basenames: tuple[str, ...]
 
 
-# Tier definitions. Output paths intentionally mirror the bluetooth /
-# wifi twins so both consumers (BLE + Wi-Fi) keep working as today.
+# Tier definitions. A single canonical set under src/diting/data/wifi_ouis*.json
+# serves Wi-Fi, BLE, LAN, and mDNS consumers without duplicating 2.3+ MB.
 _REGISTRIES: tuple[Registry, ...] = (
     Registry(
         name="MA-L",
         csv_url="https://standards-oui.ieee.org/oui/oui.csv",
         prefix_bits=24,
-        output_basenames=("bluetooth_ouis.json", "wifi_ouis.json"),
+        output_basenames=("wifi_ouis.json",),
     ),
     Registry(
         name="MA-M",
         csv_url="https://standards-oui.ieee.org/oui28/mam.csv",
         prefix_bits=28,
-        output_basenames=(
-            "bluetooth_ouis_ma_m.json",
-            "wifi_ouis_ma_m.json",
-        ),
+        output_basenames=("wifi_ouis_ma_m.json",),
     ),
     Registry(
         name="MA-S",
         csv_url="https://standards-oui.ieee.org/oui36/oui36.csv",
         prefix_bits=36,
-        output_basenames=(
-            "bluetooth_ouis_ma_s.json",
-            "wifi_ouis_ma_s.json",
-        ),
+        output_basenames=("wifi_ouis_ma_s.json",),
     ),
 )
 

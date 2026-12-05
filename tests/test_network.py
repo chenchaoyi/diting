@@ -349,3 +349,18 @@ def test_load_wifi_ouis_ships_full_ieee_registry():
     assert "cisco systems" in cisco
     tp_link = (ouis.get("00:1d:0f") or "").lower()
     assert "tp-link" in tp_link and "technologies" in tp_link
+
+
+def test_load_wifi_ouis_caches_by_file_stat(tmp_path):
+    """Repeated load_wifi_ouis calls reuse the cached dict and invalidate
+    automatically when the file changes on disk."""
+    p = tmp_path / "ouis.json"
+    p.write_text('{"aa:bb:cc": "Acme"}', encoding="utf-8")
+    first = load_wifi_ouis(p)
+    second = load_wifi_ouis(p)
+    assert first is second
+    assert first == {"aa:bb:cc": "Acme"}
+    # Modify file (different size → stat key changes) → fresh parse.
+    p.write_text('{"aa:bb:cc": "Acme", "11:22:33": "Beta"}', encoding="utf-8")
+    third = load_wifi_ouis(p)
+    assert third == {"aa:bb:cc": "Acme", "11:22:33": "Beta"}

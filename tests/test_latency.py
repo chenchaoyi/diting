@@ -295,6 +295,28 @@ def test_detect_latency_spike_requires_both_thresholds():
     assert detect_latency_spike(not_high_enough) is None
 
 
+def test_record_returns_stamped_sample_matching_detect_latency_spike():
+    """Regression for W-P0-4: `_record()` returns the mono-stamped copy so
+    the queued sample matches `detect_latency_spike(history)`."""
+    clock = [0.0]
+    poller = LatencyPoller(
+        gateway_ip="192.168.1.1",
+        clock=lambda: clock[0],
+        window_s=60.0,
+    )
+    for i in range(10):
+        clock[0] = float(i)
+        poller._record(_sample(12.0))
+    clock[0] = 10.0
+    recorded = poller._record(_sample(260.0))
+    assert recorded.mono == 10.0
+    history = list(poller._history["router"])
+    spike = detect_latency_spike(history)
+    assert spike is not None
+    assert spike is recorded
+    assert spike == recorded
+
+
 def test_detect_loss_burst_three_of_last_five():
     """Spec rule: 3 of last 5 samples lost = burst."""
     samples = [_sample(12.0)] * 4 + [
