@@ -2048,4 +2048,64 @@ _ZH: dict[str, str] = {
     "also on BLE as {label}  ·  {rssi}": "同时在 BLE 中可见：{label}  ·  {rssi}",
     "likely the same device as BLE row {id}": "大概率与 BLE 行 {id} 为同一设备",
     "σ": "σ",
+
+    # ---- Phase 4D: replay & troubleshoot CLI ----
+    "replay: --speed requires a positive number": "replay：--speed 需要一个正数",
+    "replay: invalid --speed {val!r}": "replay：无效的 --speed 值 {val!r}",
+    "replay: --type requires a comma-separated list": "replay：--type 需要逗号分隔的事件类型列表",
+    "replay: --limit requires a positive integer": "replay：--limit 需要一个正整数",
+    "replay: invalid --limit {val!r}": "replay：无效的 --limit 值 {val!r}",
+    "replay: unknown option {opt!r}": "replay：未知选项 {opt!r}",
+    "replay: no diting-*.jsonl found in current directory": "replay：当前目录未找到 diting-*.jsonl",
+    "replay: file not found: {path}": "replay：未找到文件：{path}",
+    "replay: no matching events to play.": "replay：没有匹配的事件可回放。",
+    "troubleshoot: --log requires a file path": "troubleshoot：--log 需要一个文件路径",
+    "troubleshoot: unknown option {opt!r}": "troubleshoot：未知选项 {opt!r}",
+    "troubleshoot: unexpected argument {arg!r}": "troubleshoot：多余的参数 {arg!r}",
+    "troubleshoot: unknown scenario {scenario!r} (expected zoom / slow / roam)":
+        "troubleshoot：未知场景 {scenario!r}（仅支持 zoom / slow / roam）",
+    "troubleshoot: log file not found: {path}": "troubleshoot：未找到日志文件：{path}",
+    "Troubleshoot [{scenario}] ({source}) — Verdict: {verdict}":
+        "场景诊断 [{scenario}]（{source}）— 结论：{verdict}",
+    "Checks:": "检查项：",
+    "Recommendations:": "建议：",
+    "OK": "正常",
+    "WARN": "警告",
+    "CRITICAL": "严重",
+    "Packet loss causes voice/video freezes: check gateway vs WAN target to isolate Wi-Fi vs ISP.":
+        "丢包会导致音视频卡顿：对比网关与公网探测目标，区分 Wi-Fi 侧还是运营商侧问题。",
+    "Frequent RTT spikes degrade real-time calls: move to 5/6 GHz or reduce background airtime load.":
+        "频繁延迟尖峰会影响实时通话：切换至 5/6 GHz 或减少后台空口占用。",
+    "Link drops will disconnect calls immediately: inspect AP signal edge and roam settings.":
+        "链路断开会直接导致通话中断：检查 AP 信号边缘覆盖与漫游策略。",
+    "Low SNR (< 20 dB): move closer to the AP or eliminate physical obstructions.":
+        "信噪比偏低（< 20 dB）：靠近 AP 或减少物理遮挡。",
+    "2.4 GHz is narrow and crowded: switch to a 5 GHz or 6 GHz SSID/band for higher throughput.":
+        "2.4 GHz 频宽窄且拥挤：切换到 5 GHz 或 6 GHz 以获得更高吞吐。",
+    "Weak signal forces lower MCS rates: reposition closer to the AP or add a mesh node.":
+        "弱信号会迫使协商速率下降：靠近 AP 或增补 Mesh 节点。",
+    "Heavy co-channel contention: move your AP to a cleaner channel (e.g. DFS or less-used 5 GHz channel).":
+        "同频干扰严重：将 AP 调整到更干净的信道（例如 DFS 或空闲 5 GHz 信道）。",
+    "TCP retransmissions from packet loss collapse throughput: resolve gateway/WAN loss first.":
+        "丢包引发的 TCP 重传会显著拉低速率：请先排查网关/公网丢包。",
+    "Repeated disassociations during handoff: enable 802.11k/v/r on your APs or check sticky-client thresholds.":
+        "切换期间频繁断连：在 AP 启用 802.11k/v/r 或检查粘性终端踢除阈值。",
+    "Excessive band-steering ping-pong: split 2.4/5 GHz SSIDs or relax AP band-steering aggressiveness.":
+        "2.4/5 GHz 频段来回切换过于频繁：拆分双频 SSID 或调低 AP 频段引导激进程度。",
+    "Frequent inter-AP ping-pong: lower overlapping AP TX power so cell boundaries are crisp.":
+        "跨 AP 频繁乒乓漫游：适当降低重叠 AP 发射功率以清晰划分覆盖边界。",
+    "Client held onto a weak AP (< -78 dBm): raise minimum basic rate or add coverage in this room.":
+        "终端长期粘在弱信号 AP（< -78 dBm）：提高最低基本速率或在当前区域补盲。",
+    "Capture a longer session with `diting stream --duration 5m --out cap.jsonl` and re-run troubleshoot.":
+        "请先用 `diting stream --duration 5m --out cap.jsonl` 录制更长会话后再诊断。",
+    "Connect to a Wi-Fi network first, or pass `--log <file.jsonl>` to diagnose offline.":
+        "请先连接 Wi-Fi，或使用 `--log <file.jsonl>` 对离线日志执行诊断。",
+    "Very weak RSSI: move closer to the AP or switch to a stronger nearby BSSID.":
+        "RSSI 过弱：靠近 AP 或切换到附近信号更强的 BSSID。",
+    "Low negotiated PHY rate: check channel width (40/80 MHz) and signal quality.":
+        "协商物理速率偏低：检查频宽（40/80 MHz）与信号质量。",
+    "Legacy PHY mode limits throughput; prefer an 802.11ac/ax/be AP when available.":
+        "老旧 PHY 模式限制吞吐：优先连接 802.11ac/ax/be AP。",
+    "Live radio link looks healthy; capture 5 min during an issue (`diting stream --duration 5m --out cap.jsonl`) and re-run with `--log cap.jsonl`.":
+        "当前实时无线链路健康；可在问题复现时录制 5 分钟（`diting stream --duration 5m --out cap.jsonl`）再用 `--log cap.jsonl` 诊断。",
 }

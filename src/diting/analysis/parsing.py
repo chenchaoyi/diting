@@ -47,14 +47,16 @@ def _parse_ts(s: str) -> datetime | None:
 
 
 def _ble_stable_key(row: dict[str, Any]) -> str | None:
-    """Stable physical-device identity for a BLE JSONL row, via the same
-    ladder ``familiarity.familiarity_key`` uses — manufacturer payload →
-    service-data id → (vendor_id, name) → vendor-group → None — so the
-    offline analyser and the live store can't drift. NEVER the rotating
-    `identifier` (a single device emits many). In serialised logs only
-    name / vendor survive (the richer rungs are in-memory-only), so most
-    rows resolve to the (name) / vendor-group tail; that's recurrence
-    grouping for a population count, not a per-device or trust claim."""
+    """Stable physical-device identity for a BLE JSONL row.
+
+    Prefers the local salted HMAC ``stable_id`` stamped at capture time
+    (preserving full manufacturer-payload / service-data-id fidelity
+    without persisting raw payloads); falls back to reconstructing the
+    familiarity ladder for older logs without ``stable_id``.
+    """
+    sid = row.get("stable_id")
+    if isinstance(sid, str) and sid:
+        return sid
     from ..familiarity import familiarity_key
     return familiarity_key(
         "ble",

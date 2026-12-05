@@ -26,8 +26,10 @@ from . import (
     companion_cmd as _companion_cmd,
     main as _main,
     registry as _registry,
+    replay_cmd as _replay_cmd,
     sensors_cmd as _sensors_cmd,
     setup_cmd as _setup_cmd,
+    troubleshoot_cmd as _troubleshoot_cmd,
 )
 from .analyze_cmd import _copy_to_clipboard, _run_analyze
 from .args import (
@@ -79,6 +81,13 @@ from .registry import (
     _run_capabilities,
     _usage,
 )
+from .replay_cmd import _run_replay
+from .troubleshoot_cmd import (
+    VALID_SCENARIOS,
+    _run_troubleshoot,
+    diagnose_from_connection,
+    diagnose_from_report,
+)
 from .sensors_cmd import (
     _ble_device_to_dict,
     _collect_latest,
@@ -121,6 +130,8 @@ _SUBMODULES = (
     _args,
     _sensors_cmd,
     _analyze_cmd,
+    _replay_cmd,
+    _troubleshoot_cmd,
     _companion_cmd,
     _capture_cmd,
     _setup_cmd,
@@ -141,6 +152,7 @@ _sys.modules[__name__].__class__ = _CliPackage
 __all__ = [
     "CAPABILITIES_SCHEMA_VERSION",
     "MacOSWiFiBackend",
+    "VALID_SCENARIOS",
     "_CANONICAL_VERBS",
     "_COMMANDS",
     "_COMMAND_HANDLERS",
@@ -196,10 +208,12 @@ __all__ = [
     "_run_capabilities",
     "_run_capture",
     "_run_companion",
+    "_run_replay",
     "_run_scan",
     "_run_setup",
     "_run_status",
     "_run_stream",
+    "_run_troubleshoot",
     "_run_tui",
     "_run_update",
     "_scan_ble",
@@ -214,5 +228,7 @@ __all__ = [
     "_sprint",
     "_usage",
     "_validate_lang",
+    "diagnose_from_connection",
+    "diagnose_from_report",
     "main",
 ]

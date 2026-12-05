@@ -63,6 +63,7 @@ diting-companion.json
 # reasoning as aps.yaml. The public template diting-familiarity.example.json
 # stays tracked. Override the path via DITING_FAMILIARITY_STORE.
 diting-familiarity.json
+diting-salt
 
 # Event log files produced by `diting --log` and `diting monitor`.
 # Contain MAC addresses / SSIDs / timestamps from the user's network and

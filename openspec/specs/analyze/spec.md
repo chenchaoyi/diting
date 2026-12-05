@@ -438,3 +438,10 @@ Multi-file `diting analyze` loading SHALL sort merged events by parsed UTC epoch
 #### Scenario: Long-timeline capture parses timestamps once per event
 - **WHEN** `analyze()` processes a multi-hour capture with cross-session aggregations enabled
 - **THEN** `_parse_ts()` is invoked at most `len(events)` times and the resulting `Report` matches standalone per-aggregator outputs identically
+
+### Requirement: Analyzer SHALL prefer `stable_id` when computing BLE device identity and scrub it under `--anonymize`
+`_ble_stable_key()` SHALL prefer a non-empty `stable_id` field on JSONL rows before falling back to reconstructing a coarse key from `name`/`vendor`, and `Anonymizer` / `scrub_event()` SHALL replace `stable_id` with a stable handle when `--anonymize` is enabled.
+
+#### Scenario: Population count uses `stable_id` across rotating identifiers
+- **WHEN** `aggregate_ble_population()` reads anonymous BLE sightings that share a `stable_id` across different rotating `identifier` values
+- **THEN** they are counted as one distinct physical device rather than unkeyable sightings
