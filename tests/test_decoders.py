@@ -652,3 +652,47 @@ def test_manufacturer_generic_abstains_without_or_on_short_mfg():
     # Header-only (cid prefix exactly) → recognised with empty body.
     out = decode_all(_dev(vendor_id=0x006B, manufacturer_hex="6b00"))
     assert out["mfg.cid"] == "0x006b" and out["mfg.body_len"] == 0
+
+
+def test_golden_ble_decoder_fixtures_match_runtime():
+    """Every vector in companion/protocol/fixtures/ble-decoder-fixtures.json
+    matches live decode_all() and detect_advertisement() output."""
+    import json
+    from pathlib import Path
+    from diting.ble import detect_advertisement
+    from diting.companion import protocol
+
+    fx_path = Path(protocol.__file__).resolve().parent / "fixtures" / "ble-decoder-fixtures.json"
+    doc = json.loads(fx_path.read_text(encoding="utf-8"))
+    vectors = doc["vectors"]
+    assert len(vectors) >= 15
+
+    now = datetime(2026, 5, 20, 4, 0, 0, tzinfo=timezone.utc)
+    for vec in vectors:
+        inp = vec["input"]
+        svc_uuids = tuple(inp["service_uuids"])
+        svc_data = tuple((k, v) for k, v in inp["service_data"])
+        dev = BLEDevice(
+            identifier="00000000-0000-0000-0000-000000000001",
+            name=inp["name"],
+            vendor=inp["vendor"],
+            vendor_id=inp["vendor_id"],
+            services=svc_uuids,
+            rssi_dbm=-60,
+            is_connectable=True,
+            first_seen=now,
+            last_seen=now,
+            ad_count=1,
+            manufacturer_hex=inp["manufacturer_hex"],
+            service_data=svc_data,
+        )
+        assert decode_all(dev) == vec["expected"]["decoded"], vec["id"]
+        det_type, det_class = detect_advertisement({
+            "name": inp["name"],
+            "manufacturer_id": inp["vendor_id"],
+            "manufacturer_hex": inp["manufacturer_hex"],
+            "service_uuids": list(svc_uuids),
+            "service_data": {k: v for k, v in svc_data},
+        })
+        assert det_type == vec["expected"]["type"], vec["id"]
+        assert det_class == vec["expected"]["device_class"], vec["id"]

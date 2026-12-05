@@ -7,7 +7,9 @@ become `BLEDevice` instances, how vendors get resolved, how rotated
 identifiers fold into a single visible row, and what the panel shows
 when nothing is identifiable. Sits between `macos-helper` (which emits
 the JSONL stream) and `ble-decoders` (which interpret payload bytes).
+
 ## Requirements
+
 ### Requirement: Each helper JSONL line SHALL produce or update exactly one `BLEDevice`
 The Python poller SHALL parse one helper JSONL line per call and merge
 it into a `dict[identifier, BLEDevice]` keyed by lowercase
@@ -318,3 +320,9 @@ with the BLE list without ambiguity:
 - **WHEN** the merger has collapsed rotating-ID advertisements into visible rows
 - **THEN** the Vendors line's fold annotation names the unit (`rotations folded`), so it does not read as folded vendors
 
+### Requirement: Non-Apple payload-equality display merge
+`merge_for_display()` SHALL collapse non-Apple BLE devices sharing the same `(vendor_id, name)` and identical non-trivial `manufacturer_hex` (`len >= 8` hex chars) regardless of RSSI separation, capped at `_PAYLOAD_FUSE_MAX_ACTIVE` members per payload so generic payloads fall back to the RSSI heuristic.
+
+#### Scenario: Non-Apple device rotates MAC with >10 dB RSSI shift
+- **WHEN** two non-Apple BLE advertisements share `(vendor_id, name)` and identical non-trivial `manufacturer_hex` with RSSIs `-52 dBm` and `-74 dBm`
+- **THEN** `merge_for_display()` folds them into a single row with `merged_count == 2` while Apple devices remain subject to the RSSI window
