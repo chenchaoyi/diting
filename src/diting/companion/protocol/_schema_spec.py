@@ -197,9 +197,20 @@ EVENT_SPEC: dict[str, dict[str, dict]] = {
         "optional": {"detail": "obj"},
         "enums": {"severity": ["info", "note", "warn", "critical"]},
     },
+    # v3 additive (Phase 4B): silent desktop LAN/ARP/OUI snapshot for
+    # enriching the paired phone's LAN view on the same subnet.
+    "lan_snapshot": {
+        "required": {
+            "subnet": "str|null",
+            "gateway_ip": "str|null",
+            "hosts": "objarray",
+        },
+        "optional": {"ssid": "str"},
+        "enums": {},
+    },
 }
 
 # Wire types that are not part of the in-memory EventRing but still appear
 # as JSONL lines (and so in the report file). session_meta is the header;
-# network_change is control-plane. Pushed-event gating is a separate concern.
-HEADER_TYPES = frozenset({"session_meta"})
+# lan_snapshot is a silent desktop-to-phone LAN table sync.
+HEADER_TYPES = frozenset({"session_meta", "lan_snapshot"})

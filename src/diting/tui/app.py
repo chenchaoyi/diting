@@ -6433,15 +6433,22 @@ class DitingApp(App):
         self._companion_flush_timer = None
         self._camera_driver = None
         self._camera_timer = None
+        self._feedback_poll_mono = 0.0
+        self._lan_snapshot_throttle = None
         try:
             from ..companion import runtime as _companion_runtime
             self._companion_sink = _companion_runtime.build_sink()
         except Exception:
             self._companion_sink = None
         if self._companion_sink is not None:
+            if self._familiarity is not None:
+                self._companion_sink.set_familiarity(self._familiarity)
             self._event_logger.set_observer(self._companion_sink.offer)
             self._camera_driver = _companion_runtime.make_camera_driver(
-                self._companion_sink
+                self._companion_sink,
+                on_feedback=_companion_runtime.make_feedback_handler(
+                    self._familiarity
+                ),
             )
         # Session header — written immediately so any subsequent
         # emit_* lands AFTER the session_meta line. Synchronously
@@ -6768,6 +6775,8 @@ class DitingApp(App):
         except Exception:
             sink = None
         self._companion_sink = sink
+        if sink is not None and self._familiarity is not None:
+            sink.set_familiarity(self._familiarity)
         self._event_logger.set_observer(sink.offer if sink is not None else None)
         if sink is not None and self._companion_flush_timer is None:
             self._companion_flush_timer = self.set_interval(
@@ -6782,10 +6791,16 @@ class DitingApp(App):
                 old_driver.stop("companion reload")
             except Exception:
                 pass
-        # Rebuild the camera driver from the new pairing (resets any session).
+        # Rebuild the camera/feedback driver from the new pairing.
         from ..companion import runtime as _companion_runtime
         self._camera_driver = (
-            _companion_runtime.make_camera_driver(sink) if sink is not None else None
+            _companion_runtime.make_camera_driver(
+                sink,
+                on_feedback=_companion_runtime.make_feedback_handler(
+                    self._familiarity
+                ),
+            )
+            if sink is not None else None
         )
         if sink is not None and self._camera_timer is None:
             self._camera_timer = self.set_interval(
@@ -6812,16 +6827,27 @@ class DitingApp(App):
         enabled = sink.refresh_camera_enabled()
         driver = self._camera_driver
         if not enabled:
-            if driver is not None:
-                self._camera_driver = None
+            if driver is not None and driver.active:
                 try:
                     await asyncio.to_thread(driver.stop, "camera disabled")
                 except Exception:
                     pass
-            return
+            if self._familiarity is None:
+                return
+            import time as _time
+            now_mono = _time.monotonic()
+            from ..companion import runtime as _companion_runtime
+            if now_mono - self._feedback_poll_mono < _companion_runtime.FEEDBACK_POLL_INTERVAL_S:
+                return
+            self._feedback_poll_mono = now_mono
         if driver is None:
             from ..companion import runtime as _companion_runtime
-            driver = _companion_runtime.make_camera_driver(sink)
+            driver = _companion_runtime.make_camera_driver(
+                sink,
+                on_feedback=_companion_runtime.make_feedback_handler(
+                    self._familiarity
+                ),
+            )
             self._camera_driver = driver
             if driver is None:
                 return
@@ -7489,6 +7515,23 @@ class DitingApp(App):
                     elif isinstance(t_ev, LANHostDHCPRotationEvent):
                         self._event_logger.emit_lan_host_dhcp_rotation(t_ev)
                 self._latest_lan = update
+                if self._companion_sink is not None and update.hosts:
+                    from ..companion.lan_bridge import (
+                        LanSnapshotThrottle,
+                        build_lan_snapshot_payload,
+                    )
+                    if self._lan_snapshot_throttle is None:
+                        self._lan_snapshot_throttle = LanSnapshotThrottle()
+                    conn = self._latest_connection
+                    self._lan_snapshot_throttle.maybe_publish(
+                        self._companion_sink,
+                        build_lan_snapshot_payload(
+                            update.hosts,
+                            subnet=update.subnet,
+                            gateway_ip=conn.router_ip if conn else None,
+                            ssid=conn.ssid if conn else None,
+                        ),
+                    )
                 if self._view_mode == "lan":
                     self._refresh_lan_panel()
                     # Modal-sync so the open detail tracks the latest

@@ -10,10 +10,13 @@ audit-only ``lan_active_probe_consented`` are not pushed by default.
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .._watchdog import SilenceClock, WatchdogConfig, should_notify_stir
 from ..salience import LOW, meets_threshold
+
+if TYPE_CHECKING:
+    from ..familiarity import FamiliarityStore
 
 # Event types worth a push by default — arrivals / transitions / anomalies.
 DEFAULT_PUSH_TYPES: frozenset[str] = frozenset({
@@ -67,9 +70,11 @@ class PushPolicy:
         config: WatchdogConfig | None = None,
         push_types: frozenset[str] = DEFAULT_PUSH_TYPES,
         min_salience: str | None = None,
+        familiarity: "FamiliarityStore | None" = None,
     ) -> None:
         self._config = config or WatchdogConfig()
         self._push_types = push_types
+        self._familiarity = familiarity
         self._clock = SilenceClock(self._config.silence_window_s)
         # Minimum salience tier to forward. Default `low` → only `noise`-tier
         # events (habitual arrivals, departures) are dropped. `DITING_PUSH_MIN_SALIENCE`
@@ -80,10 +85,22 @@ class PushPolicy:
             or LOW
         )
 
+    def set_familiarity(self, store: "FamiliarityStore | None") -> None:
+        self._familiarity = store
+
     def should_push(self, payload: dict[str, Any], now: float) -> bool:
         etype = payload.get("type")
         if etype not in self._push_types:
             return False
+        target = _target(payload)
+        if self._familiarity is not None:
+            if (
+                self._familiarity.is_muted(f"alert:{etype}")
+                or self._familiarity.is_muted(f"alert:{target}")
+                or self._familiarity.is_muted(str(etype))
+                or self._familiarity.is_muted(target)
+            ):
+                return False
         # Salience gate: drop below the minimum tier. A payload with no
         # `salience` field (no familiarity store, or an unscored type that
         # still made the push list) is a no-op pass-through — the gate only
@@ -93,4 +110,4 @@ class PushPolicy:
             return False
         if etype == "rf_stir" and not should_notify_stir(payload, self._config.stir_confidence):
             return False
-        return self._clock.should_fire(etype, _target(payload), now)
+        return self._clock.should_fire(etype, target, now)

@@ -698,6 +698,47 @@
         }
       },
       "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "subnet",
+        "gateway_ip",
+        "hosts"
+      ],
+      "properties": {
+        "ts": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?[+-]\\d{2}:\\d{2}$"
+        },
+        "type": {
+          "const": "lan_snapshot"
+        },
+        "subnet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gateway_ip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "ssid": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     }
   ]
 }

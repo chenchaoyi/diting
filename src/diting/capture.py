@@ -285,14 +285,21 @@ class CaptureEngine:
                 self._familiarity_flush_loop(), name="cap-familiarity-flush",
             )
         if self._companion_sink is not None and self._companion_runtime is not None:
+            if self._familiarity is not None:
+                self._companion_sink.set_familiarity(self._familiarity)
             self._flush_task = asyncio.create_task(
                 self._companion_runtime.flush_loop(self._companion_sink),
                 name="cap-companion-flush",
             )
-            # Remote-camera command loop watches live `camera_enabled` on disk
-            # and makes zero network requests while the capability is off.
+            # Remote-camera & mobile feedback command loop.
+            on_feedback = self._companion_runtime.make_feedback_handler(
+                self._familiarity
+            )
             self._command_poll_task = asyncio.create_task(
-                self._companion_runtime.command_poll_loop(self._companion_sink),
+                self._companion_runtime.command_poll_loop(
+                    self._companion_sink,
+                    on_feedback=on_feedback,
+                ),
                 name="cap-companion-cmdpoll",
             )
 
@@ -599,6 +606,10 @@ class CaptureEngine:
             pass
 
     async def _lan_consumer(self) -> None:
+        from .companion.lan_bridge import (
+            LanSnapshotThrottle,
+            build_lan_snapshot_payload,
+        )
         from .lan import LANInventoryPoller
         poller = LANInventoryPoller(
             connection_provider=lambda: self._latest_connection,
@@ -607,8 +618,9 @@ class CaptureEngine:
             upnp_fetch_enabled=self._lan_upnp_fetch,
         )
         self._lan = poller
+        lan_throttle = LanSnapshotThrottle()
         try:
-            async for _update in poller.events():
+            async for update in poller.events():
                 for t_ev in poller.drain_transitions():
                     if isinstance(t_ev, LANHostSeenEvent):
                         self._logger.emit_lan_host_seen(t_ev)
@@ -616,6 +628,17 @@ class CaptureEngine:
                         self._logger.emit_lan_host_left(t_ev)
                     elif isinstance(t_ev, LANHostDHCPRotationEvent):
                         self._logger.emit_lan_host_dhcp_rotation(t_ev)
+                if self._companion_sink is not None and update.hosts:
+                    conn = self._latest_connection
+                    lan_throttle.maybe_publish(
+                        self._companion_sink,
+                        build_lan_snapshot_payload(
+                            update.hosts,
+                            subnet=update.subnet,
+                            gateway_ip=conn.router_ip if conn else None,
+                            ssid=conn.ssid if conn else None,
+                        ),
+                    )
         except (asyncio.CancelledError, GeneratorExit):
             poller.stop()
             raise
