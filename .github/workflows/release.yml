@@ -4,7 +4,7 @@ name: release
 # SHASUMS256.txt in a single atomic release upload.
 #
 # Architecture strategy:
-#   All builds run on macos-14 (arm64). The Swift helper is built ONCE
+#   All builds run on macos-15 (arm64). The Swift helper is built ONCE
 #   as universal2 (arm64 + x86_64) and reused via DITING_SKIP_HELPER_BUILD=1
 #   so both tarballs ship the exact same helper bundle and cdhash.
 
@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -73,7 +73,7 @@ jobs:
 
   build:
     needs: verify
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       UV_PIN: "0.11.14"
     steps:
@@ -128,8 +128,8 @@ jobs:
       - name: Stash arm64 tarball + sha256
         run: |
           mkdir -p stash
-          mv dist/diting-${{ steps.ver.outputs.num_version }}-darwin-arm64.tar.gz        stash/
-          mv dist/diting-${{ steps.ver.outputs.num_version }}-darwin-arm64.tar.gz.sha256 stash/
+          mv "dist/diting-${{ steps.ver.outputs.num_version }}-darwin-arm64.tar.gz"        stash/
+          mv "dist/diting-${{ steps.ver.outputs.num_version }}-darwin-arm64.tar.gz.sha256" stash/
 
       # ---- x86_64 build (Rosetta) ----
       - name: Set up uv (x86_64 via Rosetta, same UV_PIN)
@@ -146,7 +146,7 @@ jobs:
             *) echo "expected x86_64 binary, got: $ARCH_LINE" >&2; exit 1 ;;
           esac
           arch -x86_64 "$HOME/.local/bin-x86_64/uv" --version
-          echo "ROSETTA_UV=$HOME/.local/bin-x86_64/uv" >> $GITHUB_ENV
+          echo "ROSETTA_UV=$HOME/.local/bin-x86_64/uv" >> "$GITHUB_ENV"
 
       - name: Install x86_64 Python via Rosetta uv
         run: arch -x86_64 "$ROSETTA_UV" python install 3.11
@@ -170,7 +170,7 @@ jobs:
       - name: Combine tarballs and compute SHASUMS256.txt atomically
         run: |
           mv stash/* dist/
-          ( cd dist && shasum -a 256 diting-${{ steps.ver.outputs.num_version }}-darwin-*.tar.gz ) > dist/SHASUMS256.txt
+          ( cd dist && shasum -a 256 "diting-${{ steps.ver.outputs.num_version }}-darwin-"*.tar.gz ) > dist/SHASUMS256.txt
           cat dist/SHASUMS256.txt
 
       - name: Upload tarballs + SHASUMS256.txt to release
