@@ -132,6 +132,17 @@ notion of the radio's current associated channel and is stable.
 lives in `MacOSWiFiBackend`. A future Linux backend (`nl80211` /
 `iw`) drops in without touching the polling, alias, or UI layers.
 
+**Cross-repo companion sync.** `wifiscope` owns the canonical
+`companion-protocol` artifacts (`src/diting/companion/protocol/`),
+BLE decoder golden fixtures (`fixtures/ble-decoder-fixtures.json`),
+and Bluetooth SIG / OUI tables (`src/diting/data/`). After changing
+any of them, run:
+
+```bash
+uv run python scripts/sync_protocol.py            # regenerate + sync to ../diting-mobile + run mobile conformance tests
+uv run python scripts/sync_protocol.py --check    # read-only drift check against ../diting-mobile
+```
+
 ## See also
 
 - [`CHANGELOG.md`](CHANGELOG.md) — version-by-version log

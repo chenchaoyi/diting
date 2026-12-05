@@ -1,0 +1,424 @@
+{
+  "schema_version": 1,
+  "generated_by": "diting.companion.protocol._generate",
+  "vectors": [
+    {
+      "id": "ibeacon_canonical",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 76,
+        "manufacturer_hex": "4c000215550e8400e29b41d4a7164466554400000001002ac5",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "ibeacon.uuid": "550e8400-e29b-41d4-a716-446655440000",
+          "ibeacon.major": 1,
+          "ibeacon.minor": 42,
+          "ibeacon.tx_power": -59
+        },
+        "type": "iBeacon",
+        "device_class": null
+      }
+    },
+    {
+      "id": "eddystone_uid",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [
+          "FEAA"
+        ],
+        "service_data": [
+          [
+            "FEAA",
+            "00ec00112233445566778899aabbccddeeff0000"
+          ]
+        ]
+      },
+      "expected": {
+        "decoded": {
+          "eddystone.frame": "UID",
+          "eddystone.tx_power_at_0m": -20,
+          "eddystone.namespace": "00112233445566778899",
+          "eddystone.instance": "aabbccddeeff"
+        },
+        "type": "Eddystone",
+        "device_class": null
+      }
+    },
+    {
+      "id": "eddystone_url",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [
+          "FEAA"
+        ],
+        "service_data": [
+          [
+            "FEAA",
+            "10eb036578616d706c6500"
+          ]
+        ]
+      },
+      "expected": {
+        "decoded": {
+          "eddystone.frame": "URL",
+          "eddystone.tx_power_at_0m": -21,
+          "eddystone.url": "https://example.com/"
+        },
+        "type": "Eddystone",
+        "device_class": null
+      }
+    },
+    {
+      "id": "eddystone_tlm",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [
+          "FEAA"
+        ],
+        "service_data": [
+          [
+            "FEAA",
+            "20000c1c16800000004200000190"
+          ]
+        ]
+      },
+      "expected": {
+        "decoded": {
+          "eddystone.frame": "TLM",
+          "eddystone.battery_mv": 3100,
+          "eddystone.temperature_c": 22.5,
+          "eddystone.ad_count": 66,
+          "eddystone.uptime_s": 40
+        },
+        "type": "Eddystone",
+        "device_class": null
+      }
+    },
+    {
+      "id": "eddystone_eid",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [
+          "FEAA"
+        ],
+        "service_data": [
+          [
+            "FEAA",
+            "30000000000000000000"
+          ]
+        ]
+      },
+      "expected": {
+        "decoded": {
+          "eddystone.frame": "EID"
+        },
+        "type": "Eddystone",
+        "device_class": null
+      }
+    },
+    {
+      "id": "apple_nearby_info_iphone",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 76,
+        "manufacturer_hex": "4c001006271efe0b8af9",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "nearby_info.status_hex": "0x27",
+          "nearby_info.action_code_hi": 2,
+          "nearby_info.flags_lo": 7,
+          "nearby_info.class_byte_hex": "0x1e",
+          "nearby_info.device_class_hi": 1,
+          "nearby_info.flags_or_os_lo": 14,
+          "nearby_info.device_class": "iPhone",
+          "nearby_info.appleid_hash": "fe0b8af9"
+        },
+        "type": null,
+        "device_class": "iPhone"
+      }
+    },
+    {
+      "id": "apple_find_my_short",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 76,
+        "manufacturer_hex": "4c0012026c02",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "find_my.status_hex": "0x6c",
+          "find_my.hint_hex": "0x02"
+        },
+        "type": "Find My target",
+        "device_class": null
+      }
+    },
+    {
+      "id": "apple_airtag_unnamed",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 76,
+        "manufacturer_hex": "4c00121900000000000000000000000000000000000000000000000000",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "find_my.status_hex": "0x00",
+          "find_my.hint_hex": "0x00",
+          "find_my.key_fragment": "0000000000000000000000000000000000000000000000"
+        },
+        "type": "AirTag",
+        "device_class": null
+      }
+    },
+    {
+      "id": "apple_find_my_named_airpods",
+      "input": {
+        "name": "AirPods Pro",
+        "vendor": null,
+        "vendor_id": 76,
+        "manufacturer_hex": "4c00121900000000000000000000000000000000000000000000000000",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "find_my.status_hex": "0x00",
+          "find_my.hint_hex": "0x00",
+          "find_my.key_fragment": "0000000000000000000000000000000000000000000000"
+        },
+        "type": "Find My target",
+        "device_class": null
+      }
+    },
+    {
+      "id": "apple_handoff_chained_nearby",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 76,
+        "manufacturer_hex": "4c000c0e01082eb8ce5ae1dbc2dfa97917631006731d54f15038",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "nearby_info.status_hex": "0x73",
+          "nearby_info.action_code_hi": 7,
+          "nearby_info.flags_lo": 3,
+          "nearby_info.class_byte_hex": "0x1d",
+          "nearby_info.device_class_hi": 1,
+          "nearby_info.flags_or_os_lo": 13,
+          "nearby_info.device_class": "iPhone",
+          "nearby_info.appleid_hash": "54f15038",
+          "handoff.clipboard_present": true,
+          "handoff.flags_hex": "0x01",
+          "handoff.seq": 8,
+          "handoff.auth_tag": "2eb8",
+          "handoff.activity_id": "ce5ae1dbc2dfa9791763"
+        },
+        "type": "Handoff",
+        "device_class": null
+      }
+    },
+    {
+      "id": "ms_cdp_device_beacon",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 6,
+        "manufacturer_hex": "0600010f20220aa053031aa38a734c9c14e7e55300d7e24b2bff811843",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "ms_cdp.subtype": "device beacon",
+          "ms_cdp.device_type": "0x0f",
+          "ms_cdp.version": "0x20",
+          "ms_cdp.flags": "0x22",
+          "ms_cdp.salt": "0aa05303",
+          "ms_cdp.device_hash": "1aa38a734c9c14e7e55300d7e24b2bff811843"
+        },
+        "type": "MS device beacon",
+        "device_class": null
+      }
+    },
+    {
+      "id": "ms_swift_pair",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 6,
+        "manufacturer_hex": "0600030180537572666163652050656e",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "swift_pair.subtype_hex": "0x03",
+          "swift_pair.sub_scenario": "0x01",
+          "swift_pair.reserved_rssi": "0x80",
+          "swift_pair.model": "Surface Pen"
+        },
+        "type": "Swift Pair",
+        "device_class": null
+      }
+    },
+    {
+      "id": "ruuvi_format5",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 1177,
+        "manufacturer_hex": "99040512fc5394c37c0004fffc040cac364200cdcbb8334c884f",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "ruuvi.format": 5,
+          "ruuvi.temperature_c": 24.3,
+          "ruuvi.humidity_pct": 53.49,
+          "ruuvi.pressure_hpa": 1000.44,
+          "ruuvi.accel_mg": "x=4 y=-4 z=1036",
+          "ruuvi.battery_mv": 2977,
+          "ruuvi.tx_power_dbm": 4,
+          "ruuvi.movement_count": 66,
+          "ruuvi.seq": 205,
+          "ruuvi.mac": "cb:b8:33:4c:88:4f"
+        },
+        "type": null,
+        "device_class": null
+      }
+    },
+    {
+      "id": "xiaomi_huami_frame",
+      "input": {
+        "name": null,
+        "vendor": "Anhui Huami Information Technology Co., Ltd.",
+        "vendor_id": 911,
+        "manufacturer_hex": "8f0342deadbeef",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "xiaomi.cid": "0x038f",
+          "xiaomi.frame_seq": 66,
+          "xiaomi.body_hex": "deadbeef",
+          "xiaomi.body_len": 4
+        },
+        "type": null,
+        "device_class": null
+      }
+    },
+    {
+      "id": "xiaomi_huami_header_only",
+      "input": {
+        "name": null,
+        "vendor": "Anhui Huami Information Technology Co., Ltd.",
+        "vendor_id": 911,
+        "manufacturer_hex": "8f03",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "xiaomi.cid": "0x038f",
+          "xiaomi.body_hex": "",
+          "xiaomi.body_len": 0
+        },
+        "type": null,
+        "device_class": null
+      }
+    },
+    {
+      "id": "generic_manufacturer_polar",
+      "input": {
+        "name": null,
+        "vendor": "Polar Electro OY",
+        "vendor_id": 107,
+        "manufacturer_hex": "6b00a1b2c3",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "mfg.cid": "0x006b",
+          "mfg.body_hex": "a1b2c3",
+          "mfg.body_len": 3,
+          "mfg.vendor": "Polar Electro OY"
+        },
+        "type": null,
+        "device_class": null
+      }
+    },
+    {
+      "id": "samsung_smarttag",
+      "input": {
+        "name": null,
+        "vendor": "Samsung Electronics Co. Ltd.",
+        "vendor_id": 117,
+        "manufacturer_hex": "750042040101",
+        "service_uuids": [
+          "FD5A"
+        ],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "mfg.cid": "0x0075",
+          "mfg.body_hex": "42040101",
+          "mfg.body_len": 4,
+          "mfg.vendor": "Samsung Electronics Co. Ltd."
+        },
+        "type": "SmartTag",
+        "device_class": null
+      }
+    },
+    {
+      "id": "tile_tracker",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [
+          "FEED"
+        ],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {},
+        "type": "Tile",
+        "device_class": null
+      }
+    }
+  ]
+}

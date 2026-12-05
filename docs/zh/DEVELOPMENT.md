@@ -118,6 +118,16 @@ GitHub Actions 在每次 push 与 PR 上对 `main` 跑 macOS-latest × Python
 未来要加 Linux backend（`nl80211` / `iw`）只需新增一个实现，不影响轮询、
 清单、UI 任何一层。
 
+**跨仓库 Companion 同步。** `wifiscope` 拥有规范的 `companion-protocol` 产物
+（`src/diting/companion/protocol/`）、BLE 解码器黄金测试向量
+（`fixtures/ble-decoder-fixtures.json`）以及 Bluetooth SIG / OUI 查找表
+（`src/diting/data/`）。修改上述任一资产后运行：
+
+```bash
+uv run python scripts/sync_protocol.py            # 重新生成 + 同步至 ../diting-mobile + 执行移动端一致性测试
+uv run python scripts/sync_protocol.py --check    # 只读漂移检查（对比 ../diting-mobile）
+```
+
 ## 另见
 
 - [`CHANGELOG.md`](../../CHANGELOG.md) —— 版本历史

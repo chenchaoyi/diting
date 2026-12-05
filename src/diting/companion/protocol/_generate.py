@@ -248,6 +248,167 @@ def _apns_trigger_schema() -> dict[str, Any]:
     }
 
 
+def _ble_decoder_fixtures() -> dict[str, Any]:
+    """Canonical BLE advertisement vectors + expected runtime outputs from
+    `diting.decoders.decode_all` and `diting.ble.detect_advertisement`.
+
+    Shared with sibling `diting-mobile` via `scripts/sync_protocol.py` so
+    Python and Dart stay byte-for-byte aligned on every BLE protocol.
+    """
+    from ...ble import BLEDevice, detect_advertisement
+    from ...decoders import decode_all
+
+    now = _BASE
+    cases: list[dict[str, Any]] = [
+        {
+            "id": "ibeacon_canonical",
+            "vendor_id": 0x004C,
+            "manufacturer_hex": (
+                "4c000215550e8400e29b41d4a7164466554400000001002ac5"
+            ),
+        },
+        {
+            "id": "eddystone_uid",
+            "service_uuids": ["FEAA"],
+            "service_data": [["FEAA", "00ec00112233445566778899aabbccddeeff0000"]],
+        },
+        {
+            "id": "eddystone_url",
+            "service_uuids": ["FEAA"],
+            "service_data": [["FEAA", "10eb03" + "example".encode().hex() + "00"]],
+        },
+        {
+            "id": "eddystone_tlm",
+            "service_uuids": ["FEAA"],
+            "service_data": [["FEAA", "20000c1c16800000004200000190"]],
+        },
+        {
+            "id": "eddystone_eid",
+            "service_uuids": ["FEAA"],
+            "service_data": [["FEAA", "30" + "00" * 9]],
+        },
+        {
+            "id": "apple_nearby_info_iphone",
+            "vendor_id": 0x004C,
+            "manufacturer_hex": "4c001006271efe0b8af9",
+        },
+        {
+            "id": "apple_find_my_short",
+            "vendor_id": 0x004C,
+            "manufacturer_hex": "4c0012026c02",
+        },
+        {
+            "id": "apple_airtag_unnamed",
+            "vendor_id": 0x004C,
+            "manufacturer_hex": "4c001219" + "00" * 25,
+        },
+        {
+            "id": "apple_find_my_named_airpods",
+            "name": "AirPods Pro",
+            "vendor_id": 0x004C,
+            "manufacturer_hex": "4c001219" + "00" * 25,
+        },
+        {
+            "id": "apple_handoff_chained_nearby",
+            "vendor_id": 0x004C,
+            "manufacturer_hex": "4c000c0e01082eb8ce5ae1dbc2dfa97917631006731d54f15038",
+        },
+        {
+            "id": "ms_cdp_device_beacon",
+            "vendor_id": 0x0006,
+            "manufacturer_hex": "0600010f20220aa053031aa38a734c9c14e7e55300d7e24b2bff811843",
+        },
+        {
+            "id": "ms_swift_pair",
+            "vendor_id": 0x0006,
+            "manufacturer_hex": "0600030180" + "Surface Pen".encode().hex(),
+        },
+        {
+            "id": "ruuvi_format5",
+            "vendor_id": 0x0499,
+            "manufacturer_hex": "99040512fc5394c37c0004fffc040cac364200cdcbb8334c884f",
+        },
+        {
+            "id": "xiaomi_huami_frame",
+            "vendor_id": 0x038F,
+            "vendor": "Anhui Huami Information Technology Co., Ltd.",
+            "manufacturer_hex": "8f0342deadbeef",
+        },
+        {
+            "id": "xiaomi_huami_header_only",
+            "vendor_id": 0x038F,
+            "vendor": "Anhui Huami Information Technology Co., Ltd.",
+            "manufacturer_hex": "8f03",
+        },
+        {
+            "id": "generic_manufacturer_polar",
+            "vendor_id": 0x006B,
+            "vendor": "Polar Electro OY",
+            "manufacturer_hex": "6b00a1b2c3",
+        },
+        {
+            "id": "samsung_smarttag",
+            "vendor_id": 0x0075,
+            "vendor": "Samsung Electronics Co. Ltd.",
+            "manufacturer_hex": "750042040101",
+            "service_uuids": ["FD5A"],
+        },
+        {
+            "id": "tile_tracker",
+            "service_uuids": ["FEED"],
+        },
+    ]
+
+    vectors: list[dict[str, Any]] = []
+    for spec in cases:
+        svc_uuids = tuple(spec.get("service_uuids", ()))
+        svc_data = tuple((k, v) for k, v in spec.get("service_data", ()))
+        dev = BLEDevice(
+            identifier="00000000-0000-0000-0000-000000000001",
+            name=spec.get("name"),
+            vendor=spec.get("vendor"),
+            vendor_id=spec.get("vendor_id"),
+            services=svc_uuids,
+            rssi_dbm=-60,
+            is_connectable=True,
+            first_seen=now,
+            last_seen=now,
+            ad_count=1,
+            manufacturer_hex=spec.get("manufacturer_hex"),
+            service_data=svc_data,
+        )
+        raw_obj: dict[str, Any] = {
+            "name": spec.get("name"),
+            "manufacturer_id": spec.get("vendor_id"),
+            "manufacturer_hex": spec.get("manufacturer_hex"),
+            "service_uuids": list(svc_uuids),
+            "service_data": {k: v for k, v in svc_data},
+        }
+        detected_type, detected_class = detect_advertisement(raw_obj)
+        vectors.append({
+            "id": spec["id"],
+            "input": {
+                "name": spec.get("name"),
+                "vendor": spec.get("vendor"),
+                "vendor_id": spec.get("vendor_id"),
+                "manufacturer_hex": spec.get("manufacturer_hex"),
+                "service_uuids": list(svc_uuids),
+                "service_data": [[k, v] for k, v in svc_data],
+            },
+            "expected": {
+                "decoded": decode_all(dev),
+                "type": detected_type,
+                "device_class": detected_class,
+            },
+        })
+
+    return {
+        "schema_version": 1,
+        "generated_by": "diting.companion.protocol._generate",
+        "vectors": vectors,
+    }
+
+
 def _dumps(obj: Any) -> str:
     return json.dumps(obj, indent=2, ensure_ascii=False, sort_keys=False) + "\n"
 
@@ -359,6 +520,7 @@ def generate(base_dir: Path) -> dict[str, str]:
         "token": demo_token,
         "token_hash": auth.token_hash(demo_token),
     })
+    files["fixtures/ble-decoder-fixtures.json"] = _dumps(_ble_decoder_fixtures())
 
     manifest_hashes: dict[str, str] = {}
     for rel, content in files.items():

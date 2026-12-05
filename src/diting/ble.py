@@ -1523,7 +1523,30 @@ def merge_for_display(
         return -200
 
     for group in bucket_groups.values():
-        remaining = sorted(group, key=_key, reverse=True)
+        # Payload-equality fusion first (RSSI-independent): a privacy-rotating
+        # non-Apple device keeps its manufacturer payload across MAC rotation,
+        # so adverts with an identical non-trivial payload are the SAME device
+        # regardless of signal drift. Excludes Apple (shared Continuity status
+        # frames) and caps active members at `_PAYLOAD_FUSE_MAX_ACTIVE`.
+        by_payload: dict[str, list[BLEDevice]] = {}
+        rest: list[BLEDevice] = []
+        for d in group:
+            h = d.manufacturer_hex
+            if (
+                d.vendor_id != _COMPANY_APPLE
+                and h is not None
+                and len(h) >= _PAYLOAD_FUSE_MIN_HEXLEN
+            ):
+                by_payload.setdefault(h, []).append(d)
+            else:
+                rest.append(d)
+        for members in by_payload.values():
+            if 2 <= len(members) <= _PAYLOAD_FUSE_MAX_ACTIVE:
+                out.append(_fold_cluster(members))
+            else:
+                rest.extend(members)
+
+        remaining = sorted(rest, key=_key, reverse=True)
         while remaining:
             anchor = remaining[0]
             anchor_rssi = _key(anchor)

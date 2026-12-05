@@ -9,7 +9,9 @@ future per-protocol UI views (sensor dashboards, beacon URL launchers)
 will consume the same surface. Decoders are extension points, not
 consumers — adding a new vendor-specific decoder MUST NOT touch the
 modal.
+
 ## Requirements
+
 ### Requirement: Decoders SHALL be registered functions taking a `BLEDevice` and returning a dict
 Each decoder SHALL be a callable with the signature
 `decode(d: BLEDevice) -> dict[str, Any] | None` and SHALL register
@@ -123,3 +125,9 @@ so that would be a fabricated semantic claim.
 - **WHEN** the company-id belongs to a dedicated decoder (Apple / Microsoft / Xiaomi-Huami / Ruuvi)
 - **THEN** the generic recogniser abstains, leaving only that decoder's protocol-namespaced fields
 
+### Requirement: Golden cross-language BLE decoder vectors
+The BLE decoder suite SHALL validate its runtime `decode_all()` and `detect_advertisement()` outputs against the committed `ble-decoder-fixtures.json` golden vectors covering iBeacon, Eddystone (UID/URL/TLM/EID), Apple Continuity (Nearby Info, Find My, Handoff), Microsoft CDP, Ruuvi Format 5, Xiaomi/Huami, generic manufacturer fallback, SmartTag, and Tile.
+
+#### Scenario: Decoder regression is caught by golden fixture check
+- **WHEN** `tests/test_decoders.py::test_golden_ble_decoder_fixtures_match_runtime` runs
+- **THEN** every vector's decoded dictionary and `(type, device_class)` tuple matches the committed fixture exactly

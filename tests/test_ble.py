@@ -2310,3 +2310,23 @@ def test_service_data_identity_never_raises_on_malformed():
     assert service_data_identity((("fe95", "zzzz"),)) is None
     assert service_data_identity(()) is None
     assert service_data_identity(None) is None
+
+
+def test_merge_for_display_fuses_non_apple_identical_payload_across_rssi_drift():
+    """merge_for_display collapses non-Apple rotations sharing an identical
+    non-trivial manufacturer payload even across >10 dB RSSI separation,
+    while keeping Apple Continuity devices subject to the RSSI window."""
+    d1 = _mfg_dev("huami-1", vendor_id=_HUAMI, mfg_hex=_HUAMI_PAY_A, rssi=-52)
+    d2 = _mfg_dev("huami-2", vendor_id=_HUAMI, mfg_hex=_HUAMI_PAY_A, rssi=-74)
+    # Apple devices with identical Continuity payload far apart in RSSI must NOT fuse.
+    ap_pay = "4c00120200010000"
+    a1 = _mfg_dev("apple-1", vendor_id=0x004C, mfg_hex=ap_pay, rssi=-50)
+    a2 = _mfg_dev("apple-2", vendor_id=0x004C, mfg_hex=ap_pay, rssi=-80)
+
+    merged = merge_for_display([d1, d2, a1, a2])
+    huami_rows = [d for d in merged if d.vendor_id == _HUAMI]
+    apple_rows = [d for d in merged if d.vendor_id == 0x004C]
+    assert len(huami_rows) == 1
+    assert huami_rows[0].merged_count == 2
+    assert huami_rows[0].ad_count == 2
+    assert len(apple_rows) == 2
