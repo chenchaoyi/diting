@@ -19,27 +19,26 @@ import asyncio
 import os
 import re
 import time
-from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from rich.align import Align
 from rich.console import Group
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Center, Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widget import Widget
-from textual.widgets import Footer, RichLog, Static
+from textual.widgets import RichLog, Static
 
 from .backend import WiFiBackend
 from .ble import (
     BLEDevice,
     BLEHistory,
     BLEPoller,
-    BLEScanUpdate,
     is_silent_device,
     service_category,
 )
@@ -60,7 +59,6 @@ from .events import (
     BLEDeviceSeenEvent,
     BonjourServiceLeftEvent,
     BonjourServiceSeenEvent,
-    Event as MonitorEvent,
     EventRing,
     InsightEvent,
     LANHostDHCPRotationEvent,
@@ -834,7 +832,7 @@ def _help_content() -> tuple[Text, Text]:
     ))
 
     section(t("Subcommands"))
-    line(t("(none)"), t("launch the TUI dashboard (this view)"))
+    line(t("(no subcommand)"), t("launch the TUI dashboard (this view)"))
     line("once",     t("print current connection details and exit"))
     line("watch",    t("stream events as plain text until Ctrl+C"))
     line("monitor",  t("headless JSONL events for long-runs / Home Assistant"))

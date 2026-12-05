@@ -29,7 +29,7 @@
 <p align="center">
   <img src="docs/preview-ble.svg" alt="diting TUI – BLE view" width="100%">
   <br>
-  <sub><i>BLE view (press <code>n</code> to cycle through Wi-Fi / BLE / Bonjour) — Connected peripherals on top, Advertising devices below, each labelled with its public-format identification.</i></sub>
+  <sub><i>BLE view (press <code>n</code> to cycle through Wi-Fi / BLE / Bonjour / LAN) — Connected peripherals on top, Advertising devices below, each labelled with its public-format identification.</i></sub>
 </p>
 
 <p align="center">
@@ -126,7 +126,7 @@ BSSID. Same path as menu-off-then-on, in one keystroke.
   coincidences (loss concentrated in the busy arrival hours →
   airtime contention) — plus hour-of-day / heatmap / per-network /
   daily-trend / top-contributor charts.
-- **Drive it from an agent or a script.** `once`, `watch`, and
+- **Drive it from an agent or a script.** `status`, `scan`, `stream`, and
   `analyze` accept `--json` for clean machine-readable output
   (keys stay stable English even under `--lang zh`); the CLI never
   prints a traceback and has documented exit codes. See
@@ -595,6 +595,7 @@ With no override, `diting` autodetects the system locale —
 | `z` | zoom — maximize the Nearby list panel to the full screen (live updates, sorting and row selection keep working); `z` or Esc restores, and the zoom follows `n` across views |
 | `c` | Wi-Fi view only: force re-roam — cycle Wi-Fi off/on so macOS re-picks the strongest BSSID |
 | `m` | open / close the Events modal — last 1000 roam / stir / latency / loss / link events |
+| `k` | open / close the Companion modal — pairing QR, relay connected-count, and `c` remote-camera toggle |
 | `?` | open / close the in-app help screen |
 | `b` | open / close Wi-Fi Basics: SSID, BSSID, channel, band, security, roam score |
 | `j` | (in the Wi-Fi detail modal) join the inspected SSID — previously-saved networks confirm via Touch ID (or login password on Macs without a sensor) and join silently; new networks get a native macOS password prompt. Not hitless: a cross-SSID switch tears the current connection down for ~2-5 s. Enterprise / 802.1X is refused with a hint. |
@@ -627,18 +628,18 @@ uv run diting companion camera on        # opt in to remote camera (prompts for 
 uv run diting capabilities --json        # machine-readable CLI manifest
 ```
 
-The `monitor` subcommand is the long-run / Home Assistant
-integration target — every roam, RF stir, latency spike, loss
-burst, and link-state change emits one well-formed JSON line. The
-schema lives in
-[`docs/specs/v0.7.0-network-ground-truth-and-environment-monitor.md`](docs/specs/v0.7.0-network-ground-truth-and-environment-monitor.md#single-eventsjsonl-schema-for-all-three-layers).
+The `stream` subcommand (with legacy alias `monitor`) is the long-run / Home
+Assistant integration target — every roam, RF stir, latency spike, loss burst,
+and link-state change emits one well-formed JSON line. Canonical event
+contracts live in [`openspec/specs/events/spec.md`](openspec/specs/events/spec.md)
+and [`openspec/specs/event-log/spec.md`](openspec/specs/event-log/spec.md).
 
 ### Pair with diting-mobile (`diting companion`)
 
 Forward events to the companion **diting-mobile** app so your phone learns
 what the Mac sees — anywhere, not just on the same Wi-Fi.
 `diting companion pair` generates a channel + key and prints a QR; scan it in
-the app. After that, a running `diting` (TUI or `monitor`) forwards
+the app. After that, a running `diting` (TUI, `stream`, or `capture`) forwards
 push-worthy events, and the phone pulls and decrypts them.
 
 - **Encrypted by default.** The full event is sealed with libsodium secretbox
@@ -725,6 +726,7 @@ somewhere other than the current working directory.
 | `DITING_LATENCY_WAN_TARGET` | autodetected from `scutil --dns` | IP for the WAN latency anchor. Default picks the first non-gateway nameserver from `SCDynamicStoreCopyValue("State:/Network/Global/DNS")`; if the only configured DNS *is* the gateway, the WAN probe is skipped and the diagnostic line reads `WAN n/a (DNS == gateway)`. Override to pin an explicit IP (e.g. `1.1.1.1` for networks that allow it). |
 | `DITING_LAN_INVENTORY_WIDE` | unset | When set to `1`, the LAN view sweeps a /22 (1022 hosts) around your interface IP instead of the default /24 (254 hosts). Useful on home subnets wider than /24; on corporate /16+ VLANs the sweep is still capped at /22 around your IP. |
 | `DITING_COMPANION` | unset | Set to `0` to disable companion forwarding without unpairing. Any other value (or unset) leaves it active when paired. |
+| `DITING_COMPANION_RELAY` | `https://diting-companion-relay.ccy-chenchaoyi.workers.dev` | Override the companion relay base URL used by `diting companion pair`. |
 | `DITING_COMPANION_STATE` | `./diting-companion.json` (CWD-relative) | Path to the companion pairing-state file (holds the secret key; git-ignored). |
 
 ## macOS caveats

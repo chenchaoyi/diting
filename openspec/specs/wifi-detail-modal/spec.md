@@ -1,7 +1,7 @@
 # wifi-detail-modal Specification
 
 ## Purpose
-TBD - created by archiving change wifi-bonjour-detail-modals. Update Purpose after archive.
+Per-BSSID Wi-Fi inspect modal in the TUI showing full scan metadata, signal history, same-AP peers, roam context, and join confirmation.
 ## Requirements
 ### Requirement: Wi-Fi list rows SHALL be selectable by BSSID, stable across snapshots
 The App SHALL track a single `_wifi_selected_key: str | None` keyed by

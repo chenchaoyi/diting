@@ -1157,8 +1157,6 @@ def _run_heuristics(
         ))
 
     # -- 3. Single-AP environment monitoring
-    co = r.stir_modes.get("co_located", 0)
-    spat = r.stir_modes.get("spatial_channel", 0)
     high_conf = r.stir_confidences.get("high", 0)
     if r.stir_count >= 5 and high_conf == 0 and len(r.stir_locations) <= 1:
         out.append(Insight(
@@ -2369,11 +2367,11 @@ def build_llm_prompt(report: Report, *, raw_attached: bool = False) -> str:
                 "事件顺序）—— 但人口计数请以简报里按稳定身份的数字为准，"
                 "因为原始 id 会高估。\n\n" if raw_attached else ""
             ) +
-            f"输出格式：markdown。不要逐字重复报告数据 —— 要解读它。"
-            f"结论先行，再给证据。任何超出数据所示的推断都标为「假设」。\n\n"
-            f"重要：不要臆测数据没有触及的原因。如果某处看着可疑但你"
-            f"无法指向报告里具体的事件，就直说。\n\n"
-            f"请用中文输出你的分析。\n"
+            "输出格式：markdown。不要逐字重复报告数据 —— 要解读它。"
+            "结论先行，再给证据。任何超出数据所示的推断都标为「假设」。\n\n"
+            "重要：不要臆测数据没有触及的原因。如果某处看着可疑但你"
+            "无法指向报告里具体的事件，就直说。\n\n"
+            "请用中文输出你的分析。\n"
         )
     return (
         f"{scene_para}\n\n"
@@ -2428,13 +2426,13 @@ def build_llm_prompt(report: Report, *, raw_attached: bool = False) -> str:
             "population counts, since raw ids over-count.\n\n"
             if raw_attached else ""
         ) +
-        f"Output format: markdown. Don't repeat the report data "
-        f"verbatim — interpret it. Lead with conclusions, then "
-        f"evidence. Mark any inference beyond what the data "
-        f"shows as \"hypothesis\".\n\n"
-        f"Important: don't speculate about causes the data "
-        f"doesn't touch. If something looks suspicious but you "
-        f"can't point to specific events in the report, say so.\n"
+        "Output format: markdown. Don't repeat the report data "
+        "verbatim — interpret it. Lead with conclusions, then "
+        "evidence. Mark any inference beyond what the data "
+        "shows as \"hypothesis\".\n\n"
+        "Important: don't speculate about causes the data "
+        "doesn't touch. If something looks suspicious but you "
+        "can't point to specific events in the report, say so.\n"
     )
 
 
@@ -2765,7 +2763,7 @@ def render(report: Report) -> str:
             for line in ins.detail.splitlines() or [""]:
                 lines.append(f"    {line}")
             if ins.todo:
-                lines.append(f"    " + t("TODO: ") + ins.todo)
+                lines.append("    " + t("TODO: ") + ins.todo)
             lines.append("")
     else:
         lines.append(t(

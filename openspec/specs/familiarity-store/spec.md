@@ -1,7 +1,7 @@
 # familiarity-store Specification
 
 ## Purpose
-TBD - created by archiving change add-familiarity-baseline. Update Purpose after archive.
+Persistent per-device familiarity baseline (`new`, `recurring`, `habitual`) across sessions using stable wireless identities to separate novelty from background churn.
 ## Requirements
 ### Requirement: The familiarity store SHALL key entities by stable, authoritative identity
 The store SHALL key each entity by a stable, non-spoofable identity, never a

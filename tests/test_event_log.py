@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-import pytest
 
 from diting.event_log import EventLogger
 from diting.events import (
@@ -1024,7 +1023,8 @@ def test_vendor_only_device_gets_vendor_group_familiarity(tmp_path):
 # ---------- capture-context: coverage manifest + link quality ----------
 
 def _capture_lines(emit):
-    import io, json as _json
+    import io
+    import json as _json
     from diting.event_log import EventLogger
     buf = io.StringIO()
     log = EventLogger(buf, owns_sink=False)
@@ -1091,7 +1091,8 @@ def _conn_for_sample(channel=36):
 
 
 def test_link_sample_throttles_to_one_per_window_and_nests_quality():
-    import io, json as _json
+    import io
+    import json as _json
     from datetime import datetime, timezone, timedelta
     from diting.event_log import EventLogger
     buf = io.StringIO()
@@ -1108,7 +1109,8 @@ def test_link_sample_throttles_to_one_per_window_and_nests_quality():
 
 
 def test_scan_summary_counts_neighbors_and_co_channel():
-    import io, json as _json
+    import io
+    import json as _json
     from diting.event_log import EventLogger
     buf = io.StringIO()
     log = EventLogger(buf, owns_sink=False)

@@ -1025,6 +1025,21 @@ CI 在 macos-latest × Python 3.11 / 3.12 / 3.13 上对每次 push 与 PR
 
 ---
 
+## 8b. 工作流、OpenSpec 与词典卫生门禁（`test_workflow_gates.py`、`test_i18n.py`、`test_splash.py`）
+
+| 测试 | 场景 | 为什么重要 |
+|---|---|---|
+| `test_openspec_verdict_passes_when_all_valid` | 健康的 OpenSpec 2.2.0 JSON 报告（rc=0） | 确认锁版本校验器对健康 spec 返回 `"ok"` |
+| `test_openspec_verdict_exempts_legacy_length_warning_only` | 仅含历史 `>500 chars` 长文 warning（rc=1） | 防止上游 CLI 长文提示误伤未改动历史 spec |
+| `test_openspec_verdict_exempts_prefixed_change_length_warning` | delta change 带 `ADDED "..."` 前缀的历史长文 warning | 保证在途/暂缓 change 在 `--changes` 下正常校验 |
+| `test_openspec_verdict_blocks_placeholder_purpose_warning` | JSON 输出含占位 `Purpose` warning | 保证除长文外的所有 warning 仍在 `--strict` 下阻断 |
+| `test_openspec_verdict_flags_launcher_or_root_mismatch_as_tool_failure` | 非 JSON 报错或 root 路径不匹配 | 区分工具/网络故障（exit 2）与真实规范错误（exit 1） |
+| `test_workflow_guard_passes_on_real_repo` / `..._catches_fat_pointer_and_missing_skills` | 真实仓库 + 模拟损坏指针/缺失 skill | 机械守卫 `AGENTS.md` 单源、薄指针 `CLAUDE.md`/`GEMINI.md` 与 OpenSpec 2.x skills |
+| `test_zh_catalog_has_no_duplicate_keys` | AST 扫描 `i18n._ZH` 字典字面量 key | 防止 Python 字典重复 key 静默覆盖（如 `"(none)"` 变 `"（无参数）"`） |
+| `test_run_with_splash_dumb_term_falls_back_to_tier_c` | `TERM=dumb` 且 `force_terminal=True` | 防止 dumb 终端误入 Rich Live 导致空输出，强制回退 Tier C |
+
+---
+
 ## 9. 后续 / 推迟项
 
 记录在此免得遗忘：

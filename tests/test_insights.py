@@ -211,7 +211,7 @@ def test_loss_burst_with_unparseable_pct_does_not_raise():
 
 def test_old_events_pruned():
     eng = InsightEngine(window_s=600)
-    for i in range(3):
+    for _ in range(3):
         eng.observe({"type": "link_state", "state": "disassociated", "ts": _ts(5)})
     # Collect far in the future — everything aged out.
     assert eng.collect(NOW + timedelta(seconds=10_000)) == []

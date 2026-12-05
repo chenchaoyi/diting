@@ -8,6 +8,9 @@ from diting import cli, companion
 
 
 def test_pair_status_unpair_round_trip(tmp_path, monkeypatch, capsys):
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
     state = tmp_path / "companion.json"
     monkeypatch.setenv("DITING_COMPANION_STATE", str(state))
 

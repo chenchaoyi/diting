@@ -1,7 +1,7 @@
 # bonjour-detail-modal Specification
 
 ## Purpose
-TBD - created by archiving change wifi-bonjour-detail-modals. Update Purpose after archive.
+Per-service Bonjour inspect modal in the TUI presenting service metadata, decoded TXT fields, co-hosted services, and cross-surface BLE/LAN hints.
 ## Requirements
 ### Requirement: Bonjour list rows SHALL be selectable by service-instance FQDN, stable across snapshots
 The App SHALL track a single `_bonjour_selected_key: str | None`

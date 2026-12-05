@@ -2309,7 +2309,6 @@ def _ensure_helper_ready() -> str | None:
     and BLE pollers, or ``None`` when no helper could be resolved
     (the TUI then runs with redacted scan rows / disabled BLE view).
     """
-    import json as _json  # avoid import-cycle hint at module top
     from . import _helper
 
     binary = _helper.find_helper()

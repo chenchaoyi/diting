@@ -60,14 +60,19 @@ echo "==> building release ${STAGE_NAME} for darwin-${ARCH}"
 
 # ---- build helper bundle ----
 # The Swift helper rebuilds on every release so the cdhash matches
-# what the user will run. Rebuilding here also catches any helper
-# regression before we ship.
+# what the user will run. CI builds a single universal2 helper once and
+# sets DITING_SKIP_HELPER_BUILD=1 so both arm64 and x86_64 tarballs
+# ship the exact same universal2 bundle and ad-hoc cdhash.
 
-echo "==> building Swift helper"
-( cd helper && ./build.sh )
+if [ "${DITING_SKIP_HELPER_BUILD:-0}" = "1" ]; then
+  echo "==> reusing pre-built Swift helper (DITING_SKIP_HELPER_BUILD=1)"
+else
+  echo "==> building Swift helper"
+  ( cd helper && ./build.sh )
+fi
 
 if [ ! -d helper/diting-tianer.app ]; then
-  echo "helper/build.sh did not produce diting-tianer.app" >&2
+  echo "helper/diting-tianer.app missing (run helper/build.sh first)" >&2
   exit 2
 fi
 

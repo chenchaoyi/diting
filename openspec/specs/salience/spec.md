@@ -1,7 +1,7 @@
 # salience Specification
 
 ## Purpose
-TBD - created by archiving change add-event-salience. Update Purpose after archive.
+Event salience classification (`noise`, `low`, `medium`, `high`) combining familiarity baselines, event types, and severities to drive UI focus and push filtering.
 ## Requirements
 ### Requirement: A pure salience scorer SHALL rank an event by attention-worthiness
 The system SHALL provide a pure, stateless `salience(payload)` function that

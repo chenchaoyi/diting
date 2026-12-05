@@ -739,8 +739,8 @@ def _ble_service_categories(dev: "BLEDevice") -> tuple[str, ...]:
     the device advertises no resolvable services.
     """
     cats: list[str] = []
-    for uuid in dev.services:
-        cat = service_category(uuid, category_only=True)
+    for svc_uuid in dev.services:
+        cat = service_category(svc_uuid, category_only=True)
         if cat and cat not in cats:
             cats.append(cat)
     return tuple(cats)

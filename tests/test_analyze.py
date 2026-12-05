@@ -13,7 +13,6 @@ import pytest
 
 from diting.analyze import (
     Insight,
-    Report,
     analyze,
     build_llm_prompt,
     parse_jsonl,
@@ -605,8 +604,6 @@ def test_render_daily_trend_emits_one_sparkline_per_family():
 from diting.analyze import (  # noqa: E402
     Anonymizer,
     _is_rfc1918,
-    build_llm_prompt,
-    render_markdown,
 )
 
 
@@ -1001,7 +998,6 @@ from diting.analyze import (  # noqa: E402
     aggregate_ble_population,
     aggregate_co_peaks,
     aggregate_hourly_rhythm,
-    aggregate_hour_of_day,
 )
 
 

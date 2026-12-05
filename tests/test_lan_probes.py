@@ -15,7 +15,6 @@ import pytest
 
 from diting.lan_probes import (
     NBNSNameEntry,
-    SSDPResponse,
     SSDP_MSEARCH_PACKET,
     encode_nbns_status_query,
     fetch_upnp_location,
@@ -94,8 +93,7 @@ def _build_nbns_response(name_entries: list[tuple[str, int, bool]]) -> bytes:
 
     # Answer record. We use a compressed name pointer (0xC00C) → offset 12
     # (where the question name lived). Type NBSTAT, class IN, TTL 0,
-    # then RDATA.
-    rr_header = b"\xc0\x0c" + struct.pack(">HHIH", 0x0021, 0x0001, 0, 0)
+    # then RDATA (RDLENGTH written into the header below).
     rdata = bytes([len(name_entries)])
     for name, suffix, group in name_entries:
         nm = name.encode("ascii").ljust(15, b" ")

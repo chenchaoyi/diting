@@ -38,7 +38,10 @@ class _Sink:
         self.client = c
 
 
-def test_subtitle_chip_states():
+def test_subtitle_chip_states(monkeypatch):
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
     client = RelayClient("https://r.example", "c", "tok")
     sink = _Sink(client)
     assert runtime.subtitle_chip(sink) == "companion: on"
@@ -60,19 +63,28 @@ def _failing_client(failures: int) -> RelayClient:
     return client
 
 
-def test_subtitle_chip_unreachable_at_threshold():
+def test_subtitle_chip_unreachable_at_threshold(monkeypatch):
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
     sink = _Sink(_failing_client(3))
     chip = runtime.subtitle_chip(sink)
     assert "1 queued" in chip and "relay unreachable" in chip
 
 
-def test_subtitle_chip_plain_below_threshold():
+def test_subtitle_chip_plain_below_threshold(monkeypatch):
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
     sink = _Sink(_failing_client(2))
     chip = runtime.subtitle_chip(sink)
     assert "1 queued" in chip and "relay unreachable" not in chip
 
 
-def test_subtitle_chip_recovers_after_successful_send():
+def test_subtitle_chip_recovers_after_successful_send(monkeypatch):
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
     client = _failing_client(3)
     sink = _Sink(client)
     assert "relay unreachable" in runtime.subtitle_chip(sink)

@@ -1,13 +1,13 @@
 # diting dev tasks. Plain GNU make; no Python build steps live here
-# (uv handles those). The targets exist mostly so contributors do not
-# have to remember which language flag the preview script wants, and to
-# keep the bilingual UI / docs workflow honest: a UI change always means
-# regenerating BOTH preview SVGs.
+# (uv handles those). `make check` runs the full local CI gate.
 
-.PHONY: help test test-all test-system preview preview-en preview-zh preview-ble preview-ble-en preview-ble-zh preview-events preview-events-en preview-events-zh helper monitor snapshot update-vendors
+.PHONY: help lint test test-all relay-test design-check test-system check preview preview-en preview-zh preview-ble preview-ble-en preview-ble-zh preview-events preview-events-en preview-events-zh helper monitor snapshot update-vendors
 
 help:  ## Show this help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+lint:  ## Run ruff static lint across src, tests, and scripts
+	uv run ruff check src tests scripts
 
 test:  ## Run the pytest suite
 	uv run pytest -q
@@ -16,8 +16,16 @@ test-all: test  ## Run pytest under both EN and ZH default-language settings
 	DITING_LANG=zh uv run pytest -q
 	LANG=zh_CN.UTF-8 DITING_LANG= uv run pytest -q
 
+relay-test:  ## Run Cloudflare Worker relay vitest suite
+	cd relay && npm test
+
+design-check:  ## Run workflow, docs-parity, protocol-manifest, and pinned OpenSpec checks
+	./scripts/check-design.sh
+
 test-system: test-all  ## Pytest + the TUI scenario regression (scripts/tui_snapshot.py --mode regression --check). Non-zero on any assertion fail.
 	uv run python scripts/tui_snapshot.py --mode regression --out-dir snapshot-output --check
+
+check: lint design-check relay-test test-system  ## Run the full local CI gate
 
 preview: preview-en preview-zh preview-ble-en preview-ble-zh preview-events-en preview-events-zh  ## Regenerate ALL preview SVGs (Wi-Fi + BLE + Events modal, EN + ZH)
 
@@ -42,11 +50,11 @@ preview-events-zh:  ## Regenerate docs/preview-events.zh.svg (Events modal, Chin
 helper:  ## Build the Swift helper at helper/diting-tianer.app
 	cd helper && ./build.sh
 
-monitor:  ## Run diting monitor (headless JSONL events; Ctrl+C to quit)
-	uv run diting monitor
+monitor:  ## Run diting stream (headless JSONL events; Ctrl+C to quit)
+	uv run diting stream
 
 snapshot:  ## Synthetic-mode TUI scenario captures + report (engineering tool)
-	uv run python scripts/tui_snapshot.py --mode regression --out-dir snapshot-output
+	uv run python scripts/tui_snapshot.py --mode regression --out-dir snapshot-output --check
 
 update-vendors:  ## Refresh src/diting/data/bluetooth_vendors.json from Bluetooth SIG
 	uv run python scripts/update_vendors.py

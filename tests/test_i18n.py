@@ -290,3 +290,38 @@ def test_analyze_and_cli_output_strings_are_translated_in_zh():
         "These cli.py / analyze.py t() strings have no ZH translation "
         f"(fall through to English under --lang zh): {missing}"
     )
+
+
+def test_zh_catalog_has_no_duplicate_keys():
+    """Regression guard: `_ZH` in `src/diting/i18n.py` MUST NOT repeat any
+    literal dictionary key (Python silently lets the later entry overwrite
+    the earlier one, which previously turned `"(none)"` into `"（无参数）"`
+    on BLE panels)."""
+    import ast
+    from pathlib import Path
+
+    i18n_path = Path(__file__).resolve().parents[1] / "src" / "diting" / "i18n.py"
+    tree = ast.parse(i18n_path.read_text("utf-8"))
+    seen: dict[str, int] = {}
+    dups: list[tuple[str, int, int]] = []
+    for node in tree.body:
+        target_name = None
+        value = None
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target_name = node.target.id
+            value = node.value
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            target_name = node.targets[0].id
+            value = node.value
+        if target_name == "_ZH" and isinstance(value, ast.Dict):
+            for key_node in value.keys:
+                if key_node is None:
+                    continue
+                key = ast.literal_eval(key_node)
+                if key in seen:
+                    dups.append((key, seen[key], key_node.lineno))
+                else:
+                    seen[key] = key_node.lineno
+            break
+    assert seen, "failed to locate _ZH dict in src/diting/i18n.py"
+    assert not dups, f"Duplicate keys in i18n._ZH: {dups}"

@@ -1,7 +1,7 @@
 # installation Specification
 
 ## Purpose
-TBD - created by archiving change installable-cli. Update Purpose after archive.
+Release tarball packaging, one-line curl-bash installation, SHA-256 verification, CN mirror fallback, and `diting update` self-update behaviour.
 ## Requirements
 ### Requirement: A one-line installer SHALL drop a working `diting` onto a user's macOS without requiring Python, uv, or Xcode
 A first-time end-user SHALL be able to install diting by running a

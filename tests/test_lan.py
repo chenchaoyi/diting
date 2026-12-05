@@ -3,12 +3,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from unittest.mock import MagicMock
 
 import pytest
 
 from diting.lan import (
-    LANHost,
     LANInventoryPoller,
     LANInventoryUpdate,
     _build_bonjour_index,

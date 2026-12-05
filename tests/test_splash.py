@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from rich.console import Console
 
-from diting import i18n, splash
+from diting import i18n
 from diting.splash import (
     _FRAME_CANONICAL,
     _FRAMES,
@@ -62,6 +62,13 @@ def test_adjacent_frames_differ_by_at_most_two_cells():
 
 # ---------- Tier dispatch helpers ----------
 
+@pytest.fixture(autouse=True)
+def _clean_term_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep Rich terminal-capability detection deterministic even when
+    pytest runs inside a non-interactive shell with ``TERM=dumb``."""
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+
 def _capture_console(*, terminal: bool, width: int = 80) -> Console:
     """Build a Rich Console writing to an in-memory buffer.
 
@@ -103,9 +110,26 @@ def test_run_with_splash_tier_c_non_tty():
     assert results == [True, True]
     assert calls == ["a", "b"]
     output = console.file.getvalue()
-    assert "diting starting" in output
+    assert i18n.t("diting starting...") in output
     # No status glyphs leak into Tier C output.
     assert "[..]" not in output
+    assert "[✓]" not in output
+
+
+def test_run_with_splash_dumb_term_falls_back_to_tier_c(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A ``TERM=dumb`` console MUST take the Tier C non-TTY fallback even
+    when ``force_terminal=True``, rather than emitting empty Live output."""
+    monkeypatch.setenv("TERM", "dumb")
+    console = _capture_console(terminal=True, width=80)
+    results = run_with_splash(
+        [("step a", lambda: True), ("step b", lambda: False)],
+        console=console,
+    )
+    assert results == [True, False]
+    output = console.file.getvalue()
+    assert i18n.t("diting starting...") in output
     assert "[✓]" not in output
 
 

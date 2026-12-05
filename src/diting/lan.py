@@ -34,7 +34,10 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from . import lan_probes as _lp
 
 from .ble import load_ouis_layered, lookup_oui_vendor
 from .events import (
@@ -1175,7 +1178,7 @@ class LANInventoryPoller:
         # Self / gateway are NOT excluded — Windows-flavoured gateways
         # (some H3C / TP-Link / Mikrotik) do reply to NBNS.
         nbns_targets: list[str] = []
-        for mac_lc, h in self._state.items():
+        for _mac_lc, h in self._state.items():
             if h.is_self:
                 continue
             if h.bonjour_name or h.hostname:
@@ -1238,7 +1241,7 @@ class LANInventoryPoller:
     def _apply_probe_results(
         self,
         nbns_results: dict[str, str | None],
-        ssdp_results: dict[str, "_lp.SSDPResponse | None"],  # type: ignore[name-defined]
+        ssdp_results: dict[str, _lp.SSDPResponse | None],
     ) -> None:
         """Merge probe enrichments into ``self._state``.
 

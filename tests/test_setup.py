@@ -377,6 +377,9 @@ def test_setup_waits_for_notifications_to_settle(monkeypatch, capsys, fake_helpe
         calls["n"] += 1
         return seq[i]
 
+    from diting import i18n
+
+    monkeypatch.setattr(i18n, "_lang", i18n.EN)
     monkeypatch.setattr(perm, "probe", fake_probe)
     cli._run_setup([])  # interactive success returns (no SystemExit)
     out = capsys.readouterr().out

@@ -71,7 +71,7 @@ and run a conformance test against them; the artifacts SHALL carry a
 version/hash so a vendored copy that drifts is detectable, and `manifest.json`
 SHALL record the current `protocol_version`.
 
-#### Scenario: Conformance fixtures cover every type and message class
+#### Scenario: Conformance fixtures cover every event type
 - **WHEN** the fixture set is validated
 - **THEN** it contains at least one golden line per event type defined in `events` and one per non-event message class (`command`, `media`), and each validates against its JSON Schema
 

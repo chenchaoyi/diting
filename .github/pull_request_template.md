@@ -1,5 +1,5 @@
 <!--
-Thanks for the PR. The checklist below mirrors docs/workflow.md.
+Thanks for the PR. The checklist below mirrors AGENTS.md and docs/workflow.md.
 Tick what applies; strike through (~~text~~) what doesn't.
 -->
 
@@ -7,25 +7,32 @@ Tick what applies; strike through (~~text~~) what doesn't.
 
 <!-- 1–3 sentences: what changed and why. -->
 
-## Branch + change
+## Surfaces
+
+<!-- Note impact on each surface: Desktop (Python/Helper), Relay (CF Worker), Mobile (diting-mobile). -->
+
+- Desktop (Python / Swift Helper):
+- Relay (`relay/`):
+- Mobile (`diting-mobile`):
+
+## Branch + OpenSpec
 
 - [ ] Branched from latest `main` (`feature/*`, `fix/*`, `refactor/*`, or `chore/*`)
-- [ ] OpenSpec change exists at `openspec/changes/<name>/` with `proposal.md`, `tasks.md`, `specs/<capability>/spec.md` (delta) — OR this PR is `chore/`-only and touches no behaviour
-- [ ] `openspec validate <change> --strict` passes locally
+- [ ] OpenSpec change created for behaviour-affecting work, validated with `python3 scripts/openspec_check.py --changes`, and **archived in this same PR** (`openspec archive <id> --yes`) — OR `chore/`-only touching no behaviour
+- [ ] `python3 scripts/openspec_check.py --specs` passes locally
 
-## Tests
+## Tests & Gates
 
 - [ ] Unit tests added / updated for new behaviour
-- [ ] `tests/TESTING.md` updated where the test surface shifted (canonical test plan, EN + ZH)
-- [ ] Subagent test run executed and clean (`/opsx:test`)
-- [ ] CI is green (pytest matrix + regression + spec validation)
+- [ ] Deliberate regression / mutation check verified (new test fails when the guarded behaviour is broken)
+- [ ] `tests/TESTING.md` and `docs/zh/TESTING.md` updated where the test surface shifted
+- [ ] Local `make check` is green (`ruff`, `pytest` EN+ZH, `relay` vitest, `tui_snapshot --check`, `scripts/check-design.sh`)
 
-## Docs
+## Docs & Parity
 
-- [ ] README updated if a user-facing surface changed
-- [ ] EN ↔ ZH parity preserved: any string change in `i18n.py` keeps both sides aligned, any `docs/*.md` edit has a matching `docs/zh/*.md` update
-- [ ] OpenSpec proposal's `## What Changes` accurately describes the PR (this is the source of truth for future release notes — `CHANGELOG.md` is updated only at release time, not per PR)
+- [ ] `README.md` and `docs/zh/README.md` updated if user-facing surfaces changed
+- [ ] EN ↔ ZH parity preserved (`i18n.py` + `docs/*.md` ↔ `docs/zh/*.md`)
 
-## Archive (post-merge)
+## Acceptance
 
-- [ ] `/opsx:archive <name>` run after merge — delta applied to canonical specs, change moved to `openspec/changes/archive/<YYYY-MM-DD>-<name>/`
+<!-- Record any manual, real-device, TCC, or Cloudflare deploy verification steps here (never as tasks.md checkboxes). -->

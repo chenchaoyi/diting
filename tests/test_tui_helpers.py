@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-import pytest
 from rich.text import Text
 
 from diting.ble import BLEDevice
@@ -1379,7 +1378,6 @@ def test_bonjour_diagnostic_service_types_translated_in_zh():
     Previously leaked raw English due to a catalog-key whitespace
     mismatch (call-site used "  ·  {n} service types"; catalog
     key was "{n} service types")."""
-    from datetime import datetime, timezone
     from diting import i18n
     from diting.tui import _bonjour_diagnostic_lines
 
@@ -2348,7 +2346,7 @@ def test_bonjour_panel_by_host_truncates_long_services_with_ellipsis():
     """A host with many service announces produces a folded services
     string longer than the column width; `fit_cells` truncates it with
     an ellipsis instead of overflowing into the next column."""
-    from diting.tui import _bonjour_by_host_rows, _COL_MDNS_SERVICES
+    from diting.tui import _bonjour_by_host_rows
     now = datetime(2026, 5, 17, 14, 5, tzinfo=timezone.utc)
     long_cats = [
         "AirPlay", "AirPlay audio", "Apple Companion",

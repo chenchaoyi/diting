@@ -222,7 +222,6 @@ _ZH: dict[str, str] = {
     "name": "名称",
     "IP": "IP",
     "MAC": "MAC",
-    "last seen": "上次出现",
     "LAN host": "LAN 主机",
     "Identity": "身份",
     "Network": "网络",
@@ -365,7 +364,6 @@ _ZH: dict[str, str] = {
     "(scanning...)": "(扫描中…)",
     "  · scanned {n}s ago": "  · {n}s 前扫描",
     "  · identity TCC-redacted": "  · 标识被 TCC 隐藏",
-    "  · sort: {mode}": "  · 排序：{mode}",
     "(no APs from last scan — likely throttle, retrying)":
         "(上次扫描无返回 — 可能被限流，重试中)",
 
@@ -447,33 +445,26 @@ _ZH: dict[str, str] = {
     "Packet loss observed (peak {pct}%)": "观察到丢包（峰值 {pct}%）",
     "Latency spikes without loss — likely jitter": "延迟抖动但无丢包 —— 可能是抖动",
     "AP band-steering: {n} roams, mostly band switches": "AP 频段引导：{n} 次漫游，多为频段切换",
-    "INSIGHT": "洞察",
     # add-threat-detections: critical threat one-liners + label
     "Possible evil twin: SSID {ssid} now on a {vendor} AP": "疑似 evil twin：SSID {ssid} 现在跑在 {vendor} 的 AP 上",
     "Possible deauth storm: {n} rapid disconnects": "疑似 deauth 风暴：{n} 次快速断连",
     "A device has stayed with you across {n} locations": "有设备跨 {n} 个地点一直跟着你",
     "Security downgrade on {ssid}: {was} → {now}": "{ssid} 安全性降级：{was} → {now}",
-    "THREAT": "威胁",
     # Service-category labels for ble.py.service_category() return values
     # are already translated below in the BLE table area; nothing extra
     # needed here.
     "(merged {n})": "(合并 {n})",
     "  · {n}s ago": "  · {n}s 前",
     "{n}s": "{n}s",
-    "now": "刚刚",
     "vendor": "厂商",
     "class": "分类",
-    "name": "名称",
     "services": "服务",
     "last seen": "最近见到",
     "online": "在线",
     "id": "ID",
     # SSID is a Wi-Fi acronym, kept English in both locales.
     "SSID": "SSID",
-    # ---- BLE detail modal (`i` / `enter` on a row) ----
-    "Esc / i to close": "Esc / i 关闭",
     "BLE device": "BLE 设备",
-    "Identity": "身份",
     "type": "类型",
     "device class": "设备类别",
     "identifier": "标识符",
@@ -487,7 +478,6 @@ _ZH: dict[str, str] = {
     "rough free-space estimate": "自由空间粗略估算",
     "samples over": "个样本，窗口",
     "rssi history": "RSSI 历史",
-    "Activity": "活动",
     "first seen": "首次见到",
     "ago": "前",
     # Idiomatic ZH ordering puts the value last; the EN-shape
@@ -534,7 +524,6 @@ _ZH: dict[str, str] = {
         "(TCC 已遮蔽 —— 授予定位服务后才能看到完整数据)",
     # ---- Bonjour detail modal (`i` / `enter` on a service row) ----
     "Bonjour service": "Bonjour 服务",
-    "Network": "网络",
     "TXT records": "TXT 记录",
     "instance": "实例",
     "service type": "服务类型",
@@ -805,7 +794,6 @@ _ZH: dict[str, str] = {
     "Scan": "扫描",
     "Diag.": "诊断",
     "Nearby": "附近",
-    "Events": "事件",
     "Link (gateway / WAN latency, loss, jitter) and":
         "链路（网关 / WAN 延迟、丢包、抖动）与",
     "Environment (RSSI σ across nearby APs)\n":
@@ -870,7 +858,7 @@ _ZH: dict[str, str] = {
     "Insights & threats": "洞察与威胁",
     "BLE view": "BLE 视图",
     "Subcommands": "子命令",
-    "(none)": "（无参数）",
+    "(no subcommand)": "（无子命令）",
     "launch the TUI dashboard (this view)":
         "启动 TUI 仪表盘（即当前视图）",
     "print current connection details and exit":
@@ -1348,9 +1336,6 @@ _ZH: dict[str, str] = {
     "WAN n/a": "WAN n/a",
     "(measuring...)": "(测量中…)",
     "last event {n}s ago": "上次事件 {n}s 前",
-
-    # ---- Unified Events panel + modal ----
-    "Events log": "事件日志",
     "[ROAM]": "[漫游]",
     "[STIR]": "[扰动]",
     "[LATENCY]": "[延迟]",
@@ -1367,9 +1352,6 @@ _ZH: dict[str, str] = {
     "host seen: ": "主机出现：",
     "host left: ": "主机消失：",
     " moved ": " 换地址 ",
-    "(anonymous)": "(匿名)",
-    # EventsScreen filter-bucket labels (acronyms; ZH unchanged)
-    "ble": "BLE",
     "bonjour": "Bonjour",
     "lan": "LAN",
     "RF stir at {location}": "{location} 处 RF 扰动",
@@ -1408,7 +1390,6 @@ _ZH: dict[str, str] = {
         "σ 是 RSSI 标准差；当前 σ 超过基线 ×{ratio}（且 ≥{floor} dB）时报告 [扰动]",
     "AP": "AP",
     "mode": "模式",
-    "BSSIDs": "BSSID",
     "baseline σ": "基线 σ",
     "current σ": "当前 σ",
     "RSSI": "RSSI",

@@ -1,7 +1,7 @@
 # capture-sessions Specification
 
 ## Purpose
-TBD - created by archiving change capture-sessions. Update Purpose after archive.
+Background capture session lifecycle management (`diting capture start|list|status|stop|tail`) and on-disk session metadata under `~/.diting/`.
 ## Requirements
 ### Requirement: `capture start` SHALL launch a detached named session and return immediately
 
