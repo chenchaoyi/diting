@@ -159,6 +159,39 @@ def test_schema_4_raw_passthrough_fields_populate():
     assert d.overflow_service_uuids == ("FE9F",)
 
 
+def test_raw_schema_4_helper_payload_classified_in_python():
+    """Swift helper emits raw Schema-4 bytes without type/device_class;
+    Python classifies them canonically via detect_advertisement()."""
+    nearby_info_line = json.dumps({
+        "ts": "2026-05-09T10:00:00.000Z",
+        "id": "BB000000-0000-0000-0000-000000000001",
+        "rssi_dbm": -52,
+        "is_connectable": True,
+        "manufacturer_id": 76,
+        # Apple Nearby Info (0x10), len 5, status 0x01, action 0x18 (hi nibble 0x1 -> iPhone)
+        "manufacturer_hex": "4c0010050118a391",
+    })
+    eddystone_eid_line = json.dumps({
+        "ts": "2026-05-09T10:00:01.000Z",
+        "id": "BB000000-0000-0000-0000-000000000002",
+        "rssi_dbm": -64,
+        "is_connectable": False,
+        "service_uuids": ["FEAA"],
+        "service_data": {"FEAA": "3000aabbccddeeff0011"},
+    })
+    devices: dict[str, BLEDevice] = {}
+    update_from_line(devices, nearby_info_line, vendors=VENDORS)
+    update_from_line(devices, eddystone_eid_line, vendors=VENDORS)
+
+    iphone = devices["bb000000-0000-0000-0000-000000000001"]
+    assert iphone.device_class == "iPhone"
+    assert iphone.type is None
+
+    eid = devices["bb000000-0000-0000-0000-000000000002"]
+    assert eid.type == "Eddystone-EID"
+    assert eid.device_class is None
+
+
 def test_schema_4_fields_default_when_helper_omits():
     """A schema-3 helper bundle omits the new fields; the BLEDevice
     still builds, with empty / None defaults. Required for backward

@@ -39,7 +39,6 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from . import lan_probes as _lp
 
-from .ble import load_ouis_layered, lookup_oui_vendor
 from .events import (
     LANHostDHCPRotationEvent,
     LANHostLeftEvent,
@@ -48,6 +47,7 @@ from .events import (
 from .lan_classify import classify as _classify_device
 from .mdns import BonjourPoller
 from .models import Connection
+from .oui import load_ouis_layered, lookup_oui_vendor
 
 
 @dataclass(frozen=True, slots=True)

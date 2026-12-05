@@ -100,7 +100,7 @@ bundle 声明了两项 TCC 入口：
 每行一个 JSON 对象（不外包数组、无尾随逗号），方便 Python 侧逐行
 读取。流里交替三种行：
 
-**Schema-3 广告行（每个广告事件）：**
+**Schema-4 广告行（每个广告事件的原始透传）：**
 
 ```json
 {
@@ -111,19 +111,20 @@ bundle 声明了两项 TCC 入口：
   "is_connectable": true,
   "service_uuids": ["180D", "1812"],
   "manufacturer_id": 76,
-  "manufacturer_hex": "4c001907...",
-  "type": "AirTag",          // 可选，仅 schema-3
-  "device_class": "iPhone"   // 可选，仅 schema-3
+  "manufacturer_hex": "4c0010051118a391",
+  "service_data": {"FEAA": "10aa00abcdef"},
+  "tx_power_dbm": -22
 }
 ```
 
-可选的 `type` 与 `device_class` 字段由辅助进程的 `BLEAdParser` 通过
-公开格式检测填上。`type` 覆盖 `iBeacon`、`AirTag`、`Find My target`、
-`Eddystone`、`Eddystone-UID`、`Eddystone-URL`、`Eddystone-TLM`、
-`Eddystone-EID`、`Tile`、`SmartTag`、`Swift Pair`。`device_class`
-覆盖 Apple Nearby Info：`iPhone`、`iPad`、`Mac`、`Apple TV`、
-`HomePod`、`Apple Watch`。识别不出来时两个字段都不出现 —— Python
-侧默认 `None`，所以 schema-2 的旧 helper bundle 还能照常解析。
+辅助进程只透传 CoreBluetooth 原始广播字段（`manufacturer_id`、
+`manufacturer_hex`、`service_uuids`、`service_data`、`tx_power_dbm`、
+`solicited_service_uuids`、`overflow_service_uuids`），不再在 Swift
+中维护重复的协议分类器。Python 侧 `diting.ble.detect_advertisement()`
+作为唯一权威分类源产出 `type`（`iBeacon`、`AirTag`、`Find My target`、
+`Eddystone*`、`Tile`、`SmartTag`、`Swift Pair`）与 `device_class`
+（`iPhone`、`iPad`、`Mac`、`Apple TV`、`HomePod`、`Apple Watch`），
+同时仍向后兼容旧版 schema-3 helper 附带的 `type` / `device_class`。
 
 **Schema-3 已连接外设行**（每 ~5s 一轮，对每个由
 `retrieveConnectedPeripherals` 返回的外设输出一行，跨服务去重）：

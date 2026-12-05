@@ -245,11 +245,11 @@ def load_wifi_ouis(path: Path | None = None) -> dict[str, str]:
     """Load the bundled IEEE OUI → vendor map (cached in-process).
 
     Shares the canonical ``wifi_ouis.json`` loader and stat-keyed cache
-    with ``diting.ble.load_ouis``. Missing or unreadable file yields an
+    with ``diting.oui.load_ouis``. Missing or unreadable file yields an
     empty dict so the connection panel falls through to "(unknown)"
     rather than crashing.
     """
-    from .ble import load_ouis
+    from .oui import load_ouis
 
     return load_ouis(path or _WIFI_OUIS_PATH)
 
