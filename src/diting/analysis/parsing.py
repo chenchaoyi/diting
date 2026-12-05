@@ -1,0 +1,123 @@
+"""JSONL reading, forgiving ISO-8601 timestamp parsing, sorting, and filtering."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+# ---------- parsing ----------
+
+def parse_jsonl(path: Path) -> list[dict[str, Any]]:
+    """Read a JSONL log file. Malformed lines (truncated last
+    line from a hard kill, anything that isn't a JSON object)
+    are silently skipped — a real-world log is allowed to have
+    a partial trailing line and the analyser must not crash."""
+    out: list[dict[str, Any]] = []
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        out.append(obj)
+    return out
+
+
+def _parse_ts(s: str) -> datetime | None:
+    """Forgiving ISO-8601 parser. Returns None on garbage so the
+    analyser's downstream sorting / windowing skips a bad row
+    rather than blowing up the whole report."""
+    if not isinstance(s, str):
+        return None
+    try:
+        # Accept the trailing 'Z' shortcut too; fromisoformat in
+        # Python 3.11+ handles it natively.
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _ble_stable_key(row: dict[str, Any]) -> str | None:
+    """Stable physical-device identity for a BLE JSONL row, via the same
+    ladder ``familiarity.familiarity_key`` uses — manufacturer payload →
+    service-data id → (vendor_id, name) → vendor-group → None — so the
+    offline analyser and the live store can't drift. NEVER the rotating
+    `identifier` (a single device emits many). In serialised logs only
+    name / vendor survive (the richer rungs are in-memory-only), so most
+    rows resolve to the (name) / vendor-group tail; that's recurrence
+    grouping for a population count, not a per-device or trust claim."""
+    from ..familiarity import familiarity_key
+    return familiarity_key(
+        "ble",
+        manufacturer_hex=row.get("manufacturer_hex"),
+        vendor_id=row.get("vendor_id"),
+        name=row.get("name"),
+        service_data_id=row.get("service_data_id"),
+        vendor=row.get("vendor"),
+    )
+
+
+def sort_events_by_epoch(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return ``events`` sorted chronologically by parsed UTC epoch rather
+    than lexicographical ISO string order (which misorders mixed offsets
+    like ``+08:00`` vs ``+00:00``)."""
+    def _key(ev: dict[str, Any]) -> tuple[int, float]:
+        ts = _parse_ts(ev.get("ts", ""))
+        if ts is None:
+            return (1, 0.0)
+        return (0, ts.timestamp())
+
+    return sorted(events, key=_key)
+
+
+# ---------- since-filter parsing ----------
+
+_SINCE_RE = re.compile(r"^(\d+)([smhd])$")
+
+
+def parse_since(value: str) -> timedelta:
+    """Parse `<int><unit>` (`30d` / `24h` / `90m` / `60s`) → timedelta.
+
+    Raises ValueError with a clear message when the input doesn't
+    match the supported shape.
+    """
+    m = _SINCE_RE.match(value.strip())
+    if not m:
+        raise ValueError(
+            f"unparseable duration {value!r}; expected forms like "
+            "30d / 7d / 24h / 90m / 60s"
+        )
+    n = int(m.group(1))
+    unit = m.group(2)
+    return timedelta(seconds=n * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit])
+
+
+def filter_since(
+    events: list[dict[str, Any]],
+    since: timedelta,
+    *,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Return only events whose timestamp is within `since` of `now`.
+
+    Naive in design: walks the list once. The CLI already sorts by
+    timestamp before calling us so the filtered output stays in
+    order. `now` is exposed for tests; production callers omit it.
+    """
+    cutoff = (now or datetime.now(timezone.utc)) - since
+    out = []
+    for ev in events:
+        ts = _parse_ts(ev.get("ts", ""))
+        if ts is None or ts >= cutoff:
+            out.append(ev)
+    return out
+

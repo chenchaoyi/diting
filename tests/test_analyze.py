@@ -1587,3 +1587,45 @@ def test_off_hours_excludes_heartbeat_sampling_events():
     report = analyze(events)
     titles = [ins.title for ins in report.insights]
     assert not any("quiet" in t.lower() or "安静" in t for t in titles)
+
+
+def test_analyze_parses_each_timestamp_at_most_once(monkeypatch):
+    """Single-pass regression guard: analyze() must parse each event's ts
+    at most once even when cross-session aggregations & heuristics all fire,
+    and must match standalone per-aggregator outputs identically."""
+    import diting.analyze as analyze_mod
+    from pathlib import Path
+    from diting.analysis import parsing as parsing_mod
+
+    baseline = (
+        Path(__file__).resolve().parent / "fixtures" / "analyze-baseline.jsonl"
+    )
+    events = analyze_mod.parse_jsonl(baseline)
+    assert len(events) > 100
+
+    real_parse_ts = parsing_mod._parse_ts
+    calls = 0
+
+    def _counting_parse_ts(s: str):
+        nonlocal calls
+        calls += 1
+        return real_parse_ts(s)
+
+    monkeypatch.setattr(analyze_mod, "_parse_ts", _counting_parse_ts)
+    report = analyze_mod.analyze(events, source_paths=[str(baseline)])
+
+    assert calls <= len(events), (
+        f"analyze() parsed timestamps {calls} times for {len(events)} events; "
+        "expected single-pass <= len(events)"
+    )
+    # Cross-check exact equality with standalone aggregators.
+    assert report.hour_of_day == analyze_mod.aggregate_hour_of_day(events)
+    assert report.day_of_week_x_hour == analyze_mod.aggregate_day_of_week_x_hour(events)
+    assert report.per_network == analyze_mod.aggregate_per_network(events)
+    assert report.daily_trend == analyze_mod.aggregate_daily_trend(events)
+    assert report.top_contributors == analyze_mod.aggregate_top_contributors(events)
+    assert report.ble_dwell == analyze_mod.aggregate_ble_dwell(events)
+    assert report.ble_population == analyze_mod.aggregate_ble_population(events)
+    assert report.coverage == analyze_mod.aggregate_coverage(events)
+    assert report.connection_quality == analyze_mod.aggregate_connection_quality(events)
+    assert report.neighbors == analyze_mod.aggregate_neighbors(events)
