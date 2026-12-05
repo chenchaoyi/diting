@@ -1502,3 +1502,88 @@ def test_scrub_capture_script_shares_canonical_fields():
     assert len(lines) == 1
     assert "192.168.1.9" not in lines[0]
     assert "Bedroom" not in lines[0]
+
+
+def test_sort_events_by_epoch_handles_mixed_offsets():
+    from diting.analyze import sort_events_by_epoch
+
+    # 10:00+08:00 == 02:00Z (EARLIER than 03:00+00:00 even though "10:" > "03:").
+    e_later = {"ts": "2026-06-08T03:00:00+00:00", "type": "roam", "id": "later"}
+    e_earlier = {"ts": "2026-06-08T10:00:00+08:00", "type": "roam", "id": "earlier"}
+    ordered = sort_events_by_epoch([e_later, e_earlier])
+    assert [e["id"] for e in ordered] == ["earlier", "later"]
+
+
+def test_aggregate_per_network_tracks_roam_transitions():
+    from diting.analyze import aggregate_per_network
+
+    events = [
+        {
+            "ts": "2026-06-08T10:00:00+08:00",
+            "type": "link_state",
+            "state": "associated",
+            "bssid": "aa:aa:aa:00:00:01",
+            "ssid": "Office",
+        },
+        {
+            "ts": "2026-06-08T10:05:00+08:00",
+            "type": "roam",
+            "previous_bssid": "aa:aa:aa:00:00:01",
+            "new_bssid": "bb:bb:bb:00:00:02",
+            "ssid": "Office",
+        },
+        {
+            "ts": "2026-06-08T10:06:00+08:00",
+            "type": "latency_spike",
+            "target": "router",
+            "target_ip": "192.168.1.1",
+            "rtt_ms": 220,
+            "loss_pct": 0.0,
+        },
+    ]
+    aggs = aggregate_per_network(events)
+    by_label = {a.network_label: a for a in aggs}
+    assert "Office (bb:bb:bb:00:00:02)" in by_label
+    assert by_label["Office (bb:bb:bb:00:00:02)"].counts_by_type["latency_spike"] == 1
+
+
+def test_population_buckets_multi_day_hours_separately():
+    from diting.analyze import aggregate_ble_population
+
+    # Same clock hour (09:00) on 3 different days should count as 3 distinct
+    # (date, hour) slots, not collapse into 1 hour (passer-by).
+    events = [
+        {
+            "ts": f"2026-06-0{day}T09:00:00+08:00",
+            "type": "ble_device_seen",
+            "identifier": f"id-{day}",
+            "name": "OfficePrinter",
+            "vendor": "HP",
+            "service_categories": [],
+        }
+        for day in (1, 2, 3)
+    ]
+    pop = aggregate_ble_population(events)
+    assert pop is not None
+    assert pop.distinct_devices == 1
+    assert pop.residents == 1
+    assert pop.passersby == 0
+
+
+def test_off_hours_excludes_heartbeat_sampling_events():
+    from diting.analyze import analyze
+
+    events = [
+        {"ts": "2026-06-08T10:00:00+08:00", "type": "session_meta", "scene": "office", "scene_source": "cli"},
+        {"ts": "2026-06-08T10:05:00+08:00", "type": "ble_device_seen", "identifier": "a", "name": "DevA", "service_categories": []},
+        {"ts": "2026-06-08T14:00:00+08:00", "type": "ble_device_seen", "identifier": "b", "name": "DevB", "service_categories": []},
+    ]
+    # 20 overnight heartbeat link_sample + scan_summary events (02:00..04:00).
+    for i in range(20):
+        events.append({
+            "ts": f"2026-06-09T02:{i:02d}:00+08:00",
+            "type": "link_sample" if i % 2 == 0 else "scan_summary",
+        })
+    report = analyze(events)
+    titles = [ins.title for ins in report.insights]
+    assert not any("quiet" in t.lower() or "安静" in t for t in titles)

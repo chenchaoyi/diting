@@ -507,3 +507,10 @@ The helper bundle SHALL expose a `camstream` subcommand that opens the default v
 #### Scenario: Bundle declares camera usage description
 - **WHEN** the helper bundle is built with `NSCameraUsageDescription` in `Info.plist`
 - **THEN** macOS can prompt for Camera TCC access during foreground `diting companion camera on` or TUI camera enablement, and any prior bundle cdhash invalidation is recovered via `diting setup`
+
+### Requirement: Helper launches SHALL isolate instances with `open -n`, pin ARC roots, report strongest security, and decode Eddystone-EID `0x30`
+`diting-tianer` SHALL pass `-n` to `/usr/bin/open` in both `scan` and `notify` launch wrappers so concurrent invocations do not collide with an existing bundle instance, retain long-lived `BLEScanner` / `AVCaptureSession` / `CamStreamer` instances in file-scoped roots before `dispatchMain()`, evaluate `sampleSecurity` from strongest cipher (`wpa3Enterprise`/`wpa3Personal`) to weakest (`none`) so WPA2/WPA3 transitional APs report WPA3, and recognize Eddystone-EID via frame byte `0x30`.
+
+#### Scenario: Transitional WPA2/WPA3 network reports WPA3
+- **WHEN** `sampleSecurity` inspects a `CWNetwork` supporting both `wpa2Personal` and `wpa3Personal`
+- **THEN** it returns `wpa3Personal` rather than `wpa2Personal`

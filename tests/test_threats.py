@@ -234,3 +234,34 @@ def test_security_downgrade_cooldown_per_ssid():
     assert "security_downgrade" in _codes(eng.collect(NOW))
     eng.observe(_assoc_sec("cafe", "None"))
     assert "security_downgrade" not in _codes(eng.collect(NOW + timedelta(seconds=30)))
+
+
+def test_roam_security_downgrade_detected():
+    eng = ThreatEngine()
+    eng.observe(_assoc_sec("corp", "WPA3 Enterprise"))
+    eng.observe({
+        "type": "roam",
+        "ts": _ts(1),
+        "new_ssid": "corp",
+        "new_bssid": "aa:bb:cc:dd:ee:02",
+        "security": "WPA2 Personal",
+    })
+    assert "security_downgrade" in _codes(eng.collect(NOW))
+
+
+def test_same_ap_vpn_network_change_does_not_fire_follows_you():
+    eng = ThreatEngine()
+    eng.observe(_ble("dev-vpn"))
+    # VPN tunnel flip while staying on the exact same SSID + BSSID.
+    eng.observe({
+        "type": "network_change",
+        "ts": _ts(1),
+        "previous_router_ip": "192.168.1.1",
+        "new_router_ip": "10.8.0.1",
+        "previous_ssid": "HomeWiFi",
+        "new_ssid": "HomeWiFi",
+        "previous_bssid": "aa:bb:cc:dd:ee:01",
+        "new_bssid": "aa:bb:cc:dd:ee:01",
+    })
+    eng.observe(_ble("dev-vpn"))
+    assert "follows_you" not in _codes(eng.collect(NOW))

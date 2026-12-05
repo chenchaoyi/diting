@@ -115,13 +115,32 @@ class ThreatEngine:
                 if ts is not None:
                     self._disassoc.append(ts)
         elif etype == "roam":
+            roam_ssid = payload.get("new_ssid") or payload.get("ssid")
             self._note_association(
-                payload.get("new_ssid") or payload.get("ssid"),
+                roam_ssid,
                 payload.get("new_bssid"),
                 payload.get("new_vendor"),
             )
+            self._note_security(roam_ssid, payload.get("security"))
         elif etype == "network_change":
-            self._epoch += 1
+            # Guard against VPN-only router flips on the exact same physical
+            # AP (same SSID + BSSID) or no-op router transitions, which would
+            # otherwise advance the location epoch and trigger false follows_you.
+            prev_ip = payload.get("previous_router_ip")
+            new_ip = payload.get("new_router_ip")
+            prev_ssid = payload.get("previous_ssid")
+            new_ssid = payload.get("new_ssid")
+            prev_bssid = payload.get("previous_bssid")
+            new_bssid = payload.get("new_bssid")
+            same_router = prev_ip is not None and new_ip is not None and prev_ip == new_ip
+            same_ap = (
+                bool(prev_ssid)
+                and prev_ssid == new_ssid
+                and bool(prev_bssid)
+                and prev_bssid == new_bssid
+            )
+            if not same_router and not same_ap:
+                self._epoch += 1
         elif etype == "ble_device_seen":
             if payload.get("familiarity") in _UNFAMILIAR:
                 ident = payload.get("identifier")

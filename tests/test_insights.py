@@ -224,3 +224,17 @@ def test_format_summary_localised_keys():
     assert format_insight_summary("latency_without_loss", None)
     # Unknown code falls back to the code itself.
     assert format_insight_summary("totally_unknown", None) == "totally_unknown"
+
+
+def test_at_launch_arrivals_do_not_fire_new_device_cluster():
+    eng = InsightEngine(cluster_min=3, cluster_window_s=120)
+    for i in range(5):
+        eng.observe({
+            "type": "ble_device_seen",
+            "ts": _ts(10 + i),
+            "identifier": f"launch-{i}",
+            "familiarity": "first_time",
+            "rssi_dbm": -55,
+            "at_launch": True,
+        })
+    assert eng.collect(NOW) == []

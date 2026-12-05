@@ -108,11 +108,16 @@ def _safe_call(obj, name: str):
 
 
 def _get_ipv4_address(iface_name: str) -> str | None:
-    """`ipconfig getifaddr <iface>` — empty output when the interface
-    has no IPv4. ~1ms call, so safe to issue on every connection
-    poll tick rather than caching."""
+    """Return the interface's IPv4 address via SCDynamicStore (zero forks),
+    falling back to `ipconfig getifaddr <iface>` if unavailable."""
     if not iface_name:
         return None
+    try:
+        ipv4, _router = _dynamic_store.read_ipv4_and_router(iface_name)
+        if ipv4:
+            return ipv4
+    except Exception:
+        pass
     try:
         proc = subprocess.run(
             ["/usr/sbin/ipconfig", "getifaddr", iface_name],
@@ -123,8 +128,15 @@ def _get_ipv4_address(iface_name: str) -> str | None:
     return proc.stdout.strip() or None
 
 
-def _get_default_router() -> str | None:
-    """First-line `default` entry of `netstat -rn -f inet`."""
+def _get_default_router(iface_name: str = "") -> str | None:
+    """Return the default IPv4 router via SCDynamicStore (zero forks),
+    falling back to `netstat -rn -f inet` if unavailable."""
+    try:
+        _ipv4, router = _dynamic_store.read_ipv4_and_router(iface_name)
+        if router:
+            return router
+    except Exception:
+        pass
     try:
         proc = subprocess.run(
             ["/usr/sbin/netstat", "-rn", "-f", "inet"],
@@ -213,8 +225,14 @@ class MacOSWiFiBackend(WiFiBackend):
         # here so every consumer compares one identity.
         bssid = normalize_bssid(bssid or cached.bssid)
         if cached.channel is not None:
+            prev_ch_num = ch_num
             ch_num = cached.channel
-            ch_band = _band_from_channel_number(cached.channel)
+            # Preserve an explicit CoreWLAN band (especially "6 GHz", whose
+            # channel numbers 1..233 overlap 2.4/5 GHz) when the channel
+            # number matches; only infer from channel number when absent or
+            # when CachedScanRecord overrides a mid-scan channel hop.
+            if ch_band is None or cached.channel != prev_ch_num:
+                ch_band = _band_from_channel_number(cached.channel)
         # MCS index and spatial-stream count are private CoreWLAN
         # methods (mcsIndex / numberOfSpatialStreams). They are not in
         # the public docs but exist as ObjC selectors and back the

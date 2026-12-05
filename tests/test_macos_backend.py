@@ -108,3 +108,70 @@ def test_tx_rate_idle_cache_resets_when_subsequent_observation_is_nonzero(
     )
     assert rate == 200.0
     assert idle2 is False
+
+
+def test_get_connection_preserves_6ghz_band(monkeypatch):
+    """CoreWLAN's '6 GHz' band must not be overwritten to '2.4 GHz' when
+    SCDynamicStore reports the same channel number (e.g. 6 GHz channel 5)."""
+    from diting import _dynamic_store, macos_backend
+
+    class _FakeChan:
+        def channelNumber(self):
+            return 5
+
+        def channelWidth(self):
+            return 3  # 80 MHz
+
+        def channelBand(self):
+            return 3  # 6 GHz
+
+    class _FakeIface:
+        def wlanChannel(self):
+            return _FakeChan()
+
+        def ssid(self):
+            return "WiFi6E"
+
+        def bssid(self):
+            return "aa:bb:cc:dd:ee:ff"
+
+        def interfaceName(self):
+            return "en0"
+
+        def rssiValue(self):
+            return -52
+
+        def noiseMeasurement(self):
+            return -92
+
+        def transmitRate(self):
+            return 1200.0
+
+        def activePHYMode(self):
+            return 6
+
+        def security(self):
+            return 6
+
+        def countryCode(self):
+            return "US"
+
+        def hardwareAddress(self):
+            return "11:22:33:44:55:66"
+
+    b = _resolver(monkeypatch)
+    monkeypatch.setattr(b, "_interface", lambda: _FakeIface())
+    monkeypatch.setattr(
+        _dynamic_store,
+        "read_current_identity",
+        lambda _iface: _dynamic_store.CachedAssociation(
+            bssid="aa:bb:cc:dd:ee:ff", ssid="WiFi6E", channel=5
+        ),
+    )
+    monkeypatch.setattr(macos_backend, "_get_ipv4_address", lambda _i: "192.168.1.10")
+    monkeypatch.setattr(macos_backend, "_get_default_router", lambda *_a: "192.168.1.1")
+
+    conn = b.get_connection()
+    assert conn is not None
+    assert conn.channel == 5
+    assert conn.channel_band == "6 GHz"

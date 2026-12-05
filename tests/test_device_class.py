@@ -472,3 +472,10 @@ def test_every_rule_result_is_in_the_documented_vocabulary():
     from diting.lan_classify import _RULES
     for _pred, klass in _RULES:
         assert klass in _VALID_CLASSES, f"unknown class string: {klass!r}"
+
+
+def test_microsoft_surface_not_gaming_and_xbox_is_gaming():
+    surface = _host(vendor_raw="Microsoft Corporation", ttl=128, hostname="surface-pro")
+    assert classify(surface) != "gaming"
+    xbox = _host(vendor_raw="Microsoft Corporation", nbns_name="XBOXONE")
+    assert classify(xbox) == "gaming"

@@ -430,3 +430,41 @@ def test_mixed_naive_aware_timestamps_do_not_raise():
     monitor.baseline_summary()                      # internal now — must not raise
     # A UTC-aware now (the TUI's collect cadence) works too.
     monitor.fire_events(datetime(2026, 6, 7, 9, 15, 0, tzinfo=timezone.utc))
+
+
+def test_neighbor_7s_scan_cadence_computes_sigma_and_detects_stir():
+    """Neighbor APs arrive every ~7 s (wider than the 5 s associated-AP window).
+    The monitor adapts the spike window so neighbor σ stays computable."""
+    monitor = EnvironmentMonitor(inventory=_INV, cooldown_s=0.0)
+    base = _now()
+    bssid = "aa:bb:cc:77:88:99"
+    # Calm baseline every 7 s for ~2 minutes (18 samples).
+    for i in range(18):
+        monitor.ingest(bssid, -72 + (i % 2), base + timedelta(seconds=i * 7))
+    # Sudden large RSSI swing on the next 3 scan ticks.
+    for j, rssi in enumerate((-72, -55, -80)):
+        monitor.ingest(
+            bssid, rssi, base + timedelta(seconds=(18 + j) * 7),
+        )
+    now = base + timedelta(seconds=20 * 7)
+    assert monitor.get_baseline(bssid) is not None
+    events = monitor.fire_events(now)
+    assert len(events) == 1
+    assert events[0].bssid == bssid
+
+
+def test_duration_above_threshold_tracks_excursion_not_total_history():
+    """duration_s reports the length of the active excursion, not the full
+    300 s baseline history age."""
+    monitor = EnvironmentMonitor(inventory=_INV, cooldown_s=0.0)
+    base = _now()
+    bssid = "aa:bb:cc:11:22:10"
+    # 120 seconds of calm 1 Hz samples, then a 4-second burst.
+    for i in range(120):
+        monitor.ingest(bssid, -55, base + timedelta(seconds=i))
+    for i, rssi in enumerate((-55, -70, -45, -72)):
+        monitor.ingest(bssid, rssi, base + timedelta(seconds=120 + i))
+    events = monitor.fire_events(base + timedelta(seconds=123))
+    assert len(events) == 1
+    # Excursion lasted only ~3 s — nowhere near the 123 s history age.
+    assert events[0].duration_s <= 10.0

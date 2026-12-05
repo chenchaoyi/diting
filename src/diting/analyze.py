@@ -371,15 +371,38 @@ def aggregate_ble_dwell(events: list[dict[str, Any]]) -> DwellSummary | None:
     )
 
 
+# Heartbeat / metadata records excluded from the T4 off-hours activity ratio
+# so a 24x7 capture's periodic link_sample / scan_summary lines don't falsely
+# read as overnight human/device activity.
+_OFF_HOURS_IGNORED_TYPES = frozenset({
+    "session_meta",
+    "link_sample",
+    "scan_summary",
+})
+
+
+def sort_events_by_epoch(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return ``events`` sorted chronologically by parsed UTC epoch rather
+    than lexicographical ISO string order (which misorders mixed offsets
+    like ``+08:00`` vs ``+00:00``)."""
+    def _key(ev: dict[str, Any]) -> tuple[int, float]:
+        ts = _parse_ts(ev.get("ts", ""))
+        if ts is None:
+            return (1, 0.0)
+        return (0, ts.timestamp())
+
+    return sorted(events, key=_key)
+
+
 def aggregate_ble_population(
     events: list[dict[str, Any]],
 ) -> PopulationSummary | None:
     """Distinct physical BLE devices + a resident-vs-passer-by split,
     keyed on the stable familiarity ladder. Returns None with no BLE
     sightings."""
-    hours_by_key: dict[str, set[int]] = {}
+    hours_by_key: dict[str, set[tuple[Any, int]]] = {}
     unkeyable = 0
-    spanned: set[int] = set()
+    spanned: set[tuple[Any, int]] = set()
     any_ble = False
     for e in events:
         if e.get("type") != "ble_device_seen":
@@ -388,12 +411,13 @@ def aggregate_ble_population(
         ts = _parse_ts(e.get("ts", ""))
         if ts is None:
             continue
-        spanned.add(ts.hour)
+        slot = (ts.date(), ts.hour)
+        spanned.add(slot)
         key = _ble_stable_key(e)
         if key is None:
             unkeyable += 1
             continue
-        hours_by_key.setdefault(key, set()).add(ts.hour)
+        hours_by_key.setdefault(key, set()).add(slot)
     if not any_ble:
         return None
     # A device is a "resident/fixture" when it shows up across most of the
@@ -876,36 +900,36 @@ def aggregate_per_network(
     Events without preceding context land in the synthetic
     ``(unknown network)`` bucket.
     """
-    # First pass: build a list of (ts, bssid, ssid) from
-    # connection_update + link_state(associated) events, sorted.
+    # First pass: build a sorted list of (ts, bssid, ssid) from
+    # connection_update, link_state, and roam events.
+    import bisect
+
     ctx: list[tuple[datetime, str | None, str | None]] = []
     for ev in events:
         ts = _parse_ts(ev.get("ts", ""))
         if ts is None:
             continue
         typ = ev.get("type")
-        if typ == "connection_update":
+        if typ in ("connection_update", "link_state"):
             state = ev.get("state")
             if state == "associated":
                 ctx.append((ts, ev.get("bssid"), ev.get("ssid")))
             elif state == "disassociated":
                 ctx.append((ts, None, None))
-        elif typ == "link_state":
-            state = ev.get("state")
-            if state == "associated":
-                ctx.append((ts, ev.get("bssid"), ev.get("ssid")))
-            elif state == "disassociated":
-                ctx.append((ts, None, None))
+        elif typ == "roam":
+            new_bssid = ev.get("new_bssid")
+            new_ssid = ev.get("new_ssid") or ev.get("ssid")
+            if new_bssid or new_ssid:
+                ctx.append((ts, new_bssid, new_ssid))
     ctx.sort(key=lambda t: t[0])
+    ctx_ts = [t[0] for t in ctx]
 
     def _ctx_for(ts: datetime) -> tuple[str | None, str | None]:
-        """Find the most-recent associated (bssid, ssid) at or before ts.
-
-        Linear scan from the right — the lists are typically <1000.
-        """
-        for c_ts, bssid, ssid in reversed(ctx):
-            if c_ts <= ts:
-                return bssid, ssid
+        """Find the most-recent associated (bssid, ssid) at or before ts in
+        O(log M) via binary search."""
+        idx = bisect.bisect_right(ctx_ts, ts) - 1
+        if idx >= 0:
+            return ctx[idx][1], ctx[idx][2]
         return None, None
 
     buckets: dict[tuple[str | None, str | None], dict[str, int]] = {}
@@ -1479,9 +1503,15 @@ def _temporal_heuristics(r: "Report") -> list[Insight]:
     scene = r.scenes[0] if len(set(r.scenes)) == 1 else None
     quiet_hours = _EXPECTED_QUIET_HOURS.get(scene) if scene else None
     if quiet_hours is not None and r.hour_of_day:
-        total = sum(sum(b.values()) for b in r.hour_of_day.values())
+        def _non_heartbeat(bucket: dict[str, int]) -> int:
+            return sum(
+                n for typ, n in bucket.items()
+                if typ not in _OFF_HOURS_IGNORED_TYPES
+            )
+
+        total = sum(_non_heartbeat(b) for b in r.hour_of_day.values())
         quiet_total = sum(
-            sum(b.values())
+            _non_heartbeat(b)
             for h, b in r.hour_of_day.items() if h in quiet_hours
         )
         share = (quiet_total / total) if total else 0.0
