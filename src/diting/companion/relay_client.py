@@ -119,6 +119,7 @@ class RelayClient:
         self._silent_ids: set[int] = set()
         self._dropped = 0
         self._consecutive_failures = 0
+        self._auth_rejected = False
 
     @property
     def uses_default_transport(self) -> bool:
@@ -159,6 +160,12 @@ class RelayClient:
         transient blip."""
         with self._lock:
             return self._consecutive_failures
+
+    @property
+    def auth_rejected(self) -> bool:
+        """True once the relay rejected credentials with HTTP 401/403."""
+        with self._lock:
+            return self._auth_rejected
 
     def enqueue(
         self,
@@ -312,6 +319,7 @@ class RelayClient:
                     if self._queue and self._queue[0] is head:
                         self._queue.popleft()
                     self._silent_ids.discard(id(envelope))
+                    self._auth_rejected = False
                 sent += 1
             elif 400 <= status < 500 and status not in _RETRYABLE_CLIENT_ERRORS:
                 # Permanent client error (malformed/oversized envelope): drop
@@ -327,6 +335,9 @@ class RelayClient:
                     self._silent_ids.discard(id(envelope))
                     self._dropped += 1
             else:
+                if status in (401, 403):
+                    with self._lock:
+                        self._auth_rejected = True
                 retryable_failure = True
                 break  # keep the rest queued in order; try again later
         with self._lock:

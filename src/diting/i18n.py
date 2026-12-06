@@ -2128,4 +2128,8 @@ _ZH: dict[str, str] = {
     "checkup: invalid --duration {val!r}": "checkup：无效的 --duration 值 {val!r}",
     "checkup: --duration must be positive": "checkup：--duration 必须为正数",
     "checkup: unknown option {opt!r}": "checkup：未知选项 {opt!r}",
+    "diting {cmd}: unknown option {opt!r}": "diting {cmd}：未知选项 {opt!r}",
+    "diting {cmd}: {flag} requires a value": "diting {cmd}：{flag} 需要指定值",
+    "capture {action}: unknown option {opt!r}": "capture {action}：未知选项 {opt!r}",
+    "capture {action}: {flag} requires a value": "capture {action}：{flag} 需要指定值",
 }

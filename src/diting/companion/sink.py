@@ -61,6 +61,7 @@ class CompanionSink:
         self._monotonic = monotonic
         self._push_privacy = push_privacy
         self._key = state.key_bytes()
+        self._unpaired = False
         self._state_mtime_ns: int | None = None
         if state_path is not None:
             try:
@@ -81,27 +82,42 @@ class CompanionSink:
     def camera_enabled(self) -> bool:
         return self._state.camera_enabled
 
-    def refresh_camera_enabled(self) -> bool:
-        """Re-check ``camera_enabled`` on disk (via cheap stat mtime check) so
-        ``diting companion camera on/off`` from another terminal takes effect
-        live in a running TUI or headless capture daemon."""
+    def _sync_state_from_disk(self) -> None:
+        """Re-check pairing state on disk (cheap stat mtime check) to reflect
+        live ``camera_enabled`` toggles or external unpair / re-pair."""
         path = self._state_path
         if path is None:
-            return self._state.camera_enabled
+            return
         try:
             mtime_ns = path.stat().st_mtime_ns
         except OSError:
-            # State file removed (unpaired externally) → camera must turn off.
+            # State file removed (unpaired externally) → mark unpaired & turn camera off.
             self._state_mtime_ns = None
             self._state.camera_enabled = False
-            return False
+            self._unpaired = True
+            return
         if mtime_ns != self._state_mtime_ns:
             self._state_mtime_ns = mtime_ns
             reloaded = load_state(path)
             if reloaded is None or reloaded.channel != self._state.channel:
                 self._state.camera_enabled = False
+                self._unpaired = True
             else:
                 self._state.camera_enabled = reloaded.camera_enabled
+
+    def is_unpaired(self) -> bool:
+        """True if this sink's pairing was revoked (HTTP 401/403) or removed /
+        replaced on disk by an external ``diting companion unpair`` / ``pair``."""
+        if self._unpaired or self._client.auth_rejected:
+            return True
+        self._sync_state_from_disk()
+        return self._unpaired or self._client.auth_rejected
+
+    def refresh_camera_enabled(self) -> bool:
+        """Re-check ``camera_enabled`` on disk (via cheap stat mtime check) so
+        ``diting companion camera on/off`` from another terminal takes effect
+        live in a running TUI or headless capture daemon."""
+        self._sync_state_from_disk()
         return self._state.camera_enabled
 
     def _effective_push_privacy(self) -> str:
@@ -177,6 +193,8 @@ class CompanionSink:
     def offer(self, payload: dict[str, Any]) -> bool:
         """Consider one wire payload for forwarding. Returns True if it was
         sealed and enqueued, False if the policy declined it."""
+        if self.is_unpaired():
+            return False
         now = self._monotonic()
         if not self._policy.should_push(payload, now):
             return False
@@ -187,12 +205,16 @@ class CompanionSink:
         """Seal and enqueue an audit event (e.g. ``camera_session`` start/stop)
         directly without silence-window throttling, so paired start/stop events
         within seconds are never dropped."""
+        if self.is_unpaired():
+            return False
         self._enqueue_payload(payload)
         return True
 
     def offer_silent(self, payload: dict[str, Any]) -> bool:
         """Seal and enqueue a sync-only event (e.g. ``lan_snapshot``) without
         firing an APNs doorbell notification."""
+        if self.is_unpaired():
+            return False
         self._enqueue_payload(payload, silent=True)
         return True
 

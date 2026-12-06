@@ -35,15 +35,20 @@ def parse_jsonl(path: Path) -> list[dict[str, Any]]:
 def _parse_ts(s: str) -> datetime | None:
     """Forgiving ISO-8601 parser. Returns None on garbage so the
     analyser's downstream sorting / windowing skips a bad row
-    rather than blowing up the whole report."""
+    rather than blowing up the whole report. Naive timestamps (missing
+    a timezone offset) are normalized to UTC so mixed naive+aware logs
+    never raise ``TypeError`` on subtraction or comparison."""
     if not isinstance(s, str):
         return None
     try:
         # Accept the trailing 'Z' shortcut too; fromisoformat in
         # Python 3.11+ handles it natively.
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
     except ValueError:
         return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
 
 
 def _ble_stable_key(row: dict[str, Any]) -> str | None:
@@ -115,7 +120,10 @@ def filter_since(
     timestamp before calling us so the filtered output stays in
     order. `now` is exposed for tests; production callers omit it.
     """
-    cutoff = (now or datetime.now(timezone.utc)) - since
+    ref = now or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    cutoff = ref - since
     out = []
     for ev in events:
         ts = _parse_ts(ev.get("ts", ""))

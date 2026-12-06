@@ -11,7 +11,7 @@ from typing import Any
 
 from ..analysis.parsing import _parse_ts, parse_jsonl, sort_events_by_epoch
 from ..i18n import t
-from .registry import _render_help
+from .registry import _emit_cli_error, _render_help
 
 # Cap per-step wall-clock sleep so overnight idle gaps never stall playback.
 _MAX_REPLAY_GAP_S = 2.0
@@ -68,7 +68,7 @@ def _run_replay(args: list[str]) -> None:
         print(_render_help("replay"), end="")
         return
 
-    json_mode = False
+    json_mode = "--json" in args
     no_delay = False
     speed: float = 0.0
     type_filter: set[str] | None = None
@@ -86,14 +86,14 @@ def _run_replay(args: list[str]) -> None:
             i += 1
         elif a == "--speed":
             if i + 1 >= len(args):
-                print(t("replay: --speed requires a positive number"), file=sys.stderr)
+                _emit_cli_error(t("replay: --speed requires a positive number"), json_mode=json_mode, code=2)
                 sys.exit(2)
             try:
                 speed = float(args[i + 1])
                 if speed <= 0:
                     raise ValueError("non-positive")
             except ValueError:
-                print(t("replay: invalid --speed {val!r}", val=args[i + 1]), file=sys.stderr)
+                _emit_cli_error(t("replay: invalid --speed {val!r}", val=args[i + 1]), json_mode=json_mode, code=2)
                 sys.exit(2)
             i += 2
         elif a.startswith("--speed="):
@@ -103,12 +103,12 @@ def _run_replay(args: list[str]) -> None:
                 if speed <= 0:
                     raise ValueError("non-positive")
             except ValueError:
-                print(t("replay: invalid --speed {val!r}", val=raw), file=sys.stderr)
+                _emit_cli_error(t("replay: invalid --speed {val!r}", val=raw), json_mode=json_mode, code=2)
                 sys.exit(2)
             i += 1
         elif a == "--type":
             if i + 1 >= len(args):
-                print(t("replay: --type requires a comma-separated list"), file=sys.stderr)
+                _emit_cli_error(t("replay: --type requires a comma-separated list"), json_mode=json_mode, code=2)
                 sys.exit(2)
             type_filter = {tok.strip() for tok in args[i + 1].split(",") if tok.strip()}
             i += 2
@@ -118,14 +118,14 @@ def _run_replay(args: list[str]) -> None:
             i += 1
         elif a == "--limit":
             if i + 1 >= len(args):
-                print(t("replay: --limit requires a positive integer"), file=sys.stderr)
+                _emit_cli_error(t("replay: --limit requires a positive integer"), json_mode=json_mode, code=2)
                 sys.exit(2)
             try:
                 limit = int(args[i + 1])
                 if limit <= 0:
                     raise ValueError("non-positive")
             except ValueError:
-                print(t("replay: invalid --limit {val!r}", val=args[i + 1]), file=sys.stderr)
+                _emit_cli_error(t("replay: invalid --limit {val!r}", val=args[i + 1]), json_mode=json_mode, code=2)
                 sys.exit(2)
             i += 2
         elif a.startswith("--limit="):
@@ -135,11 +135,11 @@ def _run_replay(args: list[str]) -> None:
                 if limit <= 0:
                     raise ValueError("non-positive")
             except ValueError:
-                print(t("replay: invalid --limit {val!r}", val=raw), file=sys.stderr)
+                _emit_cli_error(t("replay: invalid --limit {val!r}", val=raw), json_mode=json_mode, code=2)
                 sys.exit(2)
             i += 1
         elif a.startswith("-"):
-            print(t("replay: unknown option {opt!r}", opt=a), file=sys.stderr)
+            _emit_cli_error(t("replay: unknown option {opt!r}", opt=a), json_mode=json_mode, code=2)
             sys.exit(2)
         else:
             paths.append(a)
@@ -148,7 +148,7 @@ def _run_replay(args: list[str]) -> None:
     if not paths:
         newest = _newest_log_in_cwd()
         if newest is None:
-            print(t("replay: no diting-*.jsonl found in current directory"), file=sys.stderr)
+            _emit_cli_error(t("replay: no diting-*.jsonl found in current directory"), json_mode=json_mode, code=2)
             sys.exit(2)
         paths = [str(newest)]
 
@@ -156,7 +156,7 @@ def _run_replay(args: list[str]) -> None:
     for raw_path in paths:
         p = Path(raw_path)
         if not p.is_file():
-            print(t("replay: file not found: {path}", path=raw_path), file=sys.stderr)
+            _emit_cli_error(t("replay: file not found: {path}", path=raw_path), json_mode=json_mode, code=2)
             sys.exit(2)
         events.extend(parse_jsonl(p))
 
