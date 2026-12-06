@@ -287,6 +287,7 @@ async def command_poll_loop(
         camera_allowed=lambda: sink.camera_enabled,
     )
     wake_event = asyncio.Event()
+    unpaired_event = asyncio.Event()
     ws_task: asyncio.Task[None] | None = None
     client = getattr(sink, "client", None)
     can_ws = (
@@ -297,7 +298,11 @@ async def command_poll_loop(
     )
     if can_ws:
         def _on_ws_msg(msg: dict[str, Any]) -> None:
-            if msg.get("kind") == "command":
+            kind = msg.get("kind")
+            if kind == "command":
+                wake_event.set()
+            elif kind == "unpair":
+                unpaired_event.set()
                 wake_event.set()
 
         ws_task = asyncio.create_task(
@@ -306,7 +311,7 @@ async def command_poll_loop(
 
     last_feedback_poll = 0.0
     try:
-        while True:
+        while not unpaired_event.is_set():
             woke = False
             try:
                 await asyncio.wait_for(wake_event.wait(), timeout=interval)
@@ -314,6 +319,8 @@ async def command_poll_loop(
                 woke = True
             except asyncio.TimeoutError:
                 pass
+            if unpaired_event.is_set():
+                break
             refresh = getattr(sink, "refresh_camera_enabled", None)
             enabled = refresh() if callable(refresh) else sink.camera_enabled
             if not enabled:
@@ -333,7 +340,7 @@ async def command_poll_loop(
                 await ws_task
             except asyncio.CancelledError:
                 pass
-        driver.stop("daemon shutdown")
+        await asyncio.to_thread(driver.stop, "daemon shutdown")
 
 
 def subtitle_chip(sink: "CompanionSink") -> str:

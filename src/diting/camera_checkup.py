@@ -36,7 +36,7 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from .lan import LANHost
-from .lan_classify import _CAMERA_VENDOR_NEEDLES
+from .lan_classify import is_camera_vendor
 from .models import ScanResult
 
 ONVIF_MCAST_ADDR = "239.255.255.250"
@@ -50,6 +50,16 @@ ONVIF_PORT = 3702
 #   37777 — Dahua / Xiongmai DVR/IPC media port
 CAMERA_TCP_PORTS: tuple[int, ...] = (554, 8554, 1935, 8000, 37777)
 _STREAM_TCP_PORTS: frozenset[int] = frozenset({554, 8554, 1935})
+# Ports that are strongly camera-specific even without a vendor/banner clue.
+# Port 8000 is shared by generic HTTP dev/admin servers, so it only counts when
+# corroborated by another camera port or camera vendor/banner/ONVIF clue.
+_STRONG_CAMERA_PORTS: frozenset[int] = frozenset({554, 8554, 1935, 37777})
+_ONVIF_MAX_XML_BYTES = 65536
+_ONVIF_EVIDENCE_NEEDLES: tuple[str, ...] = (
+    "networkvideotransmitter",
+    "onvif",
+    ":nvt",
+)
 _PORT_LABELS: dict[int, str] = {
     554: "RTSP",
     8554: "RTSP-alt",
@@ -232,18 +242,31 @@ def parse_onvif_probe_match(
 ) -> OnvifCamera | None:
     """Parse an ONVIF WS-Discovery ProbeMatches SOAP response.
 
-    Fail-soft: returns ``None`` for malformed XML or non-ProbeMatch payloads.
+    Fail-soft: returns ``None`` for malformed XML, DTD/entity payloads, or
+    non-ONVIF WS-Discovery responders (e.g. WSD printers / Windows hosts on
+    shared UDP 3702).
     """
     if not xml_bytes or not source_ip:
         return None
+    raw_bytes = (
+        xml_bytes
+        if isinstance(xml_bytes, (bytes, bytearray))
+        else xml_bytes.encode("utf-8", errors="replace")
+    )
+    if len(raw_bytes) > _ONVIF_MAX_XML_BYTES:
+        return None
+    lowered = raw_bytes.lower()
+    if b"<!doctype" in lowered or b"<!entity" in lowered:
+        return None
     try:
-        text = (
-            xml_bytes.decode("utf-8", errors="replace")
-            if isinstance(xml_bytes, (bytes, bytearray))
-            else xml_bytes
-        )
-        root = ET.fromstring(text)
-    except ET.ParseError:
+        parser = ET.XMLParser()
+        expat_parser = getattr(parser, "parser", None)
+        if expat_parser is not None:
+            def _forbid_entity(*_args: object) -> None:
+                raise ValueError("XML entity declarations are disallowed")
+            expat_parser.EntityDeclHandler = _forbid_entity
+        root = ET.fromstring(raw_bytes, parser=parser)
+    except (ET.ParseError, ValueError):
         return None
 
     xaddrs: list[str] = []
@@ -263,6 +286,13 @@ def parse_onvif_probe_match(
             scopes.extend(tok for tok in elem.text.split() if tok)
 
     if not found_match and not xaddrs and not types:
+        return None
+
+    # UDP 3702 is shared with WSD printers and Windows Function Discovery;
+    # require explicit ONVIF / NetworkVideoTransmitter evidence before treating
+    # a responder as an IP camera.
+    evidence_blob = " ".join((*types, *scopes, *xaddrs)).lower()
+    if not any(n in evidence_blob for n in _ONVIF_EVIDENCE_NEEDLES):
         return None
 
     scopes_tuple = tuple(dict.fromkeys(scopes))
@@ -413,14 +443,14 @@ def assess_lan_host_camera(
             reasons.append("ONVIF WS-Discovery (NetworkVideoTransmitter)")
 
     if open_ports:
-        reasons.append(f"camera ports open: {_format_port_list(open_ports)}")
+        strong_ports = tuple(p for p in open_ports if p in _STRONG_CAMERA_PORTS)
+    else:
+        strong_ports = ()
 
     vendor_blob = " ".join(
         filter(None, (host.vendor_raw, host.vendor))
-    ).lower()
-    if host.device_class == "camera" or any(
-        n in vendor_blob for n in _CAMERA_VENDOR_NEEDLES
-    ):
+    )
+    if host.device_class == "camera" or is_camera_vendor(vendor_blob):
         has_vendor_or_banner = True
         reasons.append(f"camera vendor OUI ({host.vendor or host.vendor_raw})")
 
@@ -444,6 +474,12 @@ def assess_lan_host_camera(
     if "camera" in bonjour_blob or "rtsp" in bonjour_blob or "onvif" in bonjour_blob:
         has_vendor_or_banner = True
         reasons.append("Bonjour camera/stream service")
+
+    # Generic port 8000 alone (common HTTP dev/admin port) does not trigger a
+    # finding unless corroborated by a strong camera port, ONVIF, or camera
+    # vendor/UPnP/Bonjour/hostname evidence.
+    if open_ports and (strong_ports or onvif is not None or has_vendor_or_banner):
+        reasons.append(f"camera ports open: {_format_port_list(open_ports)}")
 
     if not reasons:
         return None
@@ -527,8 +563,8 @@ async def _collect_lan_hosts(duration_s: float) -> tuple[list[LANHost], str | No
         conn = _backend.get_wifi_backend()().get_connection()
     except Exception as exc:  # noqa: BLE001
         return [], f"LAN unavailable: {exc}"
-    if conn is None or not conn.router_ip:
-        return [], "LAN unavailable: not associated to a Wi-Fi network"
+    if conn is None or not conn.router_ip or not conn.ip_address:
+        return [], "LAN unavailable: not associated to an IPv4 Wi-Fi network"
 
     poller = LANInventoryPoller(
         connection_provider=lambda: conn,
@@ -554,6 +590,12 @@ async def _collect_lan_hosts(duration_s: float) -> tuple[list[LANHost], str | No
         except Exception:  # noqa: BLE001
             pass
     if timed_out and not hosts:
+        partial = list(getattr(poller, "_state", {}).values())
+        if partial:
+            return (
+                partial,
+                f"LAN sweep timed out after {duration_s:g}s (inspected {len(partial)} partial host(s))",
+            )
         return (
             [],
             f"LAN sweep timed out after {duration_s:g}s — re-run with a larger --duration",

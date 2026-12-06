@@ -1060,6 +1060,7 @@ CI 在 macos-latest × Python 3.11 / 3.12 / 3.13 上对每次 push 与 PR
 | `test_zh_catalog_has_no_duplicate_keys` | AST 扫描 `i18n._ZH` 字典字面量 key | 防止 Python 字典重复 key 静默覆盖（如 `"(none)"` 变 `"（无参数）"`） |
 | `test_run_with_splash_dumb_term_falls_back_to_tier_c` | `TERM=dumb` 且 `force_terminal=True` | 防止 dumb 终端误入 Rich Live 导致空输出，强制回退 Tier C |
 | `test_camera_checkup.py`（ONVIF XML、LAN 摄像头评估、Wi-Fi 偷拍 AP、`checkup` CLI） | 合成 ONVIF SOAP ProbeMatches XML、`LANHost` 样本、`ScanResult` 偷拍热点/近距离隐藏 SSID 样本与 monkeypatch `run_room_checkup` | 验证 ONVIF 容错解析、`high`/`medium` 证据分级、扩展摄像头 OUI 分类，以及 `diting checkup` 的 JSON/CLI/退出码契约 |
+| `test_round1_reliability.py`（配对 TUI 启动、OUI 精度、WSD/XML 防护、8000 端口防误报、CLI JSON 错误契约、线程安全与 WS 退避） | 模拟已配对 `DitingApp`、常规厂商 OUI / WSD 打印机 / XXE 样本、多线程压力测试、HTTP 429 WS 握手与并发 flush | 回归守卫配对 TUI 启动崩溃、OUI/WSD 零误报、XML 实体炸弹防护、`FamiliarityStore` 线程安全、WS 指数退避、`_seen_ids` 过期回收与 CLI 契约 |
 
 ---
 

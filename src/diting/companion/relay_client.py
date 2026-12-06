@@ -114,6 +114,7 @@ class RelayClient:
         self._delete_transport = delete_transport
         self._max = max_queue
         self._lock = threading.Lock()
+        self._flush_lock = threading.Lock()
         self._queue: deque[tuple[dict[str, Any], str | None, str | None]] = deque()
         self._silent_ids: set[int] = set()
         self._dropped = 0
@@ -279,7 +280,19 @@ class RelayClient:
         when ``max_batch`` is a positive int — this call has sent that many
         envelopes. Permanent 4xx poison-pill rejections (400/404/413/422) drop
         the offending head envelope instead of head-of-line blocking later
-        envelopes. Thread-safe with concurrent :meth:`enqueue` calls."""
+        envelopes. Thread-safe with concurrent :meth:`enqueue` calls; a second
+        concurrent ``flush()`` skips cleanly rather than double-POSTing."""
+        if not self._flush_lock.acquire(blocking=False):
+            with self._lock:
+                return FlushReport(
+                    sent=0, pending=len(self._queue), dropped=self._dropped
+                )
+        try:
+            return self._flush_locked(max_batch=max_batch)
+        finally:
+            self._flush_lock.release()
+
+    def _flush_locked(self, max_batch: int | None = None) -> FlushReport:
         with self._lock:
             attempted = bool(self._queue)
         sent = 0

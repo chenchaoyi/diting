@@ -6441,13 +6441,13 @@ class DitingApp(App):
         except Exception:
             self._companion_sink = None
         if self._companion_sink is not None:
-            if self._familiarity is not None:
-                self._companion_sink.set_familiarity(self._familiarity)
+            if self._familiarity_store is not None:
+                self._companion_sink.set_familiarity(self._familiarity_store)
             self._event_logger.set_observer(self._companion_sink.offer)
             self._camera_driver = _companion_runtime.make_camera_driver(
                 self._companion_sink,
                 on_feedback=_companion_runtime.make_feedback_handler(
-                    self._familiarity
+                    self._familiarity_store
                 ),
             )
         # Session header — written immediately so any subsequent
@@ -6775,8 +6775,8 @@ class DitingApp(App):
         except Exception:
             sink = None
         self._companion_sink = sink
-        if sink is not None and self._familiarity is not None:
-            sink.set_familiarity(self._familiarity)
+        if sink is not None and self._familiarity_store is not None:
+            sink.set_familiarity(self._familiarity_store)
         self._event_logger.set_observer(sink.offer if sink is not None else None)
         if sink is not None and self._companion_flush_timer is None:
             self._companion_flush_timer = self.set_interval(
@@ -6797,7 +6797,7 @@ class DitingApp(App):
             _companion_runtime.make_camera_driver(
                 sink,
                 on_feedback=_companion_runtime.make_feedback_handler(
-                    self._familiarity
+                    self._familiarity_store
                 ),
             )
             if sink is not None else None
@@ -6813,7 +6813,7 @@ class DitingApp(App):
         if sink is None:
             return
         if sink.client.pending:
-            await asyncio.to_thread(sink.flush)
+            await asyncio.to_thread(sink.flush, 16)
         self.sub_title = self._build_subtitle()
 
     async def _companion_camera_tick(self) -> None:
@@ -6832,7 +6832,7 @@ class DitingApp(App):
                     await asyncio.to_thread(driver.stop, "camera disabled")
                 except Exception:
                     pass
-            if self._familiarity is None:
+            if self._familiarity_store is None:
                 return
             import time as _time
             now_mono = _time.monotonic()
@@ -6845,7 +6845,7 @@ class DitingApp(App):
             driver = _companion_runtime.make_camera_driver(
                 sink,
                 on_feedback=_companion_runtime.make_feedback_handler(
-                    self._familiarity
+                    self._familiarity_store
                 ),
             )
             self._camera_driver = driver
@@ -6865,10 +6865,11 @@ class DitingApp(App):
             except Exception:
                 pass
             self._camera_driver = None
-        # Best-effort final drain so a clean quit isn't lossy.
+        # Best-effort bounded final drain so a clean quit isn't lossy and
+        # never freezes for minutes against a slow relay.
         if self._companion_sink is not None:
             try:
-                self._companion_sink.flush()
+                self._companion_sink.flush(max_batch=8)
             except Exception:
                 pass
         # Flush + close the JSONL log on TUI exit so the file is
