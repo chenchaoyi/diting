@@ -168,6 +168,7 @@ class CompanionSink:
             envelope,
             category=category,
             summary=summary,
+            silent=silent,
         )
 
     def set_familiarity(self, store: Any) -> None:

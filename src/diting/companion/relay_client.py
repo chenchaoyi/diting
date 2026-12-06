@@ -41,6 +41,7 @@ _RETRYABLE_CLIENT_ERRORS = frozenset({401, 403, 408, 429})
 
 DEFAULT_MAX_QUEUE = 1000
 CATEGORY_HEADER = "X-Diting-Category"
+SILENT_HEADER = "X-Diting-Silent"
 # Cloudflare's browser-integrity check rejects the default
 # "Python-urllib" User-Agent with HTTP 403 (error 1010); send an explicit
 # client UA so the relay (a CF Worker) accepts producer POSTs.
@@ -114,8 +115,29 @@ class RelayClient:
         self._max = max_queue
         self._lock = threading.Lock()
         self._queue: deque[tuple[dict[str, Any], str | None, str | None]] = deque()
+        self._silent_ids: set[int] = set()
         self._dropped = 0
         self._consecutive_failures = 0
+
+    @property
+    def uses_default_transport(self) -> bool:
+        return self._get_transport is urllib_get_transport
+
+    def ws_url(self, role: str = "desktop") -> str:
+        base = self._base
+        if base.startswith("https://"):
+            ws_base = "wss://" + base[len("https://") :]
+        elif base.startswith("http://"):
+            ws_base = "ws://" + base[len("http://") :]
+        else:
+            ws_base = base
+        return f"{ws_base}/v1/channel/{quote(self._channel, safe='')}/ws?role={quote(role, safe='')}"
+
+    def auth_headers(self) -> dict[str, str]:
+        return {
+            "authorization": f"Bearer {self._token}",
+            "user-agent": USER_AGENT,
+        }
 
     @property
     def pending(self) -> int:
@@ -143,11 +165,15 @@ class RelayClient:
         *,
         category: str | None = None,
         summary: str | None = None,
+        silent: bool = False,
     ) -> None:
         with self._lock:
             if len(self._queue) >= self._max:
-                self._queue.popleft()  # drop oldest — bounded, never silent
+                evicted = self._queue.popleft()  # drop oldest — bounded, never silent
+                self._silent_ids.discard(id(evicted[0]))
                 self._dropped += 1
+            if silent:
+                self._silent_ids.add(id(envelope))
             self._queue.append((envelope, category, summary))
 
     def delete_channel(self) -> bool:
@@ -219,18 +245,26 @@ class RelayClient:
         body = json.dumps(envelope, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         return self._transport(f"{self._url()}/media", headers, body)
 
-    def _post(self, envelope: dict[str, Any], category: str | None, summary: str | None) -> int:
+    def _post(
+        self,
+        envelope: dict[str, Any],
+        category: str | None,
+        summary: str | None,
+        silent: bool = False,
+    ) -> int:
         headers = {
             "authorization": f"Bearer {self._token}",
             "content-type": "application/json",
             "user-agent": USER_AGENT,
         }
-        if category:
+        if silent:
+            headers[SILENT_HEADER] = "1"
+        if category and not silent:
             headers[CATEGORY_HEADER] = category
         # The cleartext summary rides as a `push` sibling of the envelope;
         # the relay strips it before storing and shows it on the doorbell.
         payload: dict[str, Any] = envelope
-        if summary or category:
+        if not silent and (summary or category):
             push: dict[str, str] = {}
             if summary:
                 push["body"] = summary
@@ -257,12 +291,14 @@ class RelayClient:
                 if not self._queue:
                     break
                 head = self._queue[0]
+                is_silent = id(head[0]) in self._silent_ids
             envelope, category, summary = head
-            status = self._post(envelope, category, summary)
+            status = self._post(envelope, category, summary, is_silent)
             if 200 <= status < 300:
                 with self._lock:
                     if self._queue and self._queue[0] is head:
                         self._queue.popleft()
+                    self._silent_ids.discard(id(envelope))
                 sent += 1
             elif 400 <= status < 500 and status not in _RETRYABLE_CLIENT_ERRORS:
                 # Permanent client error (malformed/oversized envelope): drop
@@ -275,6 +311,7 @@ class RelayClient:
                 with self._lock:
                     if self._queue and self._queue[0] is head:
                         self._queue.popleft()
+                    self._silent_ids.discard(id(envelope))
                     self._dropped += 1
             else:
                 retryable_failure = True

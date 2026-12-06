@@ -55,17 +55,22 @@ async function providerJwt(env) {
 /** Doorbell payload. `detail` (optional, cleartext) is a short
  * human-readable summary of the event composed by the producer — shown
  * directly so the notification is useful at a glance. When absent the
- * push falls back to a coarse "New {category} activity". The full event
- * still rides the E2E-encrypted envelope the relay never reads. */
-export function buildPushPayload(channel, category, detail) {
+ * push falls back to a coarse "New {category} activity". `mutable-content: 1`
+ * lets an iOS Notification Service Extension decrypt the real event locally
+ * on the device before lock-screen display. The full event still rides the
+ * E2E-encrypted envelope the relay never reads. */
+export function buildPushPayload(channel, category, detail, opts = {}) {
   const data = { ch: channel };
   if (category) data.c = category;
+  if (Number.isInteger(opts.seq) && opts.seq >= 1) data.seq = opts.seq;
   const body = detail || (category ? `New ${category} activity` : "New activity");
+  const timeSensitive = Boolean(opts.critical) || category === "insight";
   return {
     aps: {
       alert: { title: "diting", body },
       sound: "default",
-      "interruption-level": "active",
+      "mutable-content": 1,
+      "interruption-level": timeSensitive ? "time-sensitive" : "active",
     },
     ...data,
   };

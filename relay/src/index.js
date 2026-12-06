@@ -8,6 +8,9 @@
 
 import { bearer, timingSafeEqual, tokenHash } from "./auth.js";
 import { buildPushPayload, isValidDeviceToken, sendPush } from "./apns.js";
+import { ChannelHub } from "./channel_hub.js";
+
+export { ChannelHub };
 
 // Must track the desktop's SUPPORTED_VERSIONS (companion-protocol
 // version.py): {1,2,3}. v2 added the `insight` event, v3 the non-event
@@ -146,6 +149,44 @@ async function authorizeExisting(env, channelId, request) {
   return row;
 }
 
+function getChannelHub(env, channelId) {
+  if (!env.CHANNEL_HUB) return null;
+  const id = env.CHANNEL_HUB.idFromName(channelId);
+  return env.CHANNEL_HUB.get(id);
+}
+
+async function listPushDevices(env, channelId, legacyRow) {
+  try {
+    const { results } = await env.DB.prepare(
+      "SELECT token, sandbox FROM push_devices WHERE channel=?",
+    )
+      .bind(channelId)
+      .all();
+    if (results && results.length > 0) {
+      return results.map((r) => ({ token: r.token, sandbox: !!r.sandbox }));
+    }
+  } catch {
+    // Graceful fallback if table not yet migrated in a minimal unit test.
+  }
+  if (legacyRow && legacyRow.apns_token) {
+    return [{ token: legacyRow.apns_token, sandbox: !!legacyRow.apns_sandbox }];
+  }
+  return [];
+}
+
+async function pruneStalePushToken(env, channelId, token) {
+  try {
+    await env.DB.prepare("DELETE FROM push_devices WHERE channel=? AND token=?")
+      .bind(channelId, token)
+      .run();
+  } catch {}
+  await env.DB.prepare(
+    "UPDATE channels SET apns_token = NULL WHERE channel = ? AND apns_token = ?",
+  )
+    .bind(channelId, token)
+    .run();
+}
+
 async function handleStore(env, ctx, channelId, request) {
   const body = await readJsonWithLimit(request, MAX_BODY_BYTES);
   // A cleartext push summary may ride alongside the sealed envelope as a
@@ -165,26 +206,37 @@ async function handleStore(env, ctx, channelId, request) {
     .bind(channelId, envelope.seq, envelope.ts, JSON.stringify(envelope), nowSec() + ttl)
     .run();
 
-  // Ring the doorbell only when a NEW envelope landed (idempotent retries
-  // insert 0 rows and must not fire duplicate notifications).
+  // Ring the doorbell + fan out over live WebSockets only when a NEW envelope
+  // landed (idempotent retries insert 0 rows and must not fire duplicates).
   const inserted = (insertRes?.meta?.changes ?? 0) > 0;
-  if (inserted && row.apns_token) {
+  if (inserted) {
+    const hub = getChannelHub(env, channelId);
+    if (hub) {
+      ctx.waitUntil(hub.broadcast("event", envelope, "mobile").catch(() => 0));
+    }
+    const silent =
+      request.headers.get("x-diting-silent") === "1" || Boolean(push && push.silent);
     const hint = (push && push.category) || request.headers.get("x-diting-category");
     const category = CATEGORIES.has(hint) ? hint : undefined;
     const detail = push && typeof push.body === "string" ? push.body : undefined;
-    const payload = buildPushPayload(channelId, category, detail);
-    const token = row.apns_token;
-    ctx.waitUntil(
-      sendPush(env, token, !!row.apns_sandbox, payload).then((res) => {
-        if (res && res.stale) {
-          return env.DB.prepare(
-            "UPDATE channels SET apns_token = NULL WHERE channel = ? AND apns_token = ?",
-          )
-            .bind(channelId, token)
-            .run();
-        }
-      }),
-    );
+    const devices = silent ? [] : await listPushDevices(env, channelId, row);
+    if (devices.length > 0) {
+      const payload = buildPushPayload(channelId, category, detail, {
+        seq: envelope.seq,
+        critical: Boolean(push && push.critical),
+      });
+      ctx.waitUntil(
+        Promise.allSettled(
+          devices.map((dev) =>
+            sendPush(env, dev.token, dev.sandbox, payload).then((res) => {
+              if (res && res.stale) {
+                return pruneStalePushToken(env, channelId, dev.token);
+              }
+            }),
+          ),
+        ),
+      );
+    }
   }
   return json({ ok: true, seq: envelope.seq });
 }
@@ -236,8 +288,17 @@ async function handlePresence(env, channelId, request) {
   )
     .bind(channelId, cutoff)
     .first();
+  let wsActive = 0;
+  const hub = getChannelHub(env, channelId);
+  if (hub) {
+    try {
+      wsActive = (await hub.activeCount("mobile")) || 0;
+    } catch {}
+  }
+  const pollActive = (row && row.n) || 0;
   return json({
-    active: (row && row.n) || 0,
+    active: Math.max(pollActive, wsActive),
+    ws_active: wsActive,
     ttl_s: PRESENCE_TTL_SECONDS,
     as_of: new Date(now * 1000).toISOString(),
   });
@@ -249,22 +310,51 @@ async function handleRegisterApns(env, channelId, request) {
     throw new HttpError(400, "invalid apns 'token'");
   }
   await authorizeOrBind(env, channelId, request);
+  const sandbox = body.sandbox ? 1 : 0;
+  const now = nowSec();
   await env.DB.prepare(
     "UPDATE channels SET apns_token=?, apns_sandbox=? WHERE channel=?",
   )
-    .bind(body.token, body.sandbox ? 1 : 0, channelId)
+    .bind(body.token, sandbox, channelId)
     .run();
+  try {
+    await env.DB.prepare(
+      "INSERT INTO push_devices (channel, token, sandbox, updated) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT(channel, token) DO UPDATE SET sandbox=excluded.sandbox, updated=excluded.updated",
+    )
+      .bind(channelId, body.token, sandbox, now)
+      .run();
+  } catch {}
   return json({ ok: true });
 }
 
-async function handleUnpair(env, channelId, request) {
+async function handleUnpair(env, ctx, channelId, request) {
   await authorizeExisting(env, channelId, request);
   await env.DB.prepare("DELETE FROM envelopes WHERE channel=?").bind(channelId).run();
   await env.DB.prepare("DELETE FROM commands WHERE channel=?").bind(channelId).run();
   await env.DB.prepare("DELETE FROM media WHERE channel=?").bind(channelId).run();
   await env.DB.prepare("DELETE FROM presence WHERE channel=?").bind(channelId).run();
+  try {
+    await env.DB.prepare("DELETE FROM push_devices WHERE channel=?").bind(channelId).run();
+  } catch {}
   await env.DB.prepare("DELETE FROM channels WHERE channel=?").bind(channelId).run();
+  const hub = getChannelHub(env, channelId);
+  if (hub) {
+    ctx.waitUntil(hub.closeAll("channel unpaired").catch(() => 0));
+  }
   return json({ ok: true });
+}
+
+async function handleWebSocket(env, channelId, request) {
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+    throw new HttpError(426, "expected websocket upgrade");
+  }
+  await authorizeOrBind(env, channelId, request);
+  const hub = getChannelHub(env, channelId);
+  if (!hub) {
+    throw new HttpError(503, "realtime hub unavailable");
+  }
+  return hub.fetch(request);
 }
 
 // Store one sealed envelope onto a short-lived queue (commands or media).
@@ -274,7 +364,7 @@ async function handleUnpair(env, channelId, request) {
 //   a viewer never falls behind or replays stale frames).
 // - `commands`: purges expired rows and overwrites sequence collisions so
 //   a restarted client reusing seq is never silently swallowed.
-async function handleQueueStore(env, table, ttl, maxBytes, channelId, request) {
+async function handleQueueStore(env, ctx, table, ttl, maxBytes, channelId, request) {
   if (!QUEUE_TABLES.has(table)) throw new HttpError(404, "not found");
   const envelope = await readJsonWithLimit(request, maxBytes);
   validateEnvelope(envelope, channelId);
@@ -300,6 +390,12 @@ async function handleQueueStore(env, table, ttl, maxBytes, channelId, request) {
           "ON CONFLICT(channel, seq) DO UPDATE SET ts=excluded.ts, body=excluded.body, expiry=excluded.expiry",
       ).bind(channelId, envelope.seq, envelope.ts, raw, expiry),
     ]);
+  }
+  const hub = getChannelHub(env, channelId);
+  if (hub) {
+    const kind = table === "media" ? "media" : "command";
+    const targetRole = table === "media" ? "mobile" : "desktop";
+    ctx.waitUntil(hub.broadcast(kind, envelope, targetRole).catch(() => 0));
   }
   return json({ ok: true, seq: envelope.seq });
 }
@@ -339,8 +435,11 @@ async function route(request, env, ctx) {
   if (!sub) {
     if (request.method === "POST") return handleStore(env, ctx, channelId, request);
     if (request.method === "GET") return handlePull(env, channelId, url, request);
-    if (request.method === "DELETE") return handleUnpair(env, channelId, request);
+    if (request.method === "DELETE") return handleUnpair(env, ctx, channelId, request);
     throw new HttpError(405, "method not allowed");
+  }
+  if (sub === "ws" && request.method === "GET") {
+    return handleWebSocket(env, channelId, request);
   }
   if (sub === "apns" && request.method === "POST") {
     return handleRegisterApns(env, channelId, request);
@@ -355,6 +454,7 @@ async function route(request, env, ctx) {
     if (request.method === "POST") {
       return handleQueueStore(
         env,
+        ctx,
         "commands",
         COMMAND_TTL_SECONDS,
         MAX_BODY_BYTES,
@@ -371,6 +471,7 @@ async function route(request, env, ctx) {
     if (request.method === "POST") {
       return handleQueueStore(
         env,
+        ctx,
         "media",
         MEDIA_TTL_SECONDS,
         MAX_MEDIA_BODY_BYTES,
