@@ -242,14 +242,14 @@ class SessionStore:
     def _spawn(argv: list[str], stderr_path: Path) -> int:
         # Detached: own process group (survives the parent's exit), no stdin,
         # JSONL goes to --out so stdout is discarded, stderr to a logfile.
-        errf = open(stderr_path, "ab")
-        proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=errf,
-            start_new_session=True,
-        )
+        with open(stderr_path, "ab") as errf:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=errf,
+                start_new_session=True,
+            )
         return proc.pid
 
     def stop(self, name: str) -> str:
@@ -286,5 +286,7 @@ class SessionStore:
         path = Path(rec["capture_path"])
         if not path.is_file():
             return []
+        if n <= 0:
+            return []
         lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
-        return lines[-n:] if n > 0 else lines
+        return lines[-n:]

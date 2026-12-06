@@ -17,6 +17,7 @@ needed them.
 """
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -49,9 +50,9 @@ def _bonjour_has(host: "LANHost", needles: tuple[str, ...]) -> bool:
 
 _CAMERA_VENDOR_NEEDLES: tuple[str, ...] = (
     "hikvision",
-    "dahua",
+    "zhejiang dahua",
+    "dahua technology",
     "axis communications",
-    "tapo",
     "imou",
     "reolink",
     "ezviz",
@@ -61,14 +62,30 @@ _CAMERA_VENDOR_NEEDLES: tuple[str, ...] = (
     "wyze",
     "eufy",
     "foscam",
-    "arlo",
-    "ring",
-    "blink",
-    "xiaoyi",
-    "yi technology",
+    "arlo technology",
+    "arlo technologies",
+    "ring llc",
+    "blink by amazon",
+    "shanghai xiaoyi",
+    "xiaoyi technology",
     "hisilicon",
     "ingenic",
 )
+
+# Word-boundary regex prevents substring false positives across the 33k-vendor
+# IEEE OUI registry (e.g. "Engineering LLC" matching "ring llc", or "Ingenico"
+# payment terminals matching "ingenic").
+_CAMERA_VENDOR_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(n) for n in _CAMERA_VENDOR_NEEDLES) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_camera_vendor(vendor_text: str | None) -> bool:
+    """True iff ``vendor_text`` matches a known IP-camera / camera-SoC OUI."""
+    if not vendor_text:
+        return False
+    return _CAMERA_VENDOR_RE.search(vendor_text) is not None
 
 _SMART_HOME_VENDOR_NEEDLES: tuple[str, ...] = (
     "tuya",
@@ -307,7 +324,7 @@ _RULES: tuple[Rule, ...] = (
     # Cameras — strong vendor signal + sometimes UPnP server header
     # carrying "Hikvision-Webs".
     (
-        lambda h: _has_any(_lower(h.vendor_raw), _CAMERA_VENDOR_NEEDLES),
+        lambda h: is_camera_vendor(h.vendor_raw),
         "camera",
     ),
     (

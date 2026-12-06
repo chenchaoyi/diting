@@ -124,7 +124,7 @@ class CameraSessionDriver:
         self._lock = threading.RLock()
         self._active = False
         self._last_seen: datetime | None = None
-        self._seen_ids: set[str] = set()
+        self._seen_ids: dict[str, datetime] = {}
         self._frame_seq = 0
         self._stream: _Stream | None = None
         self._pump: threading.Thread | None = None
@@ -187,6 +187,11 @@ class CameraSessionDriver:
             log.warning("remote-camera: failed to emit audit event", exc_info=True)
 
     def _handle(self, cmd: dict[str, Any], now: datetime) -> None:
+        # Evict expired command IDs so long-running daemons stay bounded.
+        if self._seen_ids:
+            expired = [cid for cid, seen_exp in self._seen_ids.items() if seen_exp < now]
+            for cid in expired:
+                del self._seen_ids[cid]
         cmd_id = cmd.get("cmd_id")
         name = cmd.get("cmd")
         if not isinstance(cmd_id, str) or cmd_id in self._seen_ids:
@@ -194,7 +199,7 @@ class CameraSessionDriver:
         exp = _parse_exp(cmd.get("exp"))
         if exp is None or exp < now:
             return  # stale / unparseable — ignore
-        self._seen_ids.add(cmd_id)
+        self._seen_ids[cmd_id] = exp
         if name in FEEDBACK_COMMANDS:
             if self._on_command is not None:
                 try:

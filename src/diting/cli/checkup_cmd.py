@@ -74,33 +74,46 @@ def _print_report_human(report: CheckupReport) -> None:
     )
 
 
+def _usage_error(msg: str, *, json_mode: bool) -> None:
+    if json_mode:
+        print(json.dumps({"error": msg, "code": 2}, ensure_ascii=False), file=sys.stderr)
+    else:
+        print(msg, file=sys.stderr)
+    sys.exit(2)
+
+
 def _run_checkup(args: list[str] | None = None) -> None:
     rest = list(args or [])
     if "--help" in rest or "-h" in rest:
         print(_render_help("checkup"), end="")
         return
 
-    json_mode = False
+    json_mode = "--json" in rest
     include_ports = True
     include_wifi = True
     duration_s = 20.0
+
+    # Catch trailing `--duration` missing its value before `_arg_value` pops it.
+    if rest and rest[-1] == "--duration":
+        _usage_error(
+            t("checkup: invalid --duration {val!r}", val=""),
+            json_mode=json_mode,
+        )
 
     raw_dur = _arg_value(rest, "--duration")
     if raw_dur is not None:
         try:
             duration_s = _parse_duration_seconds(raw_dur)
         except ValueError:
-            print(
+            _usage_error(
                 t("checkup: invalid --duration {val!r}", val=raw_dur),
-                file=sys.stderr,
+                json_mode=json_mode,
             )
-            sys.exit(2)
         if duration_s <= 0:
-            print(
+            _usage_error(
                 t("checkup: --duration must be positive"),
-                file=sys.stderr,
+                json_mode=json_mode,
             )
-            sys.exit(2)
 
     for token in rest:
         if token == "--json":
@@ -110,11 +123,10 @@ def _run_checkup(args: list[str] | None = None) -> None:
         elif token == "--no-wifi":
             include_wifi = False
         else:
-            print(
+            _usage_error(
                 t("checkup: unknown option {opt!r}", opt=token),
-                file=sys.stderr,
+                json_mode=json_mode,
             )
-            sys.exit(2)
 
     report = asyncio.run(
         run_room_checkup(

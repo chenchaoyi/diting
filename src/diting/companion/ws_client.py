@@ -16,6 +16,7 @@ import json
 import os
 import ssl
 import struct
+import time
 from typing import Any, Callable
 from urllib.parse import urlparse
 
@@ -131,7 +132,9 @@ async def run_ws_session(
 
         status_line = await asyncio.wait_for(reader.readline(), timeout=connect_timeout)
         if b" 101 " not in status_line:
-            return
+            raise ConnectionError(
+                f"WebSocket handshake rejected: {status_line.decode('latin-1', errors='replace').strip()}"
+            )
         resp_headers: dict[str, str] = {}
         while True:
             line = await asyncio.wait_for(reader.readline(), timeout=connect_timeout)
@@ -141,7 +144,7 @@ async def run_ws_session(
                 hk, hv = line.decode("latin-1").split(":", 1)
                 resp_headers[hk.strip().lower()] = hv.strip()
         if resp_headers.get("sec-websocket-accept") != compute_accept_key(sec_key):
-            return
+            raise ConnectionError("WebSocket handshake Sec-WebSocket-Accept mismatch")
 
         while True:
             try:
@@ -149,7 +152,7 @@ async def run_ws_session(
             except asyncio.TimeoutError:
                 ping_body = json.dumps({"type": "ping"}).encode("utf-8")
                 writer.write(encode_client_frame(OP_TEXT, ping_body))
-                await writer.drain()
+                await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
                 continue
             if frame is None:
                 return
@@ -187,13 +190,16 @@ async def ws_wake_loop(
     *,
     min_backoff_s: float = 2.0,
     max_backoff_s: float = 60.0,
+    stable_session_s: float = 15.0,
 ) -> None:
     """Persistent reconnecting WebSocket wake loop with exponential backoff."""
     backoff = min_backoff_s
     while True:
+        started = time.monotonic()
         try:
             await run_ws_session(ws_url, headers, on_message)
-            backoff = min_backoff_s
+            if time.monotonic() - started >= stable_session_s:
+                backoff = min_backoff_s
         except asyncio.CancelledError:
             raise
         except Exception:

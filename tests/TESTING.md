@@ -1098,6 +1098,7 @@ When deleting / merging tests:
 | `test_zh_catalog_has_no_duplicate_keys` | AST scan of `i18n._ZH` literal keys | Regression guard against silent dict-key overwrites (e.g. `"(none)"` → `"（无参数）"`) |
 | `test_run_with_splash_dumb_term_falls_back_to_tier_c` | `TERM=dumb` with `force_terminal=True` | Regression guard ensuring dumb terminals take Tier C instead of emitting empty Rich output |
 | `test_camera_checkup.py` (ONVIF XML, LAN camera scoring, Wi-Fi spy-cam AP, CLI `checkup`) | Synthetic ONVIF SOAP ProbeMatches XML, `LANHost` fixtures, `ScanResult` spy-cam / hidden AP fixtures, monkeypatched `run_room_checkup` | Verifies fail-soft ONVIF parsing, honest `high`/`medium` confidence evidence, expanded camera OUI classification, and `diting checkup` JSON/CLI/exit-code contract |
+| `test_round1_reliability.py` (Paired TUI smoke, OUI precision, WSD/XML guard, port-8000 guard, CLI JSON errors, `FamiliarityStore` concurrency, WS backoff, `CameraSessionDriver` TTL, `RelayClient` flush lock, `tail_lines(0)`) | Synthetic paired `DitingApp`, benign OUI + WSD printer + XXE XML fixtures, multi-threaded store stress, mock HTTP 429 WS handshake, concurrent flushers | Regression guard for paired TUI startup crash, zero OUI/WSD camera false positives, DTD/entity defense, thread safety, WS backoff, bounded memory, and CLI contracts |
 
 ---
 

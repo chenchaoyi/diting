@@ -21,6 +21,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -256,6 +257,7 @@ class FamiliarityStore:
 
     def __init__(self, path: Path | str) -> None:
         self._path = Path(path)
+        self._lock = threading.RLock()
         self._records: dict[str, _Record] = {}
         self._salt: bytes | None = None
         self._load()
@@ -264,9 +266,11 @@ class FamiliarityStore:
         """Compute the local salted truncated HMAC ``stable_id`` for ``key``."""
         if not key:
             return None
-        if self._salt is None:
-            self._salt = load_or_create_salt(default_salt_path(self._path))
-        return stable_id_for_key(key, salt=self._salt)
+        with self._lock:
+            if self._salt is None:
+                self._salt = load_or_create_salt(default_salt_path(self._path))
+            salt = self._salt
+        return stable_id_for_key(key, salt=salt)
 
     # ---- read (fail-soft) ----
 
@@ -296,32 +300,34 @@ class FamiliarityStore:
         if key is None:
             return None
         now = _aware(now)
-        rec = self._records.get(key)
-        cls = _classify(rec, now)
-        day = now.date().isoformat()
-        ts = now.isoformat()
-        if rec is None:
-            self._records[key] = _Record(
-                kind=kind, first_seen_ever=ts, last_seen=ts,
-                total_sightings=1, days={day},
-            )
-        else:
-            rec.last_seen = ts
-            rec.total_sightings += 1
-            rec.days.add(day)
-        return cls
+        with self._lock:
+            rec = self._records.get(key)
+            cls = _classify(rec, now)
+            day = now.date().isoformat()
+            ts = now.isoformat()
+            if rec is None:
+                self._records[key] = _Record(
+                    kind=kind, first_seen_ever=ts, last_seen=ts,
+                    total_sightings=1, days={day},
+                )
+            else:
+                rec.last_seen = ts
+                rec.total_sightings += 1
+                rec.days.add(day)
+            return cls
 
     def observe_left(self, key: str | None, dwell_s: float) -> None:
         """Fold an observed dwell (seen→left span) into the entity's EWMA."""
-        if key is None:
+        if key is None or dwell_s < 0:
             return
-        rec = self._records.get(key)
-        if rec is None or dwell_s < 0:
-            return
-        rec.dwell_ewma_s = (
-            dwell_s if rec.dwell_ewma_s is None
-            else 0.3 * dwell_s + 0.7 * rec.dwell_ewma_s
-        )
+        with self._lock:
+            rec = self._records.get(key)
+            if rec is None:
+                return
+            rec.dwell_ewma_s = (
+                dwell_s if rec.dwell_ewma_s is None
+                else 0.3 * dwell_s + 0.7 * rec.dwell_ewma_s
+            )
 
     # ---- user feedback (trust / mute) ----
 
@@ -338,27 +344,29 @@ class FamiliarityStore:
         now = _aware(now) if now is not None else datetime.now().astimezone()
         ts = now.isoformat()
         day = now.date().isoformat()
-        rec = self._records.get(key)
-        if rec is None:
-            inferred_kind = kind or (key.split(":", 1)[0] if ":" in key else "entity")
-            self._records[key] = _Record(
-                kind=inferred_kind,
-                first_seen_ever=ts,
-                last_seen=ts,
-                total_sightings=1,
-                days={day},
-                trusted=True,
-            )
-        else:
-            rec.trusted = True
-            rec.last_seen = ts
-            rec.days.add(day)
+        with self._lock:
+            rec = self._records.get(key)
+            if rec is None:
+                inferred_kind = kind or (key.split(":", 1)[0] if ":" in key else "entity")
+                self._records[key] = _Record(
+                    kind=inferred_kind,
+                    first_seen_ever=ts,
+                    last_seen=ts,
+                    total_sightings=1,
+                    days={day},
+                    trusted=True,
+                )
+            else:
+                rec.trusted = True
+                rec.last_seen = ts
+                rec.days.add(day)
 
     def is_trusted(self, key: str | None) -> bool:
         if not key:
             return False
-        rec = self._records.get(key)
-        return bool(rec and rec.trusted)
+        with self._lock:
+            rec = self._records.get(key)
+            return bool(rec and rec.trusted)
 
     def mute(
         self,
@@ -373,19 +381,20 @@ class FamiliarityStore:
         now = _aware(now) if now is not None else datetime.now().astimezone()
         until = (now + timedelta(seconds=duration_s)).isoformat()
         ts = now.isoformat()
-        rec = self._records.get(key_or_code)
-        if rec is None:
-            self._records[key_or_code] = _Record(
-                kind="mute",
-                first_seen_ever=ts,
-                last_seen=ts,
-                total_sightings=0,
-                days=set(),
-                muted_until=until,
-            )
-        else:
-            rec.muted_until = until
-            rec.last_seen = ts
+        with self._lock:
+            rec = self._records.get(key_or_code)
+            if rec is None:
+                self._records[key_or_code] = _Record(
+                    kind="mute",
+                    first_seen_ever=ts,
+                    last_seen=ts,
+                    total_sightings=0,
+                    days=set(),
+                    muted_until=until,
+                )
+            else:
+                rec.muted_until = until
+                rec.last_seen = ts
 
     def is_muted(
         self,
@@ -395,10 +404,12 @@ class FamiliarityStore:
     ) -> bool:
         if not key_or_code:
             return False
-        rec = self._records.get(key_or_code)
-        if rec is None or not rec.muted_until:
-            return False
-        until = _parse(rec.muted_until)
+        with self._lock:
+            rec = self._records.get(key_or_code)
+            if rec is None or not rec.muted_until:
+                return False
+            muted_until = rec.muted_until
+        until = _parse(muted_until)
         if until is None:
             return False
         now = _aware(now) if now is not None else datetime.now().astimezone()
@@ -408,37 +419,44 @@ class FamiliarityStore:
 
     def flush(self, now: datetime | None = None) -> None:
         now = _aware(now) if now is not None else datetime.now().astimezone()
-        self._prune(now)
+        with self._lock:
+            self._prune(now)
+            payload_text = json.dumps(
+                {k: r.to_json() for k, r in self._records.items()},
+                ensure_ascii=False,
+            )
         try:
-            payload = {k: r.to_json() for k, r in self._records.items()}
             atomic_write_text(
                 self._path,
-                json.dumps(payload, ensure_ascii=False),
+                payload_text,
                 mode=0o600,
             )
         except OSError:
             pass  # best-effort persistence; never crash the monitor
 
     def _prune(self, now: datetime) -> None:
-        # Age out stale entities, then cap to the most-recently-seen.
-        cutoff = now - timedelta(days=_AGE_OUT_DAYS)
-        live = {
-            k: r for k, r in self._records.items()
-            if r.trusted or (_parse(r.last_seen) or now) >= cutoff
-        }
-        if len(live) > _MAX_ENTITIES:
-            ordered = sorted(
-                live.items(),
-                key=lambda kv: _parse(kv[1].last_seen) or now,
-                reverse=True,
-            )
-            live = dict(ordered[:_MAX_ENTITIES])
-        self._records = live
+        with self._lock:
+            # Age out stale entities, then cap to the most-recently-seen.
+            cutoff = now - timedelta(days=_AGE_OUT_DAYS)
+            live = {
+                k: r for k, r in self._records.items()
+                if r.trusted or (_parse(r.last_seen) or now) >= cutoff
+            }
+            if len(live) > _MAX_ENTITIES:
+                ordered = sorted(
+                    live.items(),
+                    key=lambda kv: _parse(kv[1].last_seen) or now,
+                    reverse=True,
+                )
+                live = dict(ordered[:_MAX_ENTITIES])
+            self._records = live
 
     # ---- introspection (tests / future phases) ----
 
     def __len__(self) -> int:
-        return len(self._records)
+        with self._lock:
+            return len(self._records)
 
     def record(self, key: str) -> _Record | None:
-        return self._records.get(key)
+        with self._lock:
+            return self._records.get(key)
