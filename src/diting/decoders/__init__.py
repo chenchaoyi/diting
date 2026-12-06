@@ -81,6 +81,10 @@ from . import apple_continuity as _apple_continuity  # noqa: E402, F401
 from . import microsoft_cdp as _microsoft_cdp  # noqa: E402, F401
 from . import ruuvi as _ruuvi  # noqa: E402, F401
 from . import xiaomi as _xiaomi  # noqa: E402, F401
+from . import mibeacon as _mibeacon  # noqa: E402, F401
+from . import fast_pair as _fast_pair  # noqa: E402, F401
+from . import bthome as _bthome  # noqa: E402, F401
+from . import matter as _matter  # noqa: E402, F401
 # Registered last: a generic recogniser that fills `mfg.*` for any vendor
 # WITHOUT a dedicated decoder above (it skips their company-ids).
 from . import manufacturer as _manufacturer  # noqa: E402, F401

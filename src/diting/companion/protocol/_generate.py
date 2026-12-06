@@ -383,6 +383,35 @@ def _ble_decoder_fixtures() -> dict[str, Any]:
             "id": "tile_tracker",
             "service_uuids": ["FEED"],
         },
+        {
+            "id": "apple_airpods_pro_2",
+            "vendor_id": 0x004C,
+            "manufacturer_hex": "4c00071901142020874903000000000000000000000000000000000000",
+        },
+        {
+            "id": "xiaomi_mibeacon_thermometer2",
+            "service_data": [["FE95", "50585b052a665544332211041002"]],
+        },
+        {
+            "id": "google_fast_pair_sony_xm5",
+            "service_data": [["FE2C", "d5bc6b"]],
+        },
+        {
+            "id": "google_fast_pair_account_filter",
+            "service_data": [["FE2C", "00501122334455"]],
+        },
+        {
+            "id": "bthome_v2_temp_humidity",
+            "service_data": [["FCD2", "40015a02ca0903bf13"]],
+        },
+        {
+            "id": "matter_commissioning",
+            "service_data": [["FFF6", "00010f0110022000"]],
+        },
+        {
+            "id": "gatt_hid_peripheral",
+            "service_uuids": ["1812"],
+        },
     ]
 
     vectors: list[dict[str, Any]] = []

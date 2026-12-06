@@ -382,6 +382,9 @@ _GATT_SERVICES_PATH = (
 _MEMBER_UUIDS_PATH = (
     Path(__file__).resolve().parent / "data" / "bluetooth_member_uuids.json"
 )
+_APPEARANCES_PATH = (
+    Path(__file__).resolve().parent / "data" / "bluetooth_appearances.json"
+)
 
 
 @functools.lru_cache(maxsize=16)
@@ -434,6 +437,23 @@ def load_member_uuids(path: Path | None = None) -> dict[str, str]:
     manufacturer-data company-ID.
     """
     return _load_uuid_table(path or _MEMBER_UUIDS_PATH)
+
+
+def load_appearances(path: Path | None = None) -> dict[int, str]:
+    """Load the bundled SIG 16-bit GATT Appearance → category/subcategory map.
+
+    Source: ``assigned_numbers/core/appearance_values.yaml``. Maps decimal
+    16-bit appearance codes (e.g. 961 → "Keyboard", 962 → "Mouse").
+    """
+    target = path or _APPEARANCES_PATH
+    raw = _load_uuid_table(target)
+    out: dict[int, str] = {}
+    for k, v in raw.items():
+        try:
+            out[int(k)] = v
+        except ValueError:
+            continue
+    return out
 
 
 # Name-pattern → vendor inference. Last-resort fallback for the
@@ -517,6 +537,34 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     (r"^Yeelight\b", "Xiaomi (Yeelight)"),
     (r"^Aqara\b", "Aqara (Lumi)"),
     (r"^Mijia\b", "Xiaomi (Mijia)"),
+    (r"^SwitchBot\b", "SwitchBot (Woan)"),
+    (r"^WoHand\b", "SwitchBot (Woan)"),
+    (r"^WoSensorTH\b", "SwitchBot (Woan)"),
+    (r"^Govee\b", "Govee"),
+    (r"^GVH\d", "Govee"),
+    (r"^Qingping\b", "Qingping"),
+    (r"^LYWSD", "Xiaomi (Mijia)"),
+    (r"^CGD[1K]|^CGG[13]", "Qingping"),
+    (r"^Nothing\b", "Nothing"),
+    (r"^Marshall\b", "Marshall"),
+    (r"^Shokz\b|^OpenRun\b|^OpenFit\b", "Shokz"),
+    (r"^Beoplay\b|^Beosound\b", "Bang & Olufsen"),
+    (r"^Sonos\b", "Sonos"),
+    (r"^Dyson\b", "Dyson"),
+    (r"^DJI[- ]", "DJI"),
+    (r"^Logi\b|^MX (Master|Keys|Anywhere|Vertical|Ergo)\b", "Logitech"),
+    (r"^Keychron\b", "Keychron"),
+    (r"^NuPhy\b", "NuPhy"),
+    (r"^HHKB\b", "PFU (HHKB)"),
+    (r"^Hue\b", "Philips Hue"),
+    (r"^Roborock\b", "Roborock"),
+    (r"^Dreame\b", "Dreame"),
+    (r"^EcoFlow\b", "EcoFlow"),
+    (r"^Amazfit\b", "Anhui Huami (Amazfit)"),
+    (r"^Zepp\b", "Anhui Huami (Zepp)"),
+    (r"^BTHome\b", "BTHome"),
+    (r"^Shelly\b", "Shelly"),
+    (r"^S[0-9a-f]{16}[CR]$", "Tesla"),
 )
 
 
@@ -557,6 +605,22 @@ _LONG_MEMBER_UUIDS: dict[str, str] = {
     "5A310100000000000000000000000000": "Anhui Huami Information Technology Co., Ltd.",
     "5A310200000000000000000000000000": "Anhui Huami Information Technology Co., Ltd.",
     "5A310300000000000000000000000000": "Anhui Huami Information Technology Co., Ltd.",
+    # SwitchBot / Woan Technology
+    "CBA20D00224D11E69FB80002A5D5C51B": "Woan Technology (SwitchBot)",
+    # Nordic Semiconductor UART Service (widely used by ESP32 / maker / IoT)
+    "6E400001B5A3F393E0A9E50E24DCCA9E": "Nordic Semiconductor ASA",
+    # Tesla Vehicle Key BLE service
+    "00000211B2D143F09B88960CEBF8B91E": "Tesla, Inc.",
+    # Oura Ring
+    "98ED0001A54111E4B6A00002A5D5C51B": "Oura Health Oy",
+    # Philips Hue
+    "932C32BD000047A2835AA8D455B859DD": "Signify (Philips Hue)",
+    # Logitech Bolt / Logi Options+
+    "00010000000010008000011F2000046D": "Logitech International SA",
+    # Sony Audio Control
+    "96CC203E506846AD9F56F11C86A42E4C": "Sony Corporation",
+    # Espressif BluFi / Provisioning
+    "021A900403824AEAFFF06625E5E20000": "Espressif Inc.",
 }
 
 
@@ -571,19 +635,16 @@ def lookup_member_vendor(
     Communications") so it sits next to manufacturer-derived vendors
     in the UI without flicker.
     """
-    if not member_uuids:
-        return None
     for s in services:
         if not isinstance(s, str):
             continue
         short = _normalize_uuid(s)
         # 16-bit shortform first (covers the bulk of SIG assignments)
-        name = member_uuids.get(short)
-        if name:
-            return name
-        # 128-bit fallback: a small handful of vendor-prefix UUIDs that
-        # SIG assigned but bluetooth_member_uuids.json doesn't carry
-        # because the file only contains 16-bit shortform keys.
+        if member_uuids:
+            name = member_uuids.get(short)
+            if name:
+                return name
+        # 128-bit fallback: curated vendor UUIDs not in the 16-bit SIG table.
         name = _LONG_MEMBER_UUIDS.get(short)
         if name:
             return name
@@ -687,13 +748,17 @@ _COMPANY_SAMSUNG = 0x0075
 
 
 def _normalize_service_uuids(obj: dict[str, Any]) -> set[str]:
-    raw = obj.get("service_uuids") or []
-    if not isinstance(raw, list):
-        return set()
     out: set[str] = set()
-    for s in raw:
-        if isinstance(s, str):
-            out.add(_normalize_uuid(s))
+    raw = obj.get("service_uuids") or []
+    if isinstance(raw, list):
+        for s in raw:
+            if isinstance(s, str):
+                out.add(_normalize_uuid(s))
+    raw_sd = obj.get("service_data")
+    if isinstance(raw_sd, dict):
+        for k in raw_sd:
+            if isinstance(k, str):
+                out.add(_normalize_uuid(k))
     return out
 
 
@@ -710,21 +775,16 @@ def _apple_nearby_info_device_class(action_byte: int) -> str | None:
         0x4: "Mac",
         0x6: "Apple TV",
         0x7: "HomePod",
+        0x8: "Vision Pro",
         0x9: "Apple Watch",
     }.get(nibble)
 
 
-# Apple Continuity protocol type-byte → human-readable label, sourced
-# from the public ``furiousMAC/continuity`` reverse-engineering. We
-# only label types whose meaning is stable across iOS versions; the
-# encrypted payload tail is ignored. Resolves the bulk of the
-# "Apple, Inc. (unknown)" rows users see in the BLE panel — Apple
-# devices broadcast Continuity packets without ever populating the
-# advertisement's local-name field, so without this map the row has
-# no name to show.
 _APPLE_CONTINUITY_TYPE: dict[int, str] = {
     0x05: "AirDrop",
+    0x06: "HomeKit",
     0x07: "AirPods",
+    0x08: "Hey Siri",
     0x09: "AirPlay target",
     0x0A: "AirPlay source",
     0x0B: "Watch pairing",
@@ -732,12 +792,6 @@ _APPLE_CONTINUITY_TYPE: dict[int, str] = {
     0x0D: "Tethering target",
     0x0E: "Tethering source",
     0x0F: "Nearby Action",
-    # 0x16 — "Proximity Pair Encrypted" / accessory proximity
-    # broadcast, observed at high density in real Mac scans
-    # (~30% of unlabelled Apple rows in the dogfood capture). The
-    # exact semantics are not fully documented but the type byte
-    # itself is stable; surface a generic label rather than
-    # leaving the row blank.
     0x16: "Apple Proximity",
 }
 
@@ -815,21 +869,19 @@ def detect_advertisement(obj: dict[str, Any]) -> tuple[str | None, str | None]:
             type_byte = mfg_bytes[2]
             if type_byte == 0x02:
                 return "iBeacon", None
+            if type_byte == 0x07:
+                from .decoders.apple_continuity import (
+                    apple_proximity_model_from_bytes,
+                )
+
+                model = apple_proximity_model_from_bytes(mfg_bytes)
+                return (model or "AirPods"), None
             if type_byte == 0x10:
                 dc = None
                 if len(mfg_bytes) >= 6:
                     dc = _apple_nearby_info_device_class(mfg_bytes[5])
                 return None, dc
             if type_byte == 0x12:
-                # Owner-paired AirTag payloads are ~25 bytes, but
-                # AirPods Pro and other Find My-capable peripherals
-                # broadcast similar-length packets when away from
-                # their owner. The cheap discriminator that holds:
-                # AirTags never broadcast a localName (privacy-by-
-                # design), while AirPods / Watches do. So if the
-                # advertisement carries a name we drop to the more
-                # general "Find My target" label rather than guessing
-                # "AirTag" and getting it wrong on AirPods Pro.
                 has_name = isinstance(obj.get("name"), str) and bool(
                     obj.get("name")
                 )
@@ -845,14 +897,41 @@ def detect_advertisement(obj: dict[str, Any]) -> tuple[str | None, str | None]:
         if company_id == _COMPANY_SAMSUNG and "FD5A" in services:
             return "SmartTag", None
 
-    # 2. Service-UUID-based detections (after manufacturer rules so a
-    #    Samsung SmartTag advertising FD5A is labelled correctly).
+    # 2. Service-UUID & service-data detections.
     if "FEAA" in services:
         return _eddystone_subtype(obj), None
     if "FEED" in services or "FEEC" in services:
         return "Tile", None
     if "FD5A" in services:
         return "Find My target", None
+    if "FE95" in services:
+        from .decoders.mibeacon import mibeacon_model_from_service_data
+
+        model = mibeacon_model_from_service_data(obj.get("service_data"))
+        return (model or "Xiaomi MiBeacon"), None
+    if "FE2C" in services:
+        from .decoders.fast_pair import fast_pair_model_from_service_data
+
+        model = fast_pair_model_from_service_data(obj.get("service_data"))
+        return (model or "Google Fast Pair"), None
+    if "FFF6" in services:
+        return "Matter device", None
+    if "FCD2" in services:
+        return "BTHome sensor", None
+    if "FD3D" in services:
+        return "SwitchBot", None
+    if "FDCD" in services:
+        return "Qingping sensor", None
+    if "FD6F" in services:
+        return "Exposure Notification", None
+    if "1812" in services:
+        return "HID peripheral", None
+    if "180D" in services:
+        return "Heart Rate monitor", None
+    if "1826" in services:
+        return "Fitness machine", None
+    if "184E" in services or "1852" in services or "1853" in services:
+        return "LE Audio", None
 
     return None, None
 

@@ -419,6 +419,181 @@
         "type": "Tile",
         "device_class": null
       }
+    },
+    {
+      "id": "apple_airpods_pro_2",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 76,
+        "manufacturer_hex": "4c00071901142020874903000000000000000000000000000000000000",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "apple_proximity.model_id": "0x1420",
+          "apple_proximity.model": "AirPods Pro 2",
+          "apple_proximity.battery_left_pct": 80,
+          "apple_proximity.battery_right_pct": 70,
+          "apple_proximity.battery_case_pct": 90,
+          "apple_proximity.charging_case": true,
+          "apple_proximity.lid_open_count": 3
+        },
+        "type": "AirPods Pro 2",
+        "device_class": null
+      }
+    },
+    {
+      "id": "xiaomi_mibeacon_thermometer2",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [],
+        "service_data": [
+          [
+            "FE95",
+            "50585b052a665544332211041002"
+          ]
+        ]
+      },
+      "expected": {
+        "decoded": {
+          "mibeacon.version": 5,
+          "mibeacon.product_id": "0x055b",
+          "mibeacon.frame_seq": 42,
+          "mibeacon.encrypted": false,
+          "mibeacon.model": "Mijia Thermometer 2 (LYWSD03MMC)",
+          "mibeacon.mac": "11:22:33:44:55:66"
+        },
+        "type": "Mijia Thermometer 2 (LYWSD03MMC)",
+        "device_class": null
+      }
+    },
+    {
+      "id": "google_fast_pair_sony_xm5",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [],
+        "service_data": [
+          [
+            "FE2C",
+            "d5bc6b"
+          ]
+        ]
+      },
+      "expected": {
+        "decoded": {
+          "fast_pair.mode": "discoverable",
+          "fast_pair.model_id": "0xd5bc6b",
+          "fast_pair.model": "Sony WH-1000XM5"
+        },
+        "type": "Sony WH-1000XM5",
+        "device_class": null
+      }
+    },
+    {
+      "id": "google_fast_pair_account_filter",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [],
+        "service_data": [
+          [
+            "FE2C",
+            "00501122334455"
+          ]
+        ]
+      },
+      "expected": {
+        "decoded": {
+          "fast_pair.mode": "account_key_filter",
+          "fast_pair.flags_hex": "0x00",
+          "fast_pair.body_len": 7
+        },
+        "type": "Google Fast Pair",
+        "device_class": null
+      }
+    },
+    {
+      "id": "bthome_v2_temp_humidity",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [],
+        "service_data": [
+          [
+            "FCD2",
+            "40015a02ca0903bf13"
+          ]
+        ]
+      },
+      "expected": {
+        "decoded": {
+          "bthome.version": 2,
+          "bthome.encrypted": false,
+          "bthome.trigger_based": false,
+          "bthome.battery_pct": 90,
+          "bthome.temperature_c": 25.06,
+          "bthome.humidity_pct": 50.55
+        },
+        "type": "BTHome sensor",
+        "device_class": null
+      }
+    },
+    {
+      "id": "matter_commissioning",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [],
+        "service_data": [
+          [
+            "FFF6",
+            "00010f0110022000"
+          ]
+        ]
+      },
+      "expected": {
+        "decoded": {
+          "matter.opcode": 0,
+          "matter.version": 0,
+          "matter.discriminator": 3841,
+          "matter.vendor_id": "0x1001",
+          "matter.product_id": "0x2002"
+        },
+        "type": "Matter device",
+        "device_class": null
+      }
+    },
+    {
+      "id": "gatt_hid_peripheral",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [
+          "1812"
+        ],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {},
+        "type": "HID peripheral",
+        "device_class": null
+      }
     }
   ]
 }
