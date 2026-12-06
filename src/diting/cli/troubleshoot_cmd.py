@@ -13,7 +13,7 @@ from ..analysis.parsing import parse_jsonl, sort_events_by_epoch
 from ..i18n import t
 from ..models import Connection
 from . import _backend
-from .registry import _render_help
+from .registry import _emit_cli_error, _render_help
 
 VALID_SCENARIOS = ("zoom", "slow", "roam")
 
@@ -307,7 +307,7 @@ def _run_troubleshoot(args: list[str]) -> None:
         print(_render_help("troubleshoot"), end="")
         return
 
-    json_mode = False
+    json_mode = "--json" in args
     log_path: str | None = None
     scenario: str | None = None
 
@@ -319,7 +319,11 @@ def _run_troubleshoot(args: list[str]) -> None:
             i += 1
         elif a == "--log":
             if i + 1 >= len(args):
-                print(t("troubleshoot: --log requires a file path"), file=sys.stderr)
+                _emit_cli_error(
+                    t("troubleshoot: --log requires a file path"),
+                    json_mode=json_mode,
+                    code=2,
+                )
                 sys.exit(2)
             log_path = args[i + 1]
             i += 2
@@ -327,29 +331,42 @@ def _run_troubleshoot(args: list[str]) -> None:
             log_path = a.split("=", 1)[1]
             i += 1
         elif a.startswith("-"):
-            print(t("troubleshoot: unknown option {opt!r}", opt=a), file=sys.stderr)
+            _emit_cli_error(
+                t("troubleshoot: unknown option {opt!r}", opt=a),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
         elif scenario is None:
             scenario = a.lower()
             i += 1
         else:
-            print(t("troubleshoot: unexpected argument {arg!r}", arg=a), file=sys.stderr)
+            _emit_cli_error(
+                t("troubleshoot: unexpected argument {arg!r}", arg=a),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
 
     if scenario not in VALID_SCENARIOS:
-        print(
+        _emit_cli_error(
             t(
                 "troubleshoot: unknown scenario {scenario!r} (expected zoom / slow / roam)",
                 scenario=scenario or "",
             ),
-            file=sys.stderr,
+            json_mode=json_mode,
+            code=2,
         )
         sys.exit(2)
 
     if log_path is not None:
         p = Path(log_path)
         if not p.is_file():
-            print(t("troubleshoot: log file not found: {path}", path=log_path), file=sys.stderr)
+            _emit_cli_error(
+                t("troubleshoot: log file not found: {path}", path=log_path),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
         events = sort_events_by_epoch(parse_jsonl(p))
         report = analyze(events, source_path=str(p))

@@ -31,11 +31,21 @@ def _fmt(value: object, suffix: str = "") -> str:
 # ---------- capabilities (machine-readable manifest) ----------
 
 def _run_capabilities(args: list[str]) -> None:
-    if "--help" in args or "-h" in args:
+    rest = list(args)
+    if "--help" in rest or "-h" in rest:
         print(_render_help("capabilities"), end="")
         return
+    json_mode = "--json" in rest
+    rest = [a for a in rest if a != "--json"]
+    if rest:
+        _emit_cli_error(
+            t("diting {cmd}: unknown option {opt!r}", cmd="capabilities", opt=rest[0]),
+            json_mode=json_mode,
+            code=2,
+        )
+        sys.exit(2)
     manifest = _capabilities_manifest()
-    if "--json" in args:
+    if json_mode:
         print(json.dumps(manifest, ensure_ascii=False))
         return
     # Pretty form — the same data, human-readable.

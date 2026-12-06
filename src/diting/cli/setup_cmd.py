@@ -14,7 +14,7 @@ from ..i18n import t
 from ..network import load_inventory
 from . import _backend
 from .args import _scan_interval
-from .registry import _render_help
+from .registry import _emit_cli_error, _render_help
 
 # ---------- setup (drive + verify TCC grants) ----------
 
@@ -114,14 +114,23 @@ def _run_update(args: list[str]) -> None:
     """`diting update` — resolve the latest release, compare with the running
     version, and (unless `--check` / `--json`) re-run the canonical installer
     pinned to it so the binary AND helper bundle refresh together."""
-    if "--help" in args or "-h" in args:
+    rest = list(args)
+    if "--help" in rest or "-h" in rest:
         print(_render_help("update"), end="")
         return
     from .. import __version__
     from .. import update as _update
 
-    json_mode = "--json" in args
-    check_only = "--check" in args
+    json_mode = "--json" in rest
+    check_only = "--check" in rest
+    rest = [a for a in rest if a not in ("--json", "--check")]
+    if rest:
+        _emit_cli_error(
+            t("diting {cmd}: unknown option {opt!r}", cmd="update", opt=rest[0]),
+            json_mode=json_mode,
+            code=2,
+        )
+        sys.exit(2)
     current = _update.normalize(__version__)
 
     try:
@@ -165,13 +174,22 @@ def _run_setup(args: list[str]) -> None:
     """`diting setup` — drive + verify the macOS TCC grants the helper
     needs (Location / Bluetooth required, Notifications best-effort), so
     the user grants once instead of re-prompting at first launch."""
-    if "--help" in args or "-h" in args:
+    rest = list(args)
+    if "--help" in rest or "-h" in rest:
         print(_render_help("setup"), end="")
         return
     from .. import _helper
     from .. import permission as _perm
 
-    json_mode = "--json" in args
+    json_mode = "--json" in rest
+    rest = [a for a in rest if a != "--json"]
+    if rest:
+        _emit_cli_error(
+            t("diting {cmd}: unknown option {opt!r}", cmd="setup", opt=rest[0]),
+            json_mode=json_mode,
+            code=2,
+        )
+        sys.exit(2)
     noninteractive = (
         json_mode
         or not sys.stdout.isatty()
