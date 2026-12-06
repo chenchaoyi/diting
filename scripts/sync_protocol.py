@@ -34,6 +34,7 @@ SHARED_DATA_ASSETS: tuple[tuple[str, str], ...] = (
     ("bluetooth_vendors.json", "assets/ble/bluetooth_vendors.json"),
     ("bluetooth_member_uuids.json", "assets/ble/bluetooth_member_uuids.json"),
     ("bluetooth_gatt_services.json", "assets/ble/bluetooth_gatt_services.json"),
+    ("bluetooth_appearances.json", "assets/ble/bluetooth_appearances.json"),
     ("wifi_ouis.json", "assets/oui/oui.json"),
 )
 

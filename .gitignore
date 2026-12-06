@@ -95,3 +95,5 @@ snapshot-output/
 # LLM-bridge export bundles / files (contain real capture data — never commit)
 diting-llm-*/
 diting-analysis-for-llm-*.md
+
+.wrangler/

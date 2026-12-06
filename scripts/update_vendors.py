@@ -139,6 +139,49 @@ def _uuid_table(yaml_path: str, list_key: str, commit: str) -> dict[str, object]
     return payload
 
 
+def _appearance_values(commit: str) -> dict[str, object]:
+    """appearance_values.yaml → ``{"<decimal appearance>": "<label>"}``.
+
+    Bluetooth Core Spec encodes 16-bit Appearance as ``(category << 6) | sub``.
+    Subcategory 0 maps to the generic category name; specific subcategories
+    override with their precise name (e.g. 961 → "Keyboard", 962 → "Mouse").
+    """
+    yaml_path = "assigned_numbers/core/appearance_values.yaml"
+    entries = _fetch_yaml_list(yaml_path, "appearance_values")
+    body: dict[str, str] = {}
+    for entry in entries:
+        cat_raw = entry.get("category")
+        cat_name = entry.get("name")
+        if cat_raw is None or not isinstance(cat_name, str):
+            continue
+        try:
+            cat = int(cat_raw)
+        except (TypeError, ValueError):
+            continue
+        if cat < 0 or cat > 0x03FF:
+            continue
+        body[str(cat << 6)] = cat_name.strip()
+        subs = entry.get("subcategory") or []
+        if isinstance(subs, list):
+            for sub in subs:
+                if not isinstance(sub, dict):
+                    continue
+                sub_raw = sub.get("value")
+                sub_name = sub.get("name")
+                if sub_raw is None or not isinstance(sub_name, str):
+                    continue
+                try:
+                    sv = int(sub_raw)
+                except (TypeError, ValueError):
+                    continue
+                if 0 < sv <= 0x3F:
+                    body[str((cat << 6) | sv)] = sub_name.strip()
+    payload: dict[str, object] = {"_meta": _meta(commit, _yaml_url(yaml_path))}
+    for key in sorted(body, key=int):
+        payload[key] = body[key]
+    return payload
+
+
 def main() -> int:
     commit = _latest_commit()
     print(f"==> source commit: {commit}")
@@ -162,6 +205,12 @@ def main() -> int:
     _write_json(
         DATA_DIR / "bluetooth_member_uuids.json", members,
         label="member UUIDs",
+    )
+
+    appearances = _appearance_values(commit)
+    _write_json(
+        DATA_DIR / "bluetooth_appearances.json", appearances,
+        label="appearances",
     )
 
     return 0

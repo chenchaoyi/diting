@@ -33,9 +33,54 @@ from ..ble import BLEDevice
 from . import register
 
 _APPLE_CID = 0x004C
+_TYPE_PROXIMITY_PAIRING = 0x07
 _TYPE_HANDOFF = 0x0C
 _TYPE_NEARBY_INFO = 0x10
 _TYPE_FIND_MY = 0x12
+
+# Apple Continuity 0x07 Proximity Pairing 2-byte big-endian Model IDs
+# (sourced from furiousMAC/continuity & open AirPods/Beats registries).
+APPLE_PROXIMITY_MODELS: dict[int, str] = {
+    0x0220: "AirPods (1st gen)",
+    0x0F20: "AirPods (2nd gen)",
+    0x1320: "AirPods (3rd gen)",
+    0x1920: "AirPods 4",
+    0x1B20: "AirPods 4 (ANC)",
+    0x0E20: "AirPods Pro",
+    0x1420: "AirPods Pro 2",
+    0x2420: "AirPods Pro 2 (USB-C)",
+    0x0A20: "AirPods Max",
+    0x1F20: "AirPods Max (USB-C)",
+    0x0320: "Powerbeats3",
+    0x0520: "BeatsX",
+    0x0620: "Beats Solo3",
+    0x0920: "Beats Studio3",
+    0x0B20: "Powerbeats Pro",
+    0x0C20: "Beats Solo Pro",
+    0x1020: "Beats Flex",
+    0x1120: "Beats Studio Buds",
+    0x1220: "Beats Fit Pro",
+    0x1620: "Beats Studio Buds+",
+    0x1720: "Beats Studio Pro",
+    0x2620: "Beats Solo 4",
+}
+
+
+def apple_proximity_model_from_bytes(mfg_bytes: bytes) -> str | None:
+    """Return exact AirPods/Beats model name from a Continuity 0x07 frame."""
+    i = 2
+    while i + 1 < len(mfg_bytes):
+        subtype = mfg_bytes[i]
+        length = mfg_bytes[i + 1]
+        start = i + 2
+        end = start + length
+        if end > len(mfg_bytes):
+            break
+        if subtype == _TYPE_PROXIMITY_PAIRING and length >= 3:
+            model_id = (mfg_bytes[start + 1] << 8) | mfg_bytes[start + 2]
+            return APPLE_PROXIMITY_MODELS.get(model_id)
+        i = end
+    return None
 
 
 def _continuity_payload(d: BLEDevice, expected_type: int) -> bytes | None:
@@ -69,6 +114,48 @@ def _continuity_payload(d: BLEDevice, expected_type: int) -> bytes | None:
             return blob[start:end]
         i = end
     return None
+
+
+def _battery_nibble_pct(nibble: int) -> int | None:
+    return nibble * 10 if 0 <= nibble <= 10 else None
+
+
+@register
+def decode_proximity_pairing(d: BLEDevice) -> dict[str, Any] | None:
+    """Apple Continuity Proximity Pairing (0x07) — AirPods & Beats model + battery."""
+    payload = _continuity_payload(d, _TYPE_PROXIMITY_PAIRING)
+    if payload is None or len(payload) < 3:
+        return None
+    model_id = (payload[1] << 8) | payload[2]
+    out: dict[str, Any] = {
+        "apple_proximity.model_id": f"0x{model_id:04x}",
+    }
+    model = APPLE_PROXIMITY_MODELS.get(model_id)
+    if model:
+        out["apple_proximity.model"] = model
+    if len(payload) >= 6:
+        status = payload[3]
+        lr_byte = payload[4]
+        case_chg = payload[5]
+        # Bit 5 of status indicates whether left/right nibbles are flipped.
+        flipped = (status & 0x20) == 0
+        hi = (lr_byte >> 4) & 0x0F
+        lo = lr_byte & 0x0F
+        left_raw, right_raw = (lo, hi) if flipped else (hi, lo)
+        left_pct = _battery_nibble_pct(left_raw)
+        right_pct = _battery_nibble_pct(right_raw)
+        case_pct = _battery_nibble_pct(case_chg & 0x0F)
+        if left_pct is not None:
+            out["apple_proximity.battery_left_pct"] = left_pct
+        if right_pct is not None:
+            out["apple_proximity.battery_right_pct"] = right_pct
+        if case_pct is not None:
+            out["apple_proximity.battery_case_pct"] = case_pct
+        chg_nib = (case_chg >> 4) & 0x0F
+        out["apple_proximity.charging_case"] = bool(chg_nib & 0x04)
+    if len(payload) >= 7:
+        out["apple_proximity.lid_open_count"] = payload[6]
+    return out
 
 
 @register

@@ -1,7 +1,7 @@
 {
   "_meta": {
-    "source_commit": "unknown",
-    "fetched_at": "2026-05-08",
+    "source_commit": "cf0b3467fe0c979d70cf1b0119b591327256d135",
+    "fetched_at": "2026-12-06",
     "source_url": "https://bitbucket.org/bluetooth-SIG/public/raw/main/assigned_numbers/uuids/service_uuids.yaml"
   },
   "1800": "GAP",
@@ -78,5 +78,6 @@
   "185C": "HID ISO",
   "185D": "Cookware",
   "185E": "Voice Assistant",
-  "185F": "Generic Voice Assistant"
+  "185F": "Generic Voice Assistant",
+  "1860": "Tire Pressure Monitoring System"
 }
