@@ -1059,6 +1059,7 @@ CI 在 macos-latest × Python 3.11 / 3.12 / 3.13 上对每次 push 与 PR
 | `test_workflow_guard_passes_on_real_repo` / `..._catches_fat_pointer_and_missing_skills` | 真实仓库 + 模拟损坏指针/缺失 skill | 机械守卫 `AGENTS.md` 单源、薄指针 `CLAUDE.md`/`GEMINI.md` 与 OpenSpec 2.x skills |
 | `test_zh_catalog_has_no_duplicate_keys` | AST 扫描 `i18n._ZH` 字典字面量 key | 防止 Python 字典重复 key 静默覆盖（如 `"(none)"` 变 `"（无参数）"`） |
 | `test_run_with_splash_dumb_term_falls_back_to_tier_c` | `TERM=dumb` 且 `force_terminal=True` | 防止 dumb 终端误入 Rich Live 导致空输出，强制回退 Tier C |
+| `test_camera_checkup.py`（ONVIF XML、LAN 摄像头评估、Wi-Fi 偷拍 AP、`checkup` CLI） | 合成 ONVIF SOAP ProbeMatches XML、`LANHost` 样本、`ScanResult` 偷拍热点/近距离隐藏 SSID 样本与 monkeypatch `run_room_checkup` | 验证 ONVIF 容错解析、`high`/`medium` 证据分级、扩展摄像头 OUI 分类，以及 `diting checkup` 的 JSON/CLI/退出码契约 |
 
 ---
 

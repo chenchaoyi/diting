@@ -486,7 +486,7 @@ diting analyze diting-20260608.jsonl --json | jq .insights
 diting stream --duration 5m | jq -c 'select(.type=="roam")'  # 限时 JSONL
 ```
 
-`status` / `scan` / `analyze` / `troubleshoot` / `setup` / `update` / `capabilities` 都接受
+`status` / `scan` / `analyze` / `troubleshoot` / `checkup` / `setup` / `update` / `capabilities` 都接受
 `--json` 并打印单个 JSON 文档；`stream` / `replay`（以及 `capture`）输出规范事件日志
 JSONL（与 `analyze` 消费的格式相同）。JSON 走 stdout，所有人类文案（横幅、提示）走 stderr，且
 无论 `--lang` 如何，JSON 的键始终是稳定的英文。CLI 绝不打印
@@ -528,7 +528,7 @@ DITING_LANG=zh uv run diting   # 用环境变量
 | `j` | （在 Wi-Fi 详情页内）加入当前查看的 SSID —— 已保存过的网络通过 Touch ID（无指纹传感器的 Mac 则走登录密码）确认后无感加入，新网络弹出原生 macOS 密码框。**不是无损切换**：跨 SSID 会断开当前连接 ~2–5 秒。企业 / 802.1X 网络会被拒绝并提示。 |
 
 不走 TUI 的子命令 —— `status`、`scan`、`stream`、`calibrate`、`analyze`、
-`replay`、`troubleshoot`、`companion`、`capture`、`setup`、`update`、`capabilities` —— 都不走 dashboard：
+`replay`、`troubleshoot`、`checkup`、`companion`、`capture`、`setup`、`update`、`capabilities` —— 都不走 dashboard：
 
 ```bash
 uv run diting status                     # 当前连接快照，随即退出
@@ -549,6 +549,8 @@ uv run diting update --check             # 是否有新版本可用？
 uv run diting update                     # 自更新到最新发布版
 uv run diting replay cap.jsonl --no-delay  # 按时间顺序回放录制的 JSONL 日志
 uv run diting troubleshoot zoom --log cap.jsonl  # 场景化诊断（zoom / slow / roam）
+uv run diting checkup                    # 显式房间防偷拍巡检（ONVIF / 摄像头端口 / 可疑热点）
+uv run diting checkup --json             # 结构化 JSON 巡检结论与物理边界提示
 uv run diting calibrate                  # 5 分钟「房间没人」基线 → ./diting-baseline.json
 uv run diting companion pair             # 配对手机 —— 渲染给 diting-mobile 扫的二维码
 uv run diting companion status           # 查看配对 + 中继队列状态

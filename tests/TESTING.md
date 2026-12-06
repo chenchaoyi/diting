@@ -1097,6 +1097,7 @@ When deleting / merging tests:
 | `test_workflow_guard_passes_on_real_repo` / `..._catches_fat_pointer_and_missing_skills` | Real repo + synthetic broken pointers/skills | Enforces `AGENTS.md` single source, thin `CLAUDE.md`/`GEMINI.md`, and OpenSpec 2.x skills |
 | `test_zh_catalog_has_no_duplicate_keys` | AST scan of `i18n._ZH` literal keys | Regression guard against silent dict-key overwrites (e.g. `"(none)"` → `"（无参数）"`) |
 | `test_run_with_splash_dumb_term_falls_back_to_tier_c` | `TERM=dumb` with `force_terminal=True` | Regression guard ensuring dumb terminals take Tier C instead of emitting empty Rich output |
+| `test_camera_checkup.py` (ONVIF XML, LAN camera scoring, Wi-Fi spy-cam AP, CLI `checkup`) | Synthetic ONVIF SOAP ProbeMatches XML, `LANHost` fixtures, `ScanResult` spy-cam / hidden AP fixtures, monkeypatched `run_room_checkup` | Verifies fail-soft ONVIF parsing, honest `high`/`medium` confidence evidence, expanded camera OUI classification, and `diting checkup` JSON/CLI/exit-code contract |
 
 ---
 

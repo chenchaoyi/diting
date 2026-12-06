@@ -23,6 +23,7 @@ from . import (
     analyze_cmd as _analyze_cmd,
     args as _args,
     capture_cmd as _capture_cmd,
+    checkup_cmd as _checkup_cmd,
     companion_cmd as _companion_cmd,
     main as _main,
     registry as _registry,
@@ -51,6 +52,7 @@ from .args import (
     _validate_lang,
 )
 from .capture_cmd import _follow_capture, _run_capture
+from .checkup_cmd import _run_checkup
 from .companion_cmd import (
     _companion_camera,
     _companion_pair,
@@ -132,6 +134,7 @@ _SUBMODULES = (
     _analyze_cmd,
     _replay_cmd,
     _troubleshoot_cmd,
+    _checkup_cmd,
     _companion_cmd,
     _capture_cmd,
     _setup_cmd,
@@ -207,6 +210,7 @@ __all__ = [
     "_run_calibrate",
     "_run_capabilities",
     "_run_capture",
+    "_run_checkup",
     "_run_companion",
     "_run_replay",
     "_run_scan",
