@@ -83,7 +83,7 @@ def _run_checkup(args: list[str] | None = None) -> None:
     json_mode = False
     include_ports = True
     include_wifi = True
-    duration_s = 8.0
+    duration_s = 20.0
 
     raw_dur = _arg_value(rest, "--duration")
     if raw_dur is not None:

@@ -313,7 +313,7 @@ _COMMANDS: list[dict] = [
              "help": "skip bounded camera TCP port checks (554/8554/1935/8000/37777)"},
             {"name": "--no-wifi", "type": "bool", "default": False, "repeatable": False,
              "help": "skip nearby Wi-Fi spy-camera AP scan"},
-            {"name": "--duration", "type": "duration", "default": "8s", "repeatable": False,
+            {"name": "--duration", "type": "duration", "default": "20s", "repeatable": False,
              "help": "LAN sweep timeout (Ns/Nm or bare seconds)"},
             {"name": "--json", "type": "bool", "default": False, "repeatable": False,
              "help": "emit structured {verdict,lan_findings,wifi_findings,onvif_devices,limitations} JSON"},
