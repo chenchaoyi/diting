@@ -471,7 +471,14 @@ def assess_lan_host_camera(
 
 
 def assess_wifi_ap_spycam(ap: ScanResult) -> WifiCameraFinding | None:
-    """Evaluate a nearby Wi-Fi ``ScanResult`` for spy-camera AP signatures."""
+    """Evaluate a nearby Wi-Fi ``ScanResult`` for spy-camera AP signatures.
+
+    macOS CoreWLAN redacts BOTH ``ssid`` and ``bssid`` to ``None`` when
+    Location Services is not granted — those redacted records are NOT hidden
+    SSIDs and must abstain so nearby routers are never falsely flagged.
+    """
+    if ap.ssid is None and ap.bssid is None:
+        return None
     ssid = (ap.ssid or "").strip()
     reasons: list[str] = []
     confidence: str | None = None
@@ -535,16 +542,22 @@ async def _collect_lan_hosts(duration_s: float) -> tuple[list[LANHost], str | No
             hosts[:] = list(update.hosts)
             break
 
+    timed_out = False
     task = asyncio.create_task(_consume(), name="checkup-lan")
     try:
         await asyncio.wait_for(task, timeout=max(3.0, duration_s))
     except asyncio.TimeoutError:
-        pass
+        timed_out = True
     finally:
         try:
             poller.stop()
         except Exception:  # noqa: BLE001
             pass
+    if timed_out and not hosts:
+        return (
+            [],
+            f"LAN sweep timed out after {duration_s:g}s — re-run with a larger --duration",
+        )
     return hosts, None
 
 
@@ -567,7 +580,7 @@ async def run_room_checkup(
     include_wifi: bool = True,
     include_ports: bool = True,
     timeout_s: float = _DEFAULT_ONVIF_TIMEOUT_S,
-    lan_duration_s: float = 8.0,
+    lan_duration_s: float = 20.0,
     lan_hosts: list[LANHost] | None = None,
     wifi_aps: list[ScanResult] | None = None,
     onvif_devices: list[OnvifCamera] | None = None,
@@ -581,17 +594,32 @@ async def run_room_checkup(
     """
     errors: list[str] = []
 
-    if lan_hosts is None:
-        hosts, lan_err = await _collect_lan_hosts(lan_duration_s)
-        if lan_err:
-            errors.append(lan_err)
-    else:
-        hosts = list(lan_hosts)
+    async def _get_lan() -> tuple[list[LANHost], str | None]:
+        if lan_hosts is not None:
+            return list(lan_hosts), None
+        return await _collect_lan_hosts(lan_duration_s)
 
-    if onvif_devices is None:
-        onvif_list = await probe_onvif_ws_discovery(timeout_s=timeout_s)
-    else:
-        onvif_list = list(onvif_devices)
+    async def _get_onvif() -> list[OnvifCamera]:
+        if onvif_devices is not None:
+            return list(onvif_devices)
+        return await probe_onvif_ws_discovery(timeout_s=timeout_s)
+
+    async def _get_wifi() -> tuple[list[ScanResult], str | None]:
+        if not include_wifi:
+            return [], None
+        if wifi_aps is not None:
+            return list(wifi_aps), None
+        return await asyncio.to_thread(_collect_wifi_aps)
+
+    (hosts, lan_err), onvif_list, (wifi_list, wifi_err) = await asyncio.gather(
+        _get_lan(),
+        _get_onvif(),
+        _get_wifi(),
+    )
+    if lan_err:
+        errors.append(lan_err)
+    if wifi_err:
+        errors.append(wifi_err)
     onvif_by_ip = {c.ip: c for c in onvif_list}
 
     # Probe camera TCP ports only when explicitly enabled, bounded concurrency.
@@ -658,16 +686,15 @@ async def run_room_checkup(
 
     lan_findings.sort(key=lambda f: (_rank_confidence(f.confidence), f.ip))
 
-    wifi_list: list[ScanResult] = []
     wifi_findings: list[WifiCameraFinding] = []
     if include_wifi:
-        if wifi_aps is None:
-            wifi_list, wifi_err = await asyncio.to_thread(_collect_wifi_aps)
-            if wifi_err:
-                errors.append(wifi_err)
-        else:
-            wifi_list = list(wifi_aps)
-
+        if wifi_list and all(
+            ap.ssid is None and ap.bssid is None for ap in wifi_list
+        ):
+            errors.append(
+                "Wi-Fi SSIDs redacted by macOS Location Services — run "
+                "'diting setup' to grant permission for spy-camera AP detection"
+            )
         for ap in wifi_list:
             wf = assess_wifi_ap_spycam(ap)
             if wf is not None:

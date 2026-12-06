@@ -221,6 +221,24 @@ def test_assess_wifi_ap_spycam_ignores_far_hidden_or_normal_ssid() -> None:
     assert assess_wifi_ap_spycam(_ap(ssid="Marriott_Guest", rssi_dbm=-42)) is None
 
 
+def test_assess_wifi_ap_spycam_abstains_on_macos_redacted_ap() -> None:
+    """Location-redacted APs have ssid=None and bssid=None — never a hidden-SSID finding."""
+    assert assess_wifi_ap_spycam(_ap(ssid=None, bssid=None, rssi_dbm=-40)) is None
+
+    report = asyncio.run(
+        run_room_checkup(
+            include_wifi=True,
+            include_ports=False,
+            lan_hosts=[],
+            wifi_aps=[_ap(ssid=None, bssid=None, rssi_dbm=-40)],
+            onvif_devices=[],
+        )
+    )
+    assert report.verdict == "clear"
+    assert report.wifi_findings == ()
+    assert any("redacted" in e.lower() for e in report.errors)
+
+
 # ---------- End-to-end checkup runner + CLI ----------
 
 
