@@ -98,14 +98,15 @@ def _resolve(path: Path) -> str | None:
     return None
 
 
-def scan(binary: str, timeout: float = 12.0) -> tuple[list[ScanResult], dict]:
-    """Run `<binary> scan` and decode the JSON payload.
+def scan_with_error(
+    binary: str, timeout: float = 12.0
+) -> tuple[list[ScanResult], dict, str | None]:
+    """Run `<binary> scan` and decode the JSON payload, returning
+    ``(results, iface_meta, error_message)``.
 
-    Returns ([], {}) if the helper exits non-zero or its output is
-    malformed; callers can then fall back to a direct CoreWLAN scan.
-    The second element is the interface metadata dict (may contain
-    'name', 'country_code', 'hardware_address') from helper schema v2;
-    schema v1 returned a plain string and is treated as missing meta.
+    ``error_message`` is None on success and a human-readable diagnostic
+    string when the helper times out, fails to launch, exits non-zero, or
+    emits malformed JSON.
     """
     try:
         proc = subprocess.run(
@@ -114,14 +115,27 @@ def scan(binary: str, timeout: float = 12.0) -> tuple[list[ScanResult], dict]:
             timeout=timeout,
             check=False,
         )
-    except (subprocess.TimeoutExpired, OSError):
-        return [], {}
+    except subprocess.TimeoutExpired:
+        return [], {}, f"diting-tianer scan timed out after {timeout:.0f}s"
+    except OSError as exc:
+        return [], {}, f"failed to run diting-tianer scan: {exc}"
     if proc.returncode != 0:
-        return [], {}
+        stderr = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        if proc.returncode == 3:
+            detail = f": {stderr}" if stderr else ""
+            return (
+                [],
+                {},
+                f"Wi-Fi scan permission denied by macOS Location Services{detail} — run `diting setup`",
+            )
+        detail = f" ({stderr})" if stderr else ""
+        return [], {}, f"diting-tianer scan exited with code {proc.returncode}{detail}"
     try:
         payload = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        return [], {}
+        return [], {}, "diting-tianer scan returned malformed JSON"
+    if not isinstance(payload, dict):
+        return [], {}, "diting-tianer scan returned unexpected JSON payload"
     iface_meta = payload.get("interface")
     if not isinstance(iface_meta, dict):
         iface_meta = {}
@@ -160,7 +174,20 @@ def scan(binary: str, timeout: float = 12.0) -> tuple[list[ScanResult], dict]:
                 supports_802_11v=_safe_bool(net.get("supports_802_11v")),
             )
         )
-    return _dedup_by_bssid(out), iface_meta
+    return _dedup_by_bssid(out), iface_meta, None
+
+
+def scan(binary: str, timeout: float = 12.0) -> tuple[list[ScanResult], dict]:
+    """Run `<binary> scan` and decode the JSON payload.
+
+    Returns ([], {}) if the helper exits non-zero or its output is
+    malformed; callers can then fall back to a direct CoreWLAN scan.
+    The second element is the interface metadata dict (may contain
+    'name', 'country_code', 'hardware_address') from helper schema v2;
+    schema v1 returned a plain string and is treated as missing meta.
+    """
+    results, iface_meta, _err = scan_with_error(binary, timeout=timeout)
+    return results, iface_meta
 
 
 # camsnap exit codes mirror the repo-wide helper convention (0 ok, 3 TCC

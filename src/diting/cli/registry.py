@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timezone
 
 from ..i18n import t
@@ -62,21 +63,40 @@ def _iso(ts: datetime) -> str:
     return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _arg_value(args: list[str], flag: str) -> str | None:
-    """Pop ``--flag value`` from ``args`` in place; return the value or None."""
+def _emit_cli_error(msg: str, *, json_mode: bool, code: int = 2) -> None:
+    """Write a CLI error message to stderr, as structured JSON when ``--json``
+    is active or plain text otherwise."""
+    if json_mode:
+        print(json.dumps({"error": msg, "code": code}, ensure_ascii=False), file=sys.stderr)
+    else:
+        print(msg, file=sys.stderr)
+
+
+def _pop_arg_value(args: list[str], flag: str) -> tuple[bool, str | None]:
+    """Pop ``--flag value`` or ``--flag=value`` from ``args`` in place.
+
+    Returns ``(present, value)`` so callers can distinguish an omitted flag
+    ``(False, None)`` from a flag passed without a value ``(True, None)``.
+    """
     for i, a in enumerate(args):
         if a == flag:
             if i + 1 < len(args):
                 value = args[i + 1]
                 del args[i:i + 2]
-                return value
+                return True, value
             del args[i]
-            return None
+            return True, None
         if a.startswith(flag + "="):
             value = a.split("=", 1)[1]
             del args[i]
-            return value
-    return None
+            return True, value
+    return False, None
+
+
+def _arg_value(args: list[str], flag: str) -> str | None:
+    """Pop ``--flag value`` from ``args`` in place; return the value or None."""
+    _present, value = _pop_arg_value(args, flag)
+    return value
 
 
 

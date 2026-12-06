@@ -32,6 +32,11 @@ OP_PONG = 0xA
 _MAX_FRAME_BYTES = 2 * 1024 * 1024
 
 
+class WSAuthError(ConnectionError):
+    """Raised when the relay rejects the WebSocket handshake with HTTP 401/403."""
+
+
+
 def compute_accept_key(sec_key: str) -> str:
     digest = hashlib.sha1((sec_key + _WS_GUID).encode("ascii")).digest()
     return base64.b64encode(digest).decode("ascii")
@@ -95,6 +100,7 @@ async def run_ws_session(
     *,
     connect_timeout: float = 10.0,
     heartbeat_s: float = 30.0,
+    pong_timeout_s: float = 10.0,
     ssl_context: ssl.SSLContext | None = None,
 ) -> None:
     """Run one WebSocket session until the peer closes or errors."""
@@ -132,9 +138,10 @@ async def run_ws_session(
 
         status_line = await asyncio.wait_for(reader.readline(), timeout=connect_timeout)
         if b" 101 " not in status_line:
-            raise ConnectionError(
-                f"WebSocket handshake rejected: {status_line.decode('latin-1', errors='replace').strip()}"
-            )
+            summary = status_line.decode("latin-1", errors="replace").strip()
+            if b" 401 " in status_line or b" 403 " in status_line:
+                raise WSAuthError(f"WebSocket handshake unauthorized: {summary}")
+            raise ConnectionError(f"WebSocket handshake rejected: {summary}")
         resp_headers: dict[str, str] = {}
         while True:
             line = await asyncio.wait_for(reader.readline(), timeout=connect_timeout)
@@ -146,35 +153,66 @@ async def run_ws_session(
         if resp_headers.get("sec-websocket-accept") != compute_accept_key(sec_key):
             raise ConnectionError("WebSocket handshake Sec-WebSocket-Accept mismatch")
 
-        while True:
-            try:
-                frame = await asyncio.wait_for(read_frame(reader), timeout=heartbeat_s)
-            except asyncio.TimeoutError:
-                ping_body = json.dumps({"type": "ping"}).encode("utf-8")
-                writer.write(encode_client_frame(OP_TEXT, ping_body))
-                await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
-                continue
-            if frame is None:
-                return
-            opcode, payload = frame
-            if opcode == OP_CLOSE:
-                writer.write(encode_client_frame(OP_CLOSE, b""))
-                try:
-                    await writer.drain()
-                except OSError:
-                    pass
-                return
-            if opcode == OP_PING:
-                writer.write(encode_client_frame(OP_PONG, payload))
-                await writer.drain()
-                continue
-            if opcode == OP_TEXT:
-                try:
-                    msg = json.loads(payload.decode("utf-8"))
-                except (UnicodeDecodeError, ValueError):
+        read_task: asyncio.Task[tuple[int, bytes] | None] | None = None
+        awaiting_pong = False
+        ping_deadline: float | None = None
+        try:
+            while True:
+                if read_task is None:
+                    read_task = asyncio.create_task(read_frame(reader))
+                if awaiting_pong and ping_deadline is not None:
+                    wait_s = max(0.0, ping_deadline - time.monotonic())
+                else:
+                    wait_s = heartbeat_s
+                done, _pending = await asyncio.wait({read_task}, timeout=wait_s)
+                if not done:
+                    if awaiting_pong:
+                        raise TimeoutError(
+                            f"WebSocket pong timeout after {pong_timeout_s:.1f}s"
+                        )
+                    ping_body = json.dumps({"type": "ping"}).encode("utf-8")
+                    writer.write(encode_client_frame(OP_TEXT, ping_body))
+                    await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
+                    awaiting_pong = True
+                    ping_deadline = time.monotonic() + pong_timeout_s
                     continue
-                if isinstance(msg, dict):
-                    on_message(msg)
+                frame = read_task.result()
+                read_task = None
+                if frame is None:
+                    return
+                # Any frame received from the peer proves the TCP link is alive.
+                awaiting_pong = False
+                ping_deadline = None
+                opcode, payload = frame
+                if opcode == OP_CLOSE:
+                    writer.write(encode_client_frame(OP_CLOSE, b""))
+                    try:
+                        await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
+                    except (OSError, asyncio.TimeoutError):
+                        pass
+                    return
+                if opcode == OP_PING:
+                    writer.write(encode_client_frame(OP_PONG, payload))
+                    await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
+                    continue
+                if opcode == OP_PONG:
+                    continue
+                if opcode == OP_TEXT:
+                    try:
+                        msg = json.loads(payload.decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError):
+                        continue
+                    if isinstance(msg, dict):
+                        if msg.get("type") == "pong":
+                            continue
+                        on_message(msg)
+        finally:
+            if read_task is not None and not read_task.done():
+                read_task.cancel()
+                try:
+                    await read_task
+                except (asyncio.CancelledError, Exception):
+                    pass
     finally:
         writer.close()
         try:
@@ -191,17 +229,32 @@ async def ws_wake_loop(
     min_backoff_s: float = 2.0,
     max_backoff_s: float = 60.0,
     stable_session_s: float = 15.0,
+    heartbeat_s: float = 30.0,
+    pong_timeout_s: float = 10.0,
+    on_auth_error: Callable[[], None] | None = None,
+    stop_on_auth_error: bool = True,
 ) -> None:
     """Persistent reconnecting WebSocket wake loop with exponential backoff."""
     backoff = min_backoff_s
     while True:
         started = time.monotonic()
         try:
-            await run_ws_session(ws_url, headers, on_message)
+            await run_ws_session(
+                ws_url,
+                headers,
+                on_message,
+                heartbeat_s=heartbeat_s,
+                pong_timeout_s=pong_timeout_s,
+            )
             if time.monotonic() - started >= stable_session_s:
                 backoff = min_backoff_s
         except asyncio.CancelledError:
             raise
+        except WSAuthError:
+            if on_auth_error is not None:
+                on_auth_error()
+            if stop_on_auth_error:
+                return
         except Exception:
             pass
         await asyncio.sleep(backoff)

@@ -17,11 +17,12 @@ from ..poller import ConnectionUpdate, ScanUpdate, WiFiPoller
 from . import _backend
 from .args import _scan_interval
 from .registry import (
-    _arg_value,
     _denied_hint,
+    _emit_cli_error,
     _fallback_hint,
     _fmt,
     _parse_duration_seconds,
+    _pop_arg_value,
     _render_help,
 )
 
@@ -61,11 +62,19 @@ def _print_connection(c: Connection, inv: NetworkInventory) -> None:
 
 
 def _run_status(args: list[str] | None = None) -> None:
-    args = args or []
-    if "--help" in args or "-h" in args:
+    rest = list(args or [])
+    if "--help" in rest or "-h" in rest:
         print(_render_help("status"), end="")
         return
-    json_mode = "--json" in args
+    json_mode = "--json" in rest
+    rest = [a for a in rest if a != "--json"]
+    if rest:
+        _emit_cli_error(
+            t("diting {cmd}: unknown option {opt!r}", cmd="status", opt=rest[0]),
+            json_mode=json_mode,
+            code=2,
+        )
+        sys.exit(2)
     backend = _backend.get_wifi_backend()()
     inv = load_inventory()
     conn = backend.get_connection()
@@ -109,14 +118,17 @@ def _scan_result_to_dict(r) -> dict:
 
 def _scan_wifi() -> list[dict]:
     """One-shot Wi-Fi scan via the Swift helper. Raises on hard failure
-    (no helper) so the caller can shape a per-sensor structured error."""
+    (no helper, timeout, non-zero exit, malformed JSON) so the caller can
+    shape a per-sensor structured error."""
     from .. import _helper
     binary = _helper.find_helper()
     if binary is None:
         raise RuntimeError(
             "diting-tianer helper not found; cannot scan Wi-Fi"
         )
-    results, _iface = _helper.scan(binary)
+    results, _iface, err = _helper.scan_with_error(binary)
+    if err is not None:
+        raise RuntimeError(err)
     return [_scan_result_to_dict(r) for r in results]
 
 
@@ -168,9 +180,41 @@ async def _scan_ble(duration_s: float) -> list[dict]:
         await asyncio.wait_for(task, timeout=max(0.5, duration_s))
     except asyncio.TimeoutError:
         pass  # task is cancelled by wait_for; we keep what we collected
+    finally:
+        try:
+            poller.stop()
+        except Exception:  # noqa: BLE001
+            pass
     perm = latest["perm"]
-    if perm in ("denied", "unavailable") and not latest["devices"]:
-        raise RuntimeError(f"BLE unavailable (permission: {perm})")
+    if perm == "unknown":
+        perm = getattr(poller, "permission_state", "unknown")
+    if not latest["devices"]:
+        if perm == "denied":
+            raise RuntimeError(
+                "BLE unavailable (permission: denied) — run `diting setup` or grant "
+                "Bluetooth access to diting-tianer.app in System Settings → Privacy & Security → Bluetooth"
+            )
+        if perm == "incompatible":
+            raise RuntimeError(
+                "BLE unavailable (helper incompatible: missing ble-scan) — "
+                "rebuild with `make helper` or reinstall diting"
+            )
+        if perm == "unavailable":
+            raise RuntimeError(
+                "BLE unavailable (permission: unavailable) — "
+                "reinstall diting-tianer.app or run `diting setup`"
+            )
+        if perm == "error":
+            raise RuntimeError(
+                "BLE scan failed (Bluetooth may be powered off or helper exited with error)"
+            )
+        if perm == "unknown":
+            auth = _helper.bluetooth_authorization_status(binary)
+            if auth in ("denied", "restricted", "not_determined"):
+                raise RuntimeError(
+                    f"BLE unavailable (Bluetooth permission: {auth}) — "
+                    "run `diting setup` to grant Bluetooth access to diting-tianer.app"
+                )
     return [_ble_device_to_dict(d, decode_all) for d in latest["devices"]]
 
 
@@ -231,27 +275,49 @@ async def _scan_mdns(duration_s: float) -> list[dict]:
 
 
 async def _run_scan(args: list[str]) -> None:
-    if "--help" in args or "-h" in args:
+    rest = list(args)
+    if "--help" in rest or "-h" in rest:
         print(_render_help("scan"), end="")
         return
-    json_mode = "--json" in args
-    want_wifi = "--wifi" in args
-    want_ble = "--ble" in args
-    want_lan = "--lan" in args
-    want_mdns = "--mdns" in args
+    json_mode = "--json" in rest
+    want_wifi = "--wifi" in rest
+    want_ble = "--ble" in rest
+    want_lan = "--lan" in rest
+    want_mdns = "--mdns" in rest
+    rest = [
+        a for a in rest
+        if a not in ("--json", "--wifi", "--ble", "--lan", "--mdns")
+    ]
     if not any((want_wifi, want_ble, want_lan, want_mdns)):
         # Default to the always-available pair; LAN/mDNS are opt-in (slower,
         # and LAN may active-probe).
         want_wifi = want_ble = True
     duration_s = 4.0
-    raw = _arg_value(args, "--duration")
-    if raw is not None:
+    dur_present, raw = _pop_arg_value(rest, "--duration")
+    if dur_present:
+        if raw is None or not raw.strip():
+            _emit_cli_error(
+                t("diting {cmd}: {flag} requires a value", cmd="scan", flag="--duration"),
+                json_mode=json_mode,
+                code=2,
+            )
+            sys.exit(2)
         try:
             duration_s = _parse_duration_seconds(raw)
         except ValueError as exc:
-            print(t("diting scan: invalid --duration value: {exc}", exc=str(exc)),
-                  file=sys.stderr)
+            _emit_cli_error(
+                t("diting scan: invalid --duration value: {exc}", exc=str(exc)),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
+    if rest:
+        _emit_cli_error(
+            t("diting {cmd}: unknown option {opt!r}", cmd="scan", opt=rest[0]),
+            json_mode=json_mode,
+            code=2,
+        )
+        sys.exit(2)
 
     result: dict = {}
     any_ok = False
@@ -325,16 +391,30 @@ async def _run_stream(
     knobs are threaded from ``main()`` so the engine wires the same
     sensitivity the TUI would.
     """
-    if "--help" in args or "-h" in args:
+    rest = list(args)
+    if "--help" in rest or "-h" in rest:
         print(_render_help("stream"), end="")
         return
-    out_path = _arg_value(args, "--out")
-    notify = "--notify" in args
-    gateway_override = _arg_value(args, "--gateway")
-    wan_override = _arg_value(args, "--wan")
+    notify = "--notify" in rest
+    rest = [a for a in rest if a != "--notify"]
+    out_present, out_path = _pop_arg_value(rest, "--out")
+    if out_present and not out_path:
+        print(t("diting {cmd}: {flag} requires a value", cmd="stream", flag="--out"), file=sys.stderr)
+        sys.exit(2)
+    gw_present, gateway_override = _pop_arg_value(rest, "--gateway")
+    if gw_present and not gateway_override:
+        print(t("diting {cmd}: {flag} requires a value", cmd="stream", flag="--gateway"), file=sys.stderr)
+        sys.exit(2)
+    wan_present, wan_override = _pop_arg_value(rest, "--wan")
+    if wan_present and not wan_override:
+        print(t("diting {cmd}: {flag} requires a value", cmd="stream", flag="--wan"), file=sys.stderr)
+        sys.exit(2)
     duration_s: float | None = None
-    raw = _arg_value(args, "--duration")
-    if raw is not None:
+    dur_present, raw = _pop_arg_value(rest, "--duration")
+    if dur_present:
+        if raw is None or not raw.strip():
+            print(t("diting {cmd}: {flag} requires a value", cmd="stream", flag="--duration"), file=sys.stderr)
+            sys.exit(2)
         try:
             duration_s = _parse_duration_seconds(raw)
         except ValueError as exc:
@@ -342,7 +422,14 @@ async def _run_stream(
                   file=sys.stderr)
             sys.exit(2)
 
-    sensors = _parse_sensors(_arg_value(args, "--sensors"))
+    sensors_present, sensors_raw = _pop_arg_value(rest, "--sensors")
+    if sensors_present and not sensors_raw:
+        print(t("diting {cmd}: {flag} requires a value", cmd="stream", flag="--sensors"), file=sys.stderr)
+        sys.exit(2)
+    if rest:
+        print(t("diting {cmd}: unknown option {opt!r}", cmd="stream", opt=rest[0]), file=sys.stderr)
+        sys.exit(2)
+    sensors = _parse_sensors(sensors_raw)
 
     from ..capture import CaptureEngine
 
@@ -434,17 +521,24 @@ async def _run_calibrate(args: list[str]) -> None:
     ``active`` / ``quiet`` qualifier on the diagnostic line
     meaningful.
     """
-    if "--help" in args or "-h" in args:
+    rest = list(args)
+    if "--help" in rest or "-h" in rest:
         print(_render_help("calibrate"), end="")
         return
     duration_s = 300
-    raw = _arg_value(args, "--duration")
-    if raw is not None:
+    dur_present, raw = _pop_arg_value(rest, "--duration")
+    if dur_present:
+        if raw is None or not raw.strip():
+            print(t("diting {cmd}: {flag} requires a value", cmd="calibrate", flag="--duration"), file=sys.stderr)
+            sys.exit(2)
         try:
             duration_s = max(10, int(raw))
         except ValueError:
             print(f"--duration expects an integer (got {raw!r})", file=sys.stderr)
             sys.exit(2)
+    if rest:
+        print(t("diting {cmd}: unknown option {opt!r}", cmd="calibrate", opt=rest[0]), file=sys.stderr)
+        sys.exit(2)
 
     backend = _backend.get_wifi_backend()()
     poller = WiFiPoller(backend)

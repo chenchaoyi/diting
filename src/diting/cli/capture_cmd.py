@@ -8,9 +8,38 @@ import time
 from pathlib import Path
 
 from ..i18n import t
-from .registry import _arg_value, _render_help
+from .registry import _emit_cli_error, _pop_arg_value, _render_help
 
 # ---------- capture sessions ----------
+
+
+def _pop_required_flag(
+    rest: list[str],
+    flag: str,
+    *,
+    action: str,
+    json_mode: bool,
+) -> str | None:
+    present, val = _pop_arg_value(rest, flag)
+    if present and (val is None or not val.strip()):
+        _emit_cli_error(
+            t("capture {action}: {flag} requires a value", action=action, flag=flag),
+            json_mode=json_mode,
+            code=2,
+        )
+        sys.exit(2)
+    return val
+
+
+def _reject_unknown(rest: list[str], *, action: str, json_mode: bool) -> None:
+    if rest:
+        _emit_cli_error(
+            t("capture {action}: unknown option {opt!r}", action=action, opt=rest[0]),
+            json_mode=json_mode,
+            code=2,
+        )
+        sys.exit(2)
+
 
 def _run_capture(argv: list[str]) -> None:
     """`diting capture {start|list|status|stop|tail}` — manage detached
@@ -20,24 +49,37 @@ def _run_capture(argv: list[str]) -> None:
         return
     from ..sessions import SessionStore, SessionError
 
-    action, rest = argv[0], argv[1:]
+    action, rest = argv[0], list(argv[1:])
     store = SessionStore()
     json_mode = "--json" in rest
+    rest = [a for a in rest if a != "--json"]
 
     if action == "start":
-        name = _arg_value(rest, "--name")
+        name = _pop_required_flag(rest, "--name", action="start", json_mode=json_mode)
+        sensors = _pop_required_flag(rest, "--sensors", action="start", json_mode=json_mode)
+        out = _pop_required_flag(rest, "--out", action="start", json_mode=json_mode)
+        duration = _pop_required_flag(rest, "--duration", action="start", json_mode=json_mode)
+        _reject_unknown(rest, action="start", json_mode=json_mode)
         if not name:
-            print(t("capture start: --name is required"), file=sys.stderr)
+            _emit_cli_error(
+                t("capture start: --name is required"),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
         try:
             rec = store.start(
                 name=name,
-                sensors=_arg_value(rest, "--sensors"),
-                out=_arg_value(rest, "--out"),
-                duration=_arg_value(rest, "--duration"),
+                sensors=sensors,
+                out=out,
+                duration=duration,
             )
         except SessionError as exc:
-            print(t("capture: {msg}", msg=str(exc)), file=sys.stderr)
+            _emit_cli_error(
+                str(exc) if json_mode else t("capture: {msg}", msg=str(exc)),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
         if json_mode:
             print(json.dumps(store.view(rec), ensure_ascii=False))
@@ -48,6 +90,7 @@ def _run_capture(argv: list[str]) -> None:
         return
 
     if action == "list":
+        _reject_unknown(rest, action="list", json_mode=json_mode)
         views = [store.view(r) for r in store.list_records()]
         if json_mode:
             print(json.dumps(views, ensure_ascii=False))
@@ -60,17 +103,23 @@ def _run_capture(argv: list[str]) -> None:
         return
 
     if action == "status":
-        name = _arg_value(rest, "--name")
+        name = _pop_required_flag(rest, "--name", action="status", json_mode=json_mode)
+        _reject_unknown(rest, action="status", json_mode=json_mode)
         if not name:
-            print(t("capture status: --name is required"), file=sys.stderr)
+            _emit_cli_error(
+                t("capture status: --name is required"),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
         rec = store.read_record(name)
         if rec is None:
             msg = f"no such session {name!r}"
-            if json_mode:
-                print(json.dumps({"error": msg, "code": 1}), file=sys.stderr)
-            else:
-                print(t("capture: {msg}", msg=msg), file=sys.stderr)
+            _emit_cli_error(
+                msg if json_mode else t("capture: {msg}", msg=msg),
+                json_mode=json_mode,
+                code=1,
+            )
             sys.exit(1)
         v = store.view(rec)
         if json_mode:
@@ -82,7 +131,11 @@ def _run_capture(argv: list[str]) -> None:
         return
 
     if action == "stop":
-        if "--all" in rest:
+        stop_all = "--all" in rest
+        rest = [a for a in rest if a != "--all"]
+        name = _pop_required_flag(rest, "--name", action="stop", json_mode=json_mode)
+        _reject_unknown(rest, action="stop", json_mode=json_mode)
+        if stop_all:
             stopped = store.stop_all()
             if json_mode:
                 print(json.dumps(
@@ -95,14 +148,21 @@ def _run_capture(argv: list[str]) -> None:
                 for n, _s in stopped:
                     print(t("stopped {name}", name=n))
             return
-        name = _arg_value(rest, "--name")
         if not name:
-            print(t("capture stop: --name or --all is required"), file=sys.stderr)
+            _emit_cli_error(
+                t("capture stop: --name or --all is required"),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
         try:
             result = store.stop(name)
         except SessionError as exc:
-            print(t("capture: {msg}", msg=str(exc)), file=sys.stderr)
+            _emit_cli_error(
+                str(exc) if json_mode else t("capture: {msg}", msg=str(exc)),
+                json_mode=json_mode,
+                code=1,
+            )
             sys.exit(1)
         if json_mode:
             print(json.dumps({"name": name, "status": result}, ensure_ascii=False))
@@ -111,32 +171,52 @@ def _run_capture(argv: list[str]) -> None:
         return
 
     if action == "tail":
-        name = _arg_value(rest, "--name")
+        follow = ("-f" in rest) or ("--follow" in rest)
+        rest = [a for a in rest if a not in ("-f", "--follow")]
+        name = _pop_required_flag(rest, "--name", action="tail", json_mode=json_mode)
+        nraw = _pop_required_flag(rest, "-n", action="tail", json_mode=json_mode)
+        if nraw is None:
+            nraw = _pop_required_flag(rest, "--lines", action="tail", json_mode=json_mode)
+        _reject_unknown(rest, action="tail", json_mode=json_mode)
         if not name:
-            print(t("capture tail: --name is required"), file=sys.stderr)
+            _emit_cli_error(
+                t("capture tail: --name is required"),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
         n = 20
-        nraw = _arg_value(rest, "-n") or _arg_value(rest, "--lines")
         if nraw is not None:
             try:
                 n = int(nraw)
             except ValueError:
-                print(t("capture tail: -n expects an integer"), file=sys.stderr)
+                _emit_cli_error(
+                    t("capture tail: -n expects an integer"),
+                    json_mode=json_mode,
+                    code=2,
+                )
                 sys.exit(2)
         try:
             lines = store.tail_lines(name, n)
         except SessionError as exc:
-            print(t("capture: {msg}", msg=str(exc)), file=sys.stderr)
+            _emit_cli_error(
+                str(exc) if json_mode else t("capture: {msg}", msg=str(exc)),
+                json_mode=json_mode,
+                code=1,
+            )
             sys.exit(1)
         for ln in lines:
             print(ln)
-        if "-f" in rest or "--follow" in rest:
+        if follow:
             _follow_capture(store, name)
         return
 
-    print(t("capture: unknown action {action!r} "
-            "(use start / list / status / stop / tail)", action=action) + "\n",
-          file=sys.stderr)
+    _emit_cli_error(
+        t("capture: unknown action {action!r} "
+          "(use start / list / status / stop / tail)", action=action),
+        json_mode=json_mode,
+        code=2,
+    )
     sys.exit(2)
 
 

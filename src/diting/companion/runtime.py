@@ -64,16 +64,30 @@ def build_sink(state_path: Path | None = None) -> "CompanionSink | None":
     return CompanionSink(st, client, PushPolicy(), state_path=path)
 
 
+def _sink_unpaired(sink: Any) -> bool:
+    """Return True if ``sink`` has been unpaired on disk or rejected (401/403)."""
+    checker = getattr(sink, "is_unpaired", None)
+    if callable(checker) and checker():
+        return True
+    client = getattr(sink, "client", None)
+    return bool(getattr(client, "auth_rejected", False))
+
+
 async def flush_loop(sink: "CompanionSink", *, interval: float = FLUSH_INTERVAL_S) -> None:
     """Periodically drain the relay queue off the event loop. On cancel,
-    make a best-effort final drain so a clean shutdown isn't lossy."""
+    make a best-effort final drain so a clean shutdown isn't lossy. Exits
+    gracefully if pairing is revoked (HTTP 401/403) or removed on disk."""
     try:
-        while True:
+        while not _sink_unpaired(sink):
             await asyncio.sleep(interval)
+            if _sink_unpaired(sink):
+                return
             if sink.client.pending:
                 await asyncio.to_thread(sink.flush, DEFAULT_FLUSH_BATCH)
+                if _sink_unpaired(sink):
+                    return
     except asyncio.CancelledError:
-        if sink.client.pending:
+        if sink.client.pending and not _sink_unpaired(sink):
             try:
                 # Best-effort, bounded: a clean quit never hangs the shutdown
                 # draining a deep backlog over a slow link.
@@ -305,13 +319,22 @@ async def command_poll_loop(
                 unpaired_event.set()
                 wake_event.set()
 
+        def _on_ws_auth_error() -> None:
+            unpaired_event.set()
+            wake_event.set()
+
         ws_task = asyncio.create_task(
-            ws_wake_loop(client.ws_url("desktop"), client.auth_headers(), _on_ws_msg)
+            ws_wake_loop(
+                client.ws_url("desktop"),
+                client.auth_headers(),
+                _on_ws_msg,
+                on_auth_error=_on_ws_auth_error,
+            )
         )
 
     last_feedback_poll = 0.0
     try:
-        while not unpaired_event.is_set():
+        while not unpaired_event.is_set() and not _sink_unpaired(sink):
             woke = False
             try:
                 await asyncio.wait_for(wake_event.wait(), timeout=interval)
@@ -319,7 +342,7 @@ async def command_poll_loop(
                 woke = True
             except asyncio.TimeoutError:
                 pass
-            if unpaired_event.is_set():
+            if unpaired_event.is_set() or _sink_unpaired(sink):
                 break
             refresh = getattr(sink, "refresh_camera_enabled", None)
             enabled = refresh() if callable(refresh) else sink.camera_enabled

@@ -1737,6 +1737,11 @@ class BLEPoller:
             self.stop()
             await asyncio.gather(*self._tasks, return_exceptions=True)
 
+    @property
+    def permission_state(self) -> str:
+        """Latest helper BLE permission/reachability state."""
+        return self._permission_state
+
     def stop(self) -> None:
         self._stopped = True
         for t in self._tasks:
