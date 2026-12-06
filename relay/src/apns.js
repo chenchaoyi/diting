@@ -89,7 +89,7 @@ export function isValidDeviceToken(token) {
 }
 
 /** Best-effort send. Returns `{ status, reason, stale }`. */
-export async function sendPush(env, deviceToken, sandbox, payload) {
+export async function sendPush(env, deviceToken, sandbox, payload, opts = {}) {
   if (!isValidDeviceToken(deviceToken)) {
     return { status: 0, reason: "InvalidToken", stale: true };
   }
@@ -98,14 +98,18 @@ export async function sendPush(env, deviceToken, sandbox, payload) {
     : env.APNS_HOST || "https://api.push.apple.com";
   try {
     const jwt = await providerJwt(env);
+    const headers = {
+      authorization: `bearer ${jwt}`,
+      "apns-topic": env.APNS_BUNDLE_ID,
+      "apns-push-type": "alert",
+      "apns-priority": "10",
+    };
+    if (typeof opts.collapseId === "string" && opts.collapseId) {
+      headers["apns-collapse-id"] = opts.collapseId;
+    }
     const res = await fetch(`${host}/3/device/${deviceToken}`, {
       method: "POST",
-      headers: {
-        authorization: `bearer ${jwt}`,
-        "apns-topic": env.APNS_BUNDLE_ID,
-        "apns-push-type": "alert",
-        "apns-priority": "10",
-      },
+      headers,
       body: JSON.stringify(payload),
     });
     let reason = "";

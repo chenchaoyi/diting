@@ -225,10 +225,17 @@ async function handleStore(env, ctx, channelId, request) {
         seq: envelope.seq,
         critical: Boolean(push && push.critical),
       });
+      // Collapse non-insight bursts per category so the lock screen doesn't
+      // stack repeated notifications; keep insights distinct so critical
+      // security alerts never overwrite each other.
+      const collapseId =
+        category === "insight"
+          ? undefined
+          : `diting-${category || "activity"}`;
       ctx.waitUntil(
         Promise.allSettled(
           devices.map((dev) =>
-            sendPush(env, dev.token, dev.sandbox, payload).then((res) => {
+            sendPush(env, dev.token, dev.sandbox, payload, { collapseId }).then((res) => {
               if (res && res.stale) {
                 return pruneStalePushToken(env, channelId, dev.token);
               }
@@ -255,7 +262,12 @@ async function handlePull(env, channelId, url, request) {
     .bind(channelId, puller, nowSec())
     .run();
   const since = Number.parseInt(url.searchParams.get("since") || "0", 10) || 0;
-  const limit = Number(env.MAX_PULL) || 500;
+  const maxPull = Number(env.MAX_PULL) || 500;
+  const requestedLimit = Number.parseInt(url.searchParams.get("limit") || "", 10);
+  const limit =
+    Number.isInteger(requestedLimit) && requestedLimit > 0
+      ? Math.min(requestedLimit, maxPull)
+      : maxPull;
   const now = nowSec();
   // Lazy purge expired rows for this channel, then read live ones.
   await env.DB.prepare("DELETE FROM envelopes WHERE channel=? AND expiry<=?")

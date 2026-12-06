@@ -18,7 +18,7 @@ from ..salience import LOW, meets_threshold
 if TYPE_CHECKING:
     from ..familiarity import FamiliarityStore
 
-# Event types worth a push by default — arrivals / transitions / anomalies.
+# Event types worth forwarding to the phone by default.
 DEFAULT_PUSH_TYPES: frozenset[str] = frozenset({
     "roam",
     "link_state",
@@ -32,6 +32,21 @@ DEFAULT_PUSH_TYPES: frozenset[str] = frozenset({
     "lan_host_dhcp_rotation",
     "insight",
 })
+
+# High-volume discovery / routine transition events that still sync to the
+# mobile timeline (via relay + WSS with X-Diting-Silent: 1) without ringing
+# an audible lock-screen APNs doorbell.
+SILENT_SYNC_TYPES: frozenset[str] = frozenset({
+    "bonjour_service_seen",
+    "ble_device_seen",
+    "lan_host_dhcp_rotation",
+    "roam",
+    "network_change",
+})
+
+# Seconds after a `network_change` during which newly discovered LAN hosts are
+# downgraded to silent sync so joining a busy Wi-Fi does not flood lock screens.
+DEFAULT_NETWORK_WARMUP_S = 30.0
 
 
 def _target(payload: dict[str, Any]) -> str:
@@ -62,19 +77,25 @@ def _target(payload: dict[str, Any]) -> str:
 
 
 class PushPolicy:
-    """Decides, statefully, whether a wire payload should be forwarded."""
+    """Decides, statefully, whether a wire payload should be forwarded and
+    whether it warrants an audible APNs doorbell or a silent timeline sync."""
 
     def __init__(
         self,
         *,
         config: WatchdogConfig | None = None,
         push_types: frozenset[str] = DEFAULT_PUSH_TYPES,
+        silent_types: frozenset[str] = SILENT_SYNC_TYPES,
         min_salience: str | None = None,
         familiarity: "FamiliarityStore | None" = None,
+        warmup_s: float = DEFAULT_NETWORK_WARMUP_S,
     ) -> None:
         self._config = config or WatchdogConfig()
         self._push_types = push_types
+        self._silent_types = silent_types
         self._familiarity = familiarity
+        self._warmup_s = max(0.0, float(warmup_s))
+        self._network_warmup_until: float = float("-inf")
         self._clock = SilenceClock(self._config.silence_window_s)
         # Minimum salience tier to forward. Default `low` → only `noise`-tier
         # events (habitual arrivals, departures) are dropped. `DITING_PUSH_MIN_SALIENCE`
@@ -88,8 +109,25 @@ class PushPolicy:
     def set_familiarity(self, store: "FamiliarityStore | None") -> None:
         self._familiarity = store
 
+    def is_silent(self, payload: dict[str, Any], now: float) -> bool:
+        """True when a forwarded payload should sync silently (`X-Diting-Silent: 1`)
+        rather than ringing an audible lock-screen APNs notification."""
+        etype = payload.get("type")
+        if etype in self._silent_types:
+            return True
+        if payload.get("at_launch"):
+            return True
+        if etype == "lan_host_seen":
+            if payload.get("salience") == LOW:
+                return True
+            if now < self._network_warmup_until:
+                return True
+        return False
+
     def should_push(self, payload: dict[str, Any], now: float) -> bool:
         etype = payload.get("type")
+        if etype == "network_change" and self._warmup_s > 0:
+            self._network_warmup_until = now + self._warmup_s
         if etype not in self._push_types:
             return False
         target = _target(payload)

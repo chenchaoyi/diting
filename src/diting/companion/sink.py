@@ -177,9 +177,10 @@ class CompanionSink:
     def offer(self, payload: dict[str, Any]) -> bool:
         """Consider one wire payload for forwarding. Returns True if it was
         sealed and enqueued, False if the policy declined it."""
-        if not self._policy.should_push(payload, self._monotonic()):
+        now = self._monotonic()
+        if not self._policy.should_push(payload, now):
             return False
-        self._enqueue_payload(payload)
+        self._enqueue_payload(payload, silent=self._policy.is_silent(payload, now))
         return True
 
     def offer_audit(self, payload: dict[str, Any]) -> bool:

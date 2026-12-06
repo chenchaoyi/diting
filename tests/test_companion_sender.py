@@ -287,6 +287,71 @@ def test_policy_min_salience_reads_env(monkeypatch):
     assert p.should_push(ev, now=1.0) is False
 
 
+def test_policy_classifies_discovery_chatter_and_warmup_as_silent():
+    p = PushPolicy(warmup_s=30.0)
+    assert p.is_silent({"type": "bonjour_service_seen", "name": "AirPlay"}, now=10.0) is True
+    assert p.is_silent({"type": "ble_device_seen", "identifier": "a"}, now=10.0) is True
+    assert p.is_silent({"type": "lan_host_dhcp_rotation", "mac": "aa:bb"}, now=10.0) is True
+    assert p.is_silent({"type": "roam", "new_bssid": "aa:bb"}, now=10.0) is True
+    assert p.is_silent({"type": "network_change", "new_router_ip": "10.0.0.1"}, now=10.0) is True
+
+    # at_launch and low-salience LAN hosts sync silently.
+    at_launch_lan = {**_lan_seen(), "at_launch": True}
+    assert p.is_silent(at_launch_lan, now=10.0) is True
+    low_lan = {**_lan_seen(), "salience": "low"}
+    assert p.is_silent(low_lan, now=10.0) is True
+
+    # Post-network_change warmup window downgrades LAN arrivals to silent for 30s.
+    assert p.should_push({"type": "network_change", "new_router_ip": "10.0.0.1"}, now=100.0) is True
+    notable_lan = {**_lan_seen(), "salience": "notable"}
+    assert p.is_silent(notable_lan, now=115.0) is True
+    assert p.is_silent(notable_lan, now=131.0) is False
+
+    # Security insights and link anomalies remain audible even during warmup.
+    assert p.is_silent({"type": "insight", "code": "evil_twin", "severity": "critical"}, now=115.0) is False
+    assert p.is_silent({"type": "loss_burst", "loss_pct": 50.0}, now=115.0) is False
+
+
+def test_sink_sends_silent_header_for_bonjour_and_at_launch_but_audible_for_insight(tmp_path):
+    path = tmp_path / "companion.json"
+    st = PairingState.generate("https://r.example")
+    st.save(path)
+    tx = _FakeTransport(200)
+    client = RelayClient(st.relay_url, st.channel, st.relay_token(), transport=tx)
+    t_now = [10.0]
+    sink = CompanionSink(st, client, PushPolicy(), state_path=path, monotonic=lambda: t_now[0])
+
+    # Bonjour discovery → silent sync (X-Diting-Silent: 1, no APNs push sibling)
+    bonjour = {
+        "ts": "2026-05-20T12:00:00+08:00",
+        "type": "bonjour_service_seen",
+        "service_type": "_hap._tcp.",
+        "name": "HomePod",
+        "host": "homepod.local",
+        "addresses": ["192.168.1.9"],
+    }
+    assert sink.offer(bonjour) is True
+    # at_launch LAN arrival → silent sync
+    assert sink.offer({**_lan_seen("aa:bb:cc:dd:ee:99"), "at_launch": True}) is True
+    # Security insight → audible APNs push
+    insight = {
+        "ts": "2026-05-20T12:00:01+08:00",
+        "type": "insight",
+        "code": "evil_twin",
+        "severity": "critical",
+        "detail": {"ssid": "cafe", "new_vendor": "TP-Link"},
+        "salience": "high",
+    }
+    assert sink.offer(insight) is True
+
+    client.flush()
+    assert len(tx.calls) == 3
+    assert tx.calls[0]["headers"].get("X-Diting-Silent") == "1"
+    assert tx.calls[1]["headers"].get("X-Diting-Silent") == "1"
+    assert "X-Diting-Silent" not in tx.calls[2]["headers"]
+    assert tx.calls[2]["headers"].get("X-Diting-Category") == "insight"
+
+
 # ---------- relay client ----------
 
 class _FakeTransport:
