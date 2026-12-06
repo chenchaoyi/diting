@@ -616,6 +616,65 @@ describe("multi-device APNs, NSE mutable-content & silent header", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("sets apns-collapse-id on non-insight pushes and omits it on insight pushes", async () => {
+    const pushEnv = await makePushEnv();
+    await call("POST", `/v1/channel/${CH}/apns`, {
+      body: { token: VALID_APNS_TOKEN, sandbox: true },
+      headers: AUTH,
+    });
+    const calls = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      calls.push(init.headers);
+      return new Response(null, { status: 200 });
+    });
+    try {
+      const ctx1 = createExecutionContext();
+      await worker.fetch(
+        new Request(`https://relay.test/v1/channel/${CH}`, {
+          method: "POST",
+          headers: { ...AUTH, "x-diting-category": "link" },
+          body: JSON.stringify(envelope(1)),
+        }),
+        pushEnv,
+        ctx1,
+      );
+      await waitOnExecutionContext(ctx1);
+
+      const ctx2 = createExecutionContext();
+      await worker.fetch(
+        new Request(`https://relay.test/v1/channel/${CH}`, {
+          method: "POST",
+          headers: { ...AUTH, "x-diting-category": "insight" },
+          body: JSON.stringify({ ...envelope(2), v: 2 }),
+        }),
+        pushEnv,
+        ctx2,
+      );
+      await waitOnExecutionContext(ctx2);
+
+      expect(calls).toHaveLength(2);
+      expect(calls[0]["apns-collapse-id"]).toBe("diting-link");
+      expect(calls[1]["apns-collapse-id"]).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("honours bounded ?limit=<N> query parameter on pull", async () => {
+    for (let s = 1; s <= 5; s++) {
+      await store(s);
+    }
+    const res = await call("GET", `/v1/channel/${CH}?since=0&limit=2`, { headers: AUTH });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.envelopes.map((e) => e.seq)).toEqual([1, 2]);
+    expect(data.cursor).toBe(2);
+
+    // Invalid / non-positive limit falls back cleanly to max pull.
+    const resAll = await call("GET", `/v1/channel/${CH}?since=0&limit=0`, { headers: AUTH });
+    expect((await resAll.json()).envelopes).toHaveLength(5);
+  });
 });
 
 describe("Durable Object WebSocket hub (/v1/channel/:id/ws)", () => {
