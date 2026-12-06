@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..i18n import t
-from .registry import _render_help
+from .registry import _emit_cli_error, _render_help
 
 # ---------- analyze (rule-based JSONL log reader) ----------
 
@@ -52,7 +52,7 @@ def _run_analyze(args: list[str]) -> None:
     for_llm_outdir: Path | None = None
     anonymize: bool = False
     raw: bool = False
-    json_mode: bool = False
+    json_mode: bool = "--json" in args
     i = 0
     while i < len(args):
         a = args[i]
@@ -62,18 +62,26 @@ def _run_analyze(args: list[str]) -> None:
             continue
         if a == "--since":
             if i + 1 >= len(args):
-                print(t(
-                    "diting analyze: --since requires a duration "
-                    "argument (e.g. --since 7d)",
-                ), file=sys.stderr)
+                _emit_cli_error(
+                    t(
+                        "diting analyze: --since requires a duration "
+                        "argument (e.g. --since 7d)",
+                    ),
+                    json_mode=json_mode,
+                    code=2,
+                )
                 sys.exit(2)
             try:
                 since = analyze.parse_since(args[i + 1])
             except ValueError as exc:
-                print(t(
-                    "diting analyze: invalid --since value: {exc}",
-                    exc=str(exc),
-                ), file=sys.stderr)
+                _emit_cli_error(
+                    t(
+                        "diting analyze: invalid --since value: {exc}",
+                        exc=str(exc),
+                    ),
+                    json_mode=json_mode,
+                    code=2,
+                )
                 sys.exit(2)
             i += 2
             continue
@@ -81,10 +89,14 @@ def _run_analyze(args: list[str]) -> None:
             try:
                 since = analyze.parse_since(a.split("=", 1)[1])
             except ValueError as exc:
-                print(t(
-                    "diting analyze: invalid --since value: {exc}",
-                    exc=str(exc),
-                ), file=sys.stderr)
+                _emit_cli_error(
+                    t(
+                        "diting analyze: invalid --since value: {exc}",
+                        exc=str(exc),
+                    ),
+                    json_mode=json_mode,
+                    code=2,
+                )
                 sys.exit(2)
             i += 1
             continue
@@ -102,10 +114,14 @@ def _run_analyze(args: list[str]) -> None:
             continue
         if a in ("-o", "--out-dir"):
             if i + 1 >= len(args):
-                print(t(
-                    "diting analyze: {flag} requires a path argument",
-                    flag=a,
-                ), file=sys.stderr)
+                _emit_cli_error(
+                    t(
+                        "diting analyze: {flag} requires a path argument",
+                        flag=a,
+                    ),
+                    json_mode=json_mode,
+                    code=2,
+                )
                 sys.exit(2)
             for_llm_outdir = Path(args[i + 1]).expanduser()
             for_llm = True  # giving an output path means "write the file"
@@ -126,8 +142,11 @@ def _run_analyze(args: list[str]) -> None:
             i += 1
             continue
         if a.startswith("-"):
-            print(t("diting analyze: unknown flag {flag!r}", flag=a),
-                  file=sys.stderr)
+            _emit_cli_error(
+                t("diting analyze: unknown flag {flag!r}", flag=a),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
         paths.append(Path(a).expanduser())
         i += 1
@@ -139,19 +158,32 @@ def _run_analyze(args: list[str]) -> None:
             reverse=True,
         )
         if not candidates:
-            print(t(
-                "diting analyze: no log file given and no "
-                "diting-*.jsonl found in the current directory.\n"
-                "Pass a path: diting analyze ~/wifi-20260507.jsonl",
-            ), file=sys.stderr)
+            _emit_cli_error(
+                t(
+                    "diting analyze: no log file given and no "
+                    "diting-*.jsonl found in the current directory.\n"
+                    "Pass a path: diting analyze ~/wifi-20260507.jsonl",
+                ),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
         paths = [candidates[0]]
 
     missing = [p for p in paths if not p.is_file()]
     if missing:
-        for p in missing:
-            print(t("diting analyze: file not found: {path}",
-                    path=str(p)), file=sys.stderr)
+        if json_mode:
+            _emit_cli_error(
+                t("diting analyze: file not found: {path}", path=str(missing[0])),
+                json_mode=True,
+                code=2,
+            )
+        else:
+            for p in missing:
+                print(
+                    t("diting analyze: file not found: {path}", path=str(p)),
+                    file=sys.stderr,
+                )
         sys.exit(2)
 
     all_events: list[dict] = []
@@ -187,18 +219,26 @@ def _run_analyze(args: list[str]) -> None:
         elif for_llm_outdir.exists() and not for_llm_outdir.is_dir():
             # -o points at an existing non-.md file — ambiguous; don't
             # mkdir over it. (Use a .md suffix to name an output file.)
-            print(t(
-                "diting analyze: output path is not a directory: {path}",
-                path=str(for_llm_outdir),
-            ), file=sys.stderr)
+            _emit_cli_error(
+                t(
+                    "diting analyze: output path is not a directory: {path}",
+                    path=str(for_llm_outdir),
+                ),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
         else:
             out_path = for_llm_outdir / default_name  # -o names a directory
         if out_path.exists() and out_path.is_dir():
-            print(t(
-                "diting analyze: output path is a directory: {path}",
-                path=str(out_path),
-            ), file=sys.stderr)
+            _emit_cli_error(
+                t(
+                    "diting analyze: output path is a directory: {path}",
+                    path=str(out_path),
+                ),
+                json_mode=json_mode,
+                code=2,
+            )
             sys.exit(2)
         out_path.parent.mkdir(parents=True, exist_ok=True)
 

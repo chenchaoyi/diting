@@ -24,9 +24,13 @@ import pytest
 from diting import _helper
 from diting.analysis.parsing import _parse_ts, filter_since, sort_events_by_epoch
 from diting.ble import BLEScanUpdate
+from diting.cli.analyze_cmd import _run_analyze
 from diting.cli.capture_cmd import _run_capture
+from diting.cli.registry import _run_capabilities
 from diting.cli.replay_cmd import _run_replay
 from diting.cli.sensors_cmd import _run_calibrate, _run_scan, _run_status, _run_stream, _scan_ble, _scan_wifi
+from diting.cli.setup_cmd import _run_setup, _run_update
+from diting.cli.troubleshoot_cmd import _run_troubleshoot
 from diting.companion import runtime as companion_runtime
 from diting.companion.push_policy import PushPolicy
 from diting.companion.relay_client import RelayClient
@@ -376,6 +380,25 @@ def test_cli_subcommands_reject_unknown_flags_and_honor_json_error_contract(
         asyncio.run(_run_calibrate(["--bogus"]))
     assert exc.value.code == 2
     assert "--bogus" in capsys.readouterr().err
+
+
+def test_analyze_troubleshoot_setup_update_capabilities_json_error_contract(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for fn, argv, needle in [
+        (_run_analyze, ["--bogus", "--json"], "--bogus"),
+        (_run_analyze, ["--since", "--json"], "--since"),
+        (_run_troubleshoot, ["--bogus", "--json"], "--bogus"),
+        (_run_troubleshoot, ["unknown-scene", "--json"], "unknown-scene"),
+        (_run_setup, ["--bogus", "--json"], "--bogus"),
+        (_run_update, ["--bogus", "--json"], "--bogus"),
+        (_run_capabilities, ["--bogus", "--json"], "--bogus"),
+    ]:
+        with pytest.raises(SystemExit) as exc:
+            fn(argv)
+        assert exc.value.code == 2
+        err = json.loads(capsys.readouterr().err)
+        assert err["code"] == 2 and needle in err["error"]
 
 
 # ---------- 4. Mixed naive + timezone-aware timestamp handling ----------
