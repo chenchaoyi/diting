@@ -5,6 +5,33 @@
   "name": "diting-companion-relay",
   "main": "src/index.js",
   "compatibility_date": "2025-01-01",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "diting-relay.ccy.dev",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CHANNEL_HUB",
+        "class_name": "ChannelHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ChannelHub"]
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

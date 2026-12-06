@@ -19,11 +19,13 @@ const SCHEMA = [
   "DROP TABLE IF EXISTS presence",
   "DROP TABLE IF EXISTS commands",
   "DROP TABLE IF EXISTS media",
+  "DROP TABLE IF EXISTS push_devices",
   "CREATE TABLE channels (channel TEXT PRIMARY KEY, token_hash TEXT NOT NULL, apns_token TEXT, apns_sandbox INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL)",
   "CREATE TABLE envelopes (channel TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, expiry INTEGER NOT NULL, PRIMARY KEY (channel, seq))",
   "CREATE TABLE presence (channel TEXT NOT NULL, puller TEXT NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY (channel, puller))",
   "CREATE TABLE commands (channel TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, expiry INTEGER NOT NULL, PRIMARY KEY (channel, seq))",
   "CREATE TABLE media (channel TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, expiry INTEGER NOT NULL, PRIMARY KEY (channel, seq))",
+  "CREATE TABLE push_devices (channel TEXT NOT NULL, token TEXT NOT NULL, sandbox INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY (channel, token))",
 ];
 
 beforeEach(async () => {
@@ -517,5 +519,186 @@ describe("unpair clears the camera queues", () => {
       .bind(CH).first();
     expect(cmd.n).toBe(0);
     expect(med.n).toBe(0);
+  });
+});
+
+describe("multi-device APNs, NSE mutable-content & silent header", () => {
+  async function makePushEnv() {
+    const kp = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+    let bin = "";
+    for (const b of pkcs8) bin += String.fromCharCode(b);
+    const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(bin)}\n-----END PRIVATE KEY-----`;
+    return {
+      ...env,
+      APNS_KEY: pem,
+      APNS_KEY_ID: "KEYID12345",
+      APNS_TEAM_ID: "TEAM123456",
+      APNS_BUNDLE_ID: "dev.ccy.diting.ditingMobile",
+    };
+  }
+
+  it("fans out mutable-content time-sensitive pushes to multiple devices and prunes only stale tokens", async () => {
+    const pushEnv = await makePushEnv();
+    const tokenA = "a".repeat(64);
+    const tokenB = "b".repeat(64);
+
+    await call("POST", `/v1/channel/${CH}/apns`, {
+      body: { token: tokenA, sandbox: true },
+      headers: AUTH,
+    });
+    await call("POST", `/v1/channel/${CH}/apns`, {
+      body: { token: tokenB, sandbox: false },
+      headers: AUTH,
+    });
+
+    const delivered = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const u = String(url);
+      delivered.push({ url: u, body: JSON.parse(init.body) });
+      if (u.endsWith(tokenA)) {
+        return new Response(JSON.stringify({ reason: "Unregistered" }), { status: 410 });
+      }
+      return new Response(null, { status: 200 });
+    });
+
+    try {
+      const ctx = createExecutionContext();
+      const req = new Request(`https://relay.test/v1/channel/${CH}`, {
+        method: "POST",
+        headers: { ...AUTH, "x-diting-category": "insight" },
+        body: JSON.stringify({ ...envelope(1), v: 2 }),
+      });
+      expect((await worker.fetch(req, pushEnv, ctx)).status).toBe(200);
+      await waitOnExecutionContext(ctx);
+
+      expect(delivered).toHaveLength(2);
+      for (const item of delivered) {
+        expect(item.body.aps["mutable-content"]).toBe(1);
+        expect(item.body.aps["interruption-level"]).toBe("time-sensitive");
+        expect(item.body.seq).toBe(1);
+        expect(item.body.ch).toBe(CH);
+      }
+
+      const remaining = await env.DB.prepare("SELECT token FROM push_devices WHERE channel=?")
+        .bind(CH)
+        .all();
+      expect(remaining.results.map((r) => r.token)).toEqual([tokenB]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("skips APNs push when X-Diting-Silent: 1 is set", async () => {
+    const pushEnv = await makePushEnv();
+    await call("POST", `/v1/channel/${CH}/apns`, {
+      body: { token: VALID_APNS_TOKEN, sandbox: true },
+      headers: AUTH,
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(null, { status: 200 });
+    });
+    try {
+      const ctx = createExecutionContext();
+      const req = new Request(`https://relay.test/v1/channel/${CH}`, {
+        method: "POST",
+        headers: { ...AUTH, "x-diting-silent": "1" },
+        body: JSON.stringify(envelope(1)),
+      });
+      expect((await worker.fetch(req, pushEnv, ctx)).status).toBe(200);
+      await waitOnExecutionContext(ctx);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe("Durable Object WebSocket hub (/v1/channel/:id/ws)", () => {
+  async function connectWs(role = "mobile", headers = AUTH) {
+    const ctx = createExecutionContext();
+    const req = new Request(`https://relay.test/v1/channel/${CH}/ws?role=${role}`, {
+      method: "GET",
+      headers: { ...headers, upgrade: "websocket" },
+    });
+    const res = await worker.fetch(req, env, ctx);
+    await waitOnExecutionContext(ctx);
+    return res;
+  }
+
+  function nextJson(ws) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("ws timeout")), 2000);
+      const onMsg = (ev) => {
+        clearTimeout(timer);
+        ws.removeEventListener("message", onMsg);
+        resolve(JSON.parse(ev.data));
+      };
+      ws.addEventListener("message", onMsg);
+    });
+  }
+
+  it("rejects non-upgrade with 426 and bad bearer with 403", async () => {
+    await store(1);
+    const nonUpgrade = await call("GET", `/v1/channel/${CH}/ws`, { headers: AUTH });
+    expect(nonUpgrade.status).toBe(426);
+    const badAuth = await connectWs("mobile", { authorization: "Bearer wrong" });
+    expect(badAuth.status).toBe(403);
+  });
+
+  it("broadcasts stored events/media to mobile WS, commands to desktop WS, reports presence, and closes on unpair", async () => {
+    const mobRes = await connectWs("mobile");
+    expect(mobRes.status).toBe(101);
+    const mobWs = mobRes.webSocket;
+    mobWs.accept();
+
+    const deskRes = await connectWs("desktop");
+    expect(deskRes.status).toBe(101);
+    const deskWs = deskRes.webSocket;
+    deskWs.accept();
+
+    // Ping/pong directly inside DO.
+    const pongP = nextJson(mobWs);
+    mobWs.send(JSON.stringify({ type: "ping" }));
+    const pong = await pongP;
+    expect(pong.type).toBe("pong");
+
+    // Mobile WS shows up in /presence even with zero HTTP pulls.
+    const pres = await (await presence()).json();
+    expect(pres.active).toBeGreaterThanOrEqual(1);
+    expect(pres.ws_active).toBe(1);
+
+    // HTTP POST event -> mobile WS receives sealed event frame.
+    const evP = nextJson(mobWs);
+    expect((await store(1)).status).toBe(200);
+    const evMsg = await evP;
+    expect(evMsg.kind).toBe("event");
+    expect(evMsg.envelope.seq).toBe(1);
+
+    // HTTP POST command -> desktop WS receives sealed command frame.
+    const cmdP = nextJson(deskWs);
+    expect((await postCommand(10)).status).toBe(200);
+    const cmdMsg = await cmdP;
+    expect(cmdMsg.kind).toBe("command");
+    expect(cmdMsg.envelope.seq).toBe(10);
+
+    // HTTP POST media -> mobile WS receives sealed media frame.
+    const medP = nextJson(mobWs);
+    expect((await postMedia(20)).status).toBe(200);
+    const medMsg = await medP;
+    expect(medMsg.kind).toBe("media");
+    expect(medMsg.envelope.seq).toBe(20);
+
+    // DELETE unpair -> notifies and closes sockets cleanly.
+    const unpairP = nextJson(mobWs);
+    expect((await call("DELETE", `/v1/channel/${CH}`, { headers: AUTH })).status).toBe(200);
+    const unpairMsg = await unpairP;
+    expect(unpairMsg.kind).toBe("unpair");
+    mobWs.close();
+    deskWs.close();
   });
 });

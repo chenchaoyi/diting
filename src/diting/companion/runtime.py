@@ -261,6 +261,7 @@ async def command_poll_loop(
     on_feedback=None,
     interval: float = CAMERA_POLL_INTERVAL_S,
     feedback_interval: float = FEEDBACK_POLL_INTERVAL_S,
+    enable_ws: bool = True,
 ) -> None:
     """Drive remote-camera and mobile feedback commands off the event loop.
 
@@ -269,9 +270,15 @@ async def command_poll_loop(
     - makes zero network requests if ``on_feedback`` is None, or
     - polls at ``feedback_interval`` (~5 s) for ``familiarity.trust`` /
       ``alert.mute`` while refusing ``camera.start``.
+
+    When ``enable_ws`` is True and the relay client uses real network
+    transport, also maintains a background WebSocket wake connection so
+    incoming commands trigger an immediate drain (~100 ms) instead of
+    waiting for the next poll tick.
     """
     import time as _time
     from .camera import CameraSessionDriver
+    from .ws_client import ws_wake_loop
 
     driver = CameraSessionDriver(
         sink,
@@ -279,10 +286,34 @@ async def command_poll_loop(
         on_command=on_feedback,
         camera_allowed=lambda: sink.camera_enabled,
     )
+    wake_event = asyncio.Event()
+    ws_task: asyncio.Task[None] | None = None
+    client = getattr(sink, "client", None)
+    can_ws = (
+        enable_ws
+        and client is not None
+        and getattr(client, "uses_default_transport", False)
+        and (sink.camera_enabled or on_feedback is not None)
+    )
+    if can_ws:
+        def _on_ws_msg(msg: dict[str, Any]) -> None:
+            if msg.get("kind") == "command":
+                wake_event.set()
+
+        ws_task = asyncio.create_task(
+            ws_wake_loop(client.ws_url("desktop"), client.auth_headers(), _on_ws_msg)
+        )
+
     last_feedback_poll = 0.0
     try:
         while True:
-            await asyncio.sleep(interval)
+            woke = False
+            try:
+                await asyncio.wait_for(wake_event.wait(), timeout=interval)
+                wake_event.clear()
+                woke = True
+            except asyncio.TimeoutError:
+                pass
             refresh = getattr(sink, "refresh_camera_enabled", None)
             enabled = refresh() if callable(refresh) else sink.camera_enabled
             if not enabled:
@@ -291,11 +322,17 @@ async def command_poll_loop(
                 if on_feedback is None:
                     continue
                 now_mono = _time.monotonic()
-                if now_mono - last_feedback_poll < feedback_interval:
+                if not woke and now_mono - last_feedback_poll < feedback_interval:
                     continue
                 last_feedback_poll = now_mono
             await asyncio.to_thread(driver.tick)
     finally:
+        if ws_task is not None:
+            ws_task.cancel()
+            try:
+                await ws_task
+            except asyncio.CancelledError:
+                pass
         driver.stop("daemon shutdown")
 
 

@@ -1,0 +1,202 @@
+"""Minimal zero-dependency asyncio RFC 6455 WebSocket wake client.
+
+Connects to the companion relay's Durable Object endpoint
+(``wss://<relay>/v1/channel/<id>/ws?role=desktop``) so incoming mobile
+commands wake ``command_poll_loop`` in ~50-200ms instead of waiting for
+the next HTTP poll interval. Always fails soft: any network/TLS/handshake
+error backs off and lets HTTP polling continue seamlessly.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import ssl
+import struct
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+OP_CONT = 0x0
+OP_TEXT = 0x1
+OP_BINARY = 0x2
+OP_CLOSE = 0x8
+OP_PING = 0x9
+OP_PONG = 0xA
+
+_MAX_FRAME_BYTES = 2 * 1024 * 1024
+
+
+def compute_accept_key(sec_key: str) -> str:
+    digest = hashlib.sha1((sec_key + _WS_GUID).encode("ascii")).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+def encode_client_frame(
+    opcode: int,
+    payload: bytes,
+    *,
+    mask_key: bytes | None = None,
+) -> bytes:
+    """Encode a single FIN=1, MASK=1 RFC 6455 client frame."""
+    key = mask_key if mask_key is not None else os.urandom(4)
+    if len(key) != 4:
+        raise ValueError("mask_key must be 4 bytes")
+    header = bytearray([0x80 | (opcode & 0x0F)])
+    n = len(payload)
+    if n < 126:
+        header.append(0x80 | n)
+    elif n < 65536:
+        header.append(0x80 | 126)
+        header.extend(struct.pack("!H", n))
+    else:
+        header.append(0x80 | 127)
+        header.extend(struct.pack("!Q", n))
+    header.extend(key)
+    masked = bytes(b ^ key[i & 3] for i, b in enumerate(payload))
+    return bytes(header) + masked
+
+
+async def read_frame(reader: asyncio.StreamReader) -> tuple[int, bytes] | None:
+    """Read one RFC 6455 frame; returns ``(opcode, payload)`` or None on EOF."""
+    try:
+        hdr = await reader.readexactly(2)
+    except (asyncio.IncompleteReadError, ConnectionError, OSError):
+        return None
+    b0, b1 = hdr[0], hdr[1]
+    opcode = b0 & 0x0F
+    masked = bool(b1 & 0x80)
+    length = b1 & 0x7F
+    try:
+        if length == 126:
+            (length,) = struct.unpack("!H", await reader.readexactly(2))
+        elif length == 127:
+            (length,) = struct.unpack("!Q", await reader.readexactly(8))
+        if length > _MAX_FRAME_BYTES:
+            return None
+        mask_key = await reader.readexactly(4) if masked else None
+        data = await reader.readexactly(length)
+    except (asyncio.IncompleteReadError, ConnectionError, OSError):
+        return None
+    if mask_key is not None:
+        data = bytes(b ^ mask_key[i & 3] for i, b in enumerate(data))
+    return opcode, data
+
+
+async def run_ws_session(
+    ws_url: str,
+    headers: dict[str, str],
+    on_message: Callable[[dict[str, Any]], None],
+    *,
+    connect_timeout: float = 10.0,
+    heartbeat_s: float = 30.0,
+    ssl_context: ssl.SSLContext | None = None,
+) -> None:
+    """Run one WebSocket session until the peer closes or errors."""
+    parsed = urlparse(ws_url)
+    if parsed.scheme not in ("ws", "wss") or not parsed.hostname:
+        return
+    use_tls = parsed.scheme == "wss"
+    port = parsed.port or (443 if use_tls else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    host_header = parsed.hostname if parsed.port is None else f"{parsed.hostname}:{parsed.port}"
+
+    ctx = (ssl_context or ssl.create_default_context()) if use_tls else None
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(parsed.hostname, port, ssl=ctx),
+        timeout=connect_timeout,
+    )
+    try:
+        sec_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req_lines = [
+            f"GET {path} HTTP/1.1",
+            f"Host: {host_header}",
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            f"Sec-WebSocket-Key: {sec_key}",
+            "Sec-WebSocket-Version: 13",
+        ]
+        for k, v in headers.items():
+            req_lines.append(f"{k}: {v}")
+        req_lines.append("")
+        req_lines.append("")
+        writer.write("\r\n".join(req_lines).encode("ascii"))
+        await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
+
+        status_line = await asyncio.wait_for(reader.readline(), timeout=connect_timeout)
+        if b" 101 " not in status_line:
+            return
+        resp_headers: dict[str, str] = {}
+        while True:
+            line = await asyncio.wait_for(reader.readline(), timeout=connect_timeout)
+            if not line or line in (b"\r\n", b"\n"):
+                break
+            if b":" in line:
+                hk, hv = line.decode("latin-1").split(":", 1)
+                resp_headers[hk.strip().lower()] = hv.strip()
+        if resp_headers.get("sec-websocket-accept") != compute_accept_key(sec_key):
+            return
+
+        while True:
+            try:
+                frame = await asyncio.wait_for(read_frame(reader), timeout=heartbeat_s)
+            except asyncio.TimeoutError:
+                ping_body = json.dumps({"type": "ping"}).encode("utf-8")
+                writer.write(encode_client_frame(OP_TEXT, ping_body))
+                await writer.drain()
+                continue
+            if frame is None:
+                return
+            opcode, payload = frame
+            if opcode == OP_CLOSE:
+                writer.write(encode_client_frame(OP_CLOSE, b""))
+                try:
+                    await writer.drain()
+                except OSError:
+                    pass
+                return
+            if opcode == OP_PING:
+                writer.write(encode_client_frame(OP_PONG, payload))
+                await writer.drain()
+                continue
+            if opcode == OP_TEXT:
+                try:
+                    msg = json.loads(payload.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    continue
+                if isinstance(msg, dict):
+                    on_message(msg)
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+
+
+async def ws_wake_loop(
+    ws_url: str,
+    headers: dict[str, str],
+    on_message: Callable[[dict[str, Any]], None],
+    *,
+    min_backoff_s: float = 2.0,
+    max_backoff_s: float = 60.0,
+) -> None:
+    """Persistent reconnecting WebSocket wake loop with exponential backoff."""
+    backoff = min_backoff_s
+    while True:
+        try:
+            await run_ws_session(ws_url, headers, on_message)
+            backoff = min_backoff_s
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        await asyncio.sleep(backoff)
+        backoff = min(max_backoff_s, backoff * 2.0)
