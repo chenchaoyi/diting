@@ -13,6 +13,7 @@ from . import (
     analyze_cmd as _analyze_cmd,
     args as _args,
     capture_cmd as _capture_cmd,
+    checkup_cmd as _checkup_cmd,
     companion_cmd as _companion_cmd,
     registry as _registry,
     replay_cmd as _replay_cmd,
@@ -107,6 +108,10 @@ def _dispatch_troubleshoot(rest: list[str], _scene_cli: str | None) -> None:
     _troubleshoot_cmd._run_troubleshoot(rest)
 
 
+def _dispatch_checkup(rest: list[str], _scene_cli: str | None) -> None:
+    _checkup_cmd._run_checkup(rest)
+
+
 def _dispatch_companion(rest: list[str], _scene_cli: str | None) -> None:
     _companion_cmd._run_companion(rest)
 
@@ -136,6 +141,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[list[str], str | None], None]] = {
     "analyze": _dispatch_analyze,
     "replay": _dispatch_replay,
     "troubleshoot": _dispatch_troubleshoot,
+    "checkup": _dispatch_checkup,
     "companion": _dispatch_companion,
     "capture": _dispatch_capture,
     "setup": _dispatch_setup,

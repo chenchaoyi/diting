@@ -2108,4 +2108,24 @@ _ZH: dict[str, str] = {
         "老旧 PHY 模式限制吞吐：优先连接 802.11ac/ax/be AP。",
     "Live radio link looks healthy; capture 5 min during an issue (`diting stream --duration 5m --out cap.jsonl`) and re-run with `--log cap.jsonl`.":
         "当前实时无线链路健康；可在问题复现时录制 5 分钟（`diting stream --duration 5m --out cap.jsonl`）再用 `--log cap.jsonl` 诊断。",
+    # ---- Room privacy / hidden-camera checkup CLI ----
+    "FINDINGS": "发现可疑项",
+    "CLEAR": "未发现异常",
+    "HIGH": "高",
+    "MEDIUM": "中",
+    "Room privacy checkup — Verdict: {verdict}":
+        "房间防偷拍巡检 — 结论：{verdict}",
+    "  LAN hosts scanned: {lan} · ONVIF responders: {onvif} · Wi-Fi APs scanned: {wifi}":
+        "  已扫描局域网主机：{lan} · ONVIF 响应：{onvif} · 已扫描 Wi-Fi 热点：{wifi}",
+    "LAN camera findings:": "局域网摄像头疑似项：",
+    "Suspicious Wi-Fi APs:": "可疑 Wi-Fi 热点：",
+    "<hidden SSID>": "<隐藏 SSID>",
+    "  No networked cameras or suspicious spy-camera APs detected.":
+        "  未检测到联网摄像头或可疑偷拍热点。",
+    "Notes:": "提示：",
+    "Reminder: offline SD-card or cellular cameras do not appear on LAN/Wi-Fi scans; inspect mirrors, smoke detectors, adapters, and clocks visually or with diting-mobile's optical assistant.":
+        "提示：纯离线插卡或 4G 流量偷拍摄像头不会出现在局域网或 Wi-Fi 扫描中；请同时配合目视检查或 diting-mobile 的光学红外/反光辅助排查镜面、烟感、充电头和闹钟等高危位置。",
+    "checkup: invalid --duration {val!r}": "checkup：无效的 --duration 值 {val!r}",
+    "checkup: --duration must be positive": "checkup：--duration 必须为正数",
+    "checkup: unknown option {opt!r}": "checkup：未知选项 {opt!r}",
 }

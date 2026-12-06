@@ -57,6 +57,17 @@ _CAMERA_VENDOR_NEEDLES: tuple[str, ...] = (
     "ezviz",
     "amcrest",
     "uniview",
+    "xiongmai",
+    "wyze",
+    "eufy",
+    "foscam",
+    "arlo",
+    "ring",
+    "blink",
+    "xiaoyi",
+    "yi technology",
+    "hisilicon",
+    "ingenic",
 )
 
 _SMART_HOME_VENDOR_NEEDLES: tuple[str, ...] = (
