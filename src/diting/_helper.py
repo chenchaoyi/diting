@@ -212,9 +212,7 @@ def scan_with_error(
         return [], {}, "diting-tianer scan returned malformed JSON"
     if not isinstance(payload, dict):
         return [], {}, "diting-tianer scan returned unexpected JSON payload"
-    iface_meta = payload.get("interface")
-    if not isinstance(iface_meta, dict):
-        iface_meta = {}
+    iface_meta = _normalize_iface_meta(payload.get("interface"))
     nets = payload.get("networks") or []
     ts = datetime.now().astimezone()
     out: list[ScanResult] = []
@@ -251,6 +249,56 @@ def scan_with_error(
             )
         )
     return _dedup_by_bssid(out), iface_meta, None
+
+
+def _normalize_iface_meta(raw: object) -> dict:
+    """Normalize the helper's `interface` metadata dict (ssid/bssid/channel/country)."""
+    if not isinstance(raw, dict):
+        return {}
+    out = dict(raw)
+    raw_ssid = out.get("ssid")
+    if isinstance(raw_ssid, str) and raw_ssid:
+        out["ssid"] = sanitize_text(raw_ssid) or None
+    elif "ssid" in out:
+        out["ssid"] = None
+    raw_bssid = out.get("bssid")
+    if isinstance(raw_bssid, str) and raw_bssid:
+        out["bssid"] = normalize_bssid(raw_bssid) or None
+    elif "bssid" in out:
+        out["bssid"] = None
+    ch = _safe_int(out.get("channel"))
+    if ch is not None and ch > 0:
+        out["channel"] = ch
+    elif "channel" in out:
+        out["channel"] = None
+    return out
+
+
+def connection_identity(binary: str, timeout: float = 6.0) -> dict:
+    """Run `<binary> connection` and return normalized interface metadata.
+
+    Lightweight alternative to `scan()` for one-shot `diting status` and
+    initial connection polling when in-process CoreWLAN is TCC-redacted.
+    Returns `{}` gracefully on older helpers (exit 64), timeout, or errors.
+    """
+    try:
+        proc = subprocess.run(
+            _helper_argv(binary, "connection"),
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return _normalize_iface_meta(payload.get("interface"))
 
 
 def scan(binary: str, timeout: float = 12.0) -> tuple[list[ScanResult], dict]:

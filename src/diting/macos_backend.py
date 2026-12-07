@@ -176,11 +176,12 @@ class MacOSWiFiBackend(WiFiBackend):
         # the helper later, they restart diting. Avoids a stat() on
         # every scan tick.
         self._helper_path: str | None = _helper.find_helper()
-        # Interface metadata last seen from a successful helper scan
-        # (country_code, hardware_address). Lets get_connection() show
-        # fields like country code that are TCC-redacted in the Python
-        # process but visible to the helper bundle.
+        # Interface metadata last seen from a successful helper scan or
+        # `connection` probe (ssid, bssid, channel, country_code,
+        # hardware_address). Lets get_connection() surface fields that are
+        # TCC-redacted in the Python process but visible to the helper bundle.
         self._helper_iface_meta: dict = {}
+        self._helper_conn_probe_ts: float = 0.0
         # Last non-zero `transmitRate()` observed for the current
         # association, scoped to the (ssid, bssid) pair. When the
         # next poll on the same association reports 0, the backend
@@ -235,6 +236,12 @@ class MacOSWiFiBackend(WiFiBackend):
             # when CachedScanRecord overrides a mid-scan channel hop.
             if ch_band is None or cached.channel != prev_ch_num:
                 ch_band = _band_from_channel_number(cached.channel)
+        if ssid is None and bssid is None:
+            h_ssid, h_bssid = self._resolve_helper_identity(channel=ch_num)
+            if h_ssid is not None:
+                ssid = h_ssid
+            if h_bssid is not None:
+                bssid = h_bssid
         # MCS index and spatial-stream count are private CoreWLAN
         # methods (mcsIndex / numberOfSpatialStreams). They are not in
         # the public docs but exist as ObjC selectors and back the
@@ -357,20 +364,68 @@ class MacOSWiFiBackend(WiFiBackend):
             )
         return _helper.associate(self._helper_path, ssid, bssid=bssid)
 
+    def _resolve_helper_identity(
+        self, *, channel: int | None,
+    ) -> tuple[str | None, str | None]:
+        """Return `(ssid, bssid)` from the TCC-granted helper when in-process
+        CoreWLAN and SCDynamicStore are both redacted.
+
+        Reuses `self._helper_iface_meta` refreshed by every `scan()` tick; if
+        the cache is empty or disagrees on channel (e.g. one-shot `diting
+        status` or a fresh roam), probes `diting-tianer connection` at most
+        once per 10 s.
+        """
+        meta = getattr(self, "_helper_iface_meta", None)
+        if not isinstance(meta, dict):
+            meta = {}
+            self._helper_iface_meta = meta
+        cached_ch = meta.get("channel")
+        stale = (
+            not meta.get("bssid")
+            or (
+                cached_ch is not None
+                and channel is not None
+                and cached_ch != channel
+            )
+        )
+        helper_path = getattr(self, "_helper_path", None)
+        if stale and helper_path:
+            now_mono = time.monotonic()
+            last_probe = getattr(self, "_helper_conn_probe_ts", 0.0)
+            if last_probe == 0.0 or (now_mono - last_probe) >= 10.0:
+                self._helper_conn_probe_ts = now_mono
+                fresh = _helper.connection_identity(helper_path)
+                if fresh:
+                    meta.update(fresh)
+                    cached_ch = meta.get("channel")
+        if (
+            cached_ch is not None
+            and channel is not None
+            and cached_ch != channel
+        ):
+            return None, None
+        raw_ssid = meta.get("ssid")
+        ssid = (sanitize_text(raw_ssid) or None) if isinstance(raw_ssid, str) and raw_ssid else None
+        bssid = normalize_bssid(meta.get("bssid"))
+        return ssid, bssid
+
     def permission_state(self) -> PermissionState:
-        # CoreLocation could give a definitive answer, but it requires the
-        # process to be a bundled .app to even prompt the user — useless
-        # for a CLI. Instead infer from observable behaviour:
-        #   CoreWLAN returns BSSID            -> "granted"
-        #   CoreWLAN redacted, fallback works -> "fallback"
-        #   CoreWLAN redacted, fallback fails -> "denied"
+        # Infer effective Location Services visibility:
+        #   CoreWLAN returns BSSID             -> "granted"
+        #   CoreWLAN redacted, SCDynamicStore  -> "fallback"
+        #   Helper bundle returns BSSID        -> "granted"
+        #   All redacted                       -> "denied"
         iface = self._interface()
         if iface is None or iface.wlanChannel() is None:
             return "unknown"
         if iface.bssid():
             return "granted"
         cached = _dynamic_store.read_current_identity(iface.interfaceName())
-        return "fallback" if cached.bssid else "denied"
+        if cached.bssid:
+            return "fallback"
+        ch_num, _, _ = _channel_fields(iface.wlanChannel())
+        _h_ssid, h_bssid = self._resolve_helper_identity(channel=ch_num)
+        return "granted" if h_bssid else "denied"
 
     def scan(self) -> list[ScanResult]:
         # Helper-first: if the diting-tianer.app is installed it owns

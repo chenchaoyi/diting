@@ -349,26 +349,84 @@ async def _run_scan(args: list[str]) -> None:
     if json_mode:
         print(json.dumps(result, ensure_ascii=False))
     else:
-        chrome = sys.stdout
-        for sensor in ("wifi", "ble", "lan", "mdns"):
-            if sensor not in result:
-                continue
-            val = result[sensor]
-            print(f"== {sensor} ==", file=chrome)
-            if isinstance(val, dict) and "error" in val:
-                print(t("  error: {msg}", msg=val["error"]), file=chrome)
-            else:
-                print(t("  {n} result(s)", n=len(val)), file=chrome)
-                for row in val:
-                    label = (
-                        row.get("ssid") or row.get("name")
-                        or row.get("hostname") or row.get("ip")
-                        or row.get("identifier") or "?"
-                    )
-                    rssi = row.get("rssi_dbm")
-                    suffix = f"  {_fmt(rssi, ' dBm')}" if "rssi_dbm" in row else ""
-                    print(f"  {label}{suffix}", file=chrome)
+        _print_scan_human(result, chrome=sys.stdout)
     sys.exit(0 if any_ok else 1)
+
+
+def _format_scan_row(sensor: str, row: dict) -> str:
+    """Format one human-readable row for `diting scan`."""
+    if sensor == "wifi":
+        ssid = row.get("ssid") or t("(hidden)")
+        rssi = _fmt(row.get("rssi_dbm"), " dBm")
+        parts = [f"  {ssid}", rssi]
+        ch = row.get("channel")
+        band = row.get("channel_band")
+        if ch is not None:
+            parts.append(f"ch {ch}" + (f" ({band})" if band else ""))
+        elif band:
+            parts.append(str(band))
+        return "  ".join(parts)
+    if sensor == "ble":
+        name = row.get("name")
+        vendor = row.get("vendor")
+        dtype = row.get("type")
+        decoded = row.get("decoded") if isinstance(row.get("decoded"), dict) else {}
+        dclass = decoded.get("nearby_info.device_class") or decoded.get("ms_cdp.device_type_name")
+        short_id = str(row.get("identifier") or "")[:8]
+        detail = name or dtype or dclass
+        if vendor and detail and detail.lower() != vendor.lower():
+            label = f"{vendor} · {detail}"
+        elif detail:
+            label = str(detail)
+        elif vendor:
+            label = str(vendor)
+        else:
+            label = short_id or "?"
+        if row.get("is_connected"):
+            suffix = f"  [{t('connected')}]"
+        else:
+            suffix = f"  {_fmt(row.get('rssi_dbm'), ' dBm')}"
+        return f"  {label}{suffix}"
+    label = (
+        row.get("ssid") or row.get("name")
+        or row.get("hostname") or row.get("ip")
+        or row.get("identifier") or "?"
+    )
+    rssi = row.get("rssi_dbm")
+    suffix = f"  {_fmt(rssi, ' dBm')}" if "rssi_dbm" in row else ""
+    return f"  {label}{suffix}"
+
+
+def _print_scan_human(result: dict, *, chrome) -> None:
+    for sensor in ("wifi", "ble", "lan", "mdns"):
+        if sensor not in result:
+            continue
+        val = result[sensor]
+        print(f"== {sensor} ==", file=chrome)
+        if isinstance(val, dict) and "error" in val:
+            print(t("  error: {msg}", msg=val["error"]), file=chrome)
+            continue
+        rows = list(val)
+        if sensor == "wifi":
+            rows.sort(
+                key=lambda r: (
+                    r.get("rssi_dbm") is None,
+                    -(r.get("rssi_dbm") if r.get("rssi_dbm") is not None else -999),
+                    (r.get("ssid") or "").lower(),
+                )
+            )
+        elif sensor == "ble":
+            rows.sort(
+                key=lambda r: (
+                    not bool(r.get("is_connected")),
+                    r.get("rssi_dbm") is None,
+                    -(r.get("rssi_dbm") if r.get("rssi_dbm") is not None else -999),
+                    (r.get("name") or r.get("vendor") or "").lower(),
+                )
+            )
+        print(t("  {n} result(s)", n=len(rows)), file=chrome)
+        for row in rows:
+            print(_format_scan_row(sensor, row), file=chrome)
 
 
 

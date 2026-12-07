@@ -11,9 +11,9 @@ from ..i18n import t
 def _denied_hint() -> str:
     return t(
         "WARNING: SSID and BSSID are hidden. CoreWLAN is redacted by Location\n"
-        "         Services and the SCDynamicStore fallback also returned\n"
-        "         nothing. Grant Location Services to your terminal app, or\n"
-        "         see README's macOS 26 caveats section.\n"
+        "         Services and neither diting-tianer nor SCDynamicStore returned\n"
+        "         them. Run `diting setup` to grant Location Services to\n"
+        "         diting-tianer.app, or see README's macOS 26 caveats section.\n"
     )
 
 

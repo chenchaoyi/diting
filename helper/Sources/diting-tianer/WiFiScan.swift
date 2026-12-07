@@ -190,9 +190,7 @@ final class ScanWorker: NSObject, CLLocationManagerDelegate {
             out.append(row)
         }
 
-        var ifaceMeta: [String: Any] = ["name": iface.interfaceName ?? "?"]
-        if let cc = iface.countryCode() { ifaceMeta["country_code"] = cc }
-        if let hw = iface.hardwareAddress() { ifaceMeta["hardware_address"] = hw }
+        let ifaceMeta = buildInterfaceMeta(iface)
 
         let payload: [String: Any] = [
             "schema": 3,
@@ -337,6 +335,155 @@ private func runScanViaLaunchInner() -> Never {
     worker.start()
     app.run()
     exit(0)  // unreachable; worker exits the process via exit(0)
+}
+
+// ---------------------------------------------------------------------
+// CLI mode: connection (fast current-association identity without scan)
+// ---------------------------------------------------------------------
+
+private func buildInterfaceMeta(_ iface: CWInterface) -> [String: Any] {
+    var ifaceMeta: [String: Any] = ["name": iface.interfaceName ?? "?"]
+    if let s = iface.ssid() { ifaceMeta["ssid"] = s }
+    if let b = iface.bssid() { ifaceMeta["bssid"] = b }
+    if let ch = iface.wlanChannel() { ifaceMeta["channel"] = ch.channelNumber }
+    if let cc = iface.countryCode() { ifaceMeta["country_code"] = cc }
+    if let hw = iface.hardwareAddress() { ifaceMeta["hardware_address"] = hw }
+    return ifaceMeta
+}
+
+final class ConnectionWorker: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private var done = false
+    private var proceeded = false
+
+    func start() {
+        manager.delegate = self
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            self?.proceed()
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if manager.authorizationStatus == .notDetermined { return }
+        proceed()
+    }
+
+    func locationManager(_ manager: CLLocationManager,
+                         didChangeAuthorization status: CLAuthorizationStatus) {
+        if status == .notDetermined { return }
+        proceed()
+    }
+
+    private func proceed() {
+        guard !proceeded, !done else { return }
+        proceeded = true
+        switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            manager.requestWhenInUseAuthorization()
+            manager.startUpdatingLocation()
+            attemptRead(attempt: 0)
+        default:
+            emitCurrentConnection()
+        }
+    }
+
+    private func attemptRead(attempt: Int) {
+        guard !done else { return }
+        let client = CWWiFiClient.shared()
+        guard let iface = client.interface() else {
+            done = true
+            emitError("no Wi-Fi interface")
+        }
+        // Not associated or already unredacted or out of retries: emit immediately.
+        if iface.wlanChannel() == nil || iface.bssid() != nil || attempt >= 6 {
+            emitCurrentConnection(iface: iface)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.attemptRead(attempt: attempt + 1)
+        }
+    }
+
+    private func emitCurrentConnection(iface providedIface: CWInterface? = nil) {
+        guard !done else { return }
+        done = true
+        guard let iface = providedIface ?? CWWiFiClient.shared().interface() else {
+            emitError("no Wi-Fi interface")
+        }
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+        let payload: [String: Any] = [
+            "schema": 1,
+            "associated": iface.wlanChannel() != nil,
+            "interface": buildInterfaceMeta(iface),
+            "timestamp": timestamp,
+        ]
+        do {
+            let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+            if let outPath = ProcessInfo.processInfo.environment["DITING_CONN_OUT"] {
+                let url = URL(fileURLWithPath: outPath)
+                try data.write(to: url, options: .atomic)
+                exit(0)
+            }
+            FileHandle.standardOutput.write(data)
+            FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+            exit(0)
+        } catch {
+            emitError("json encode failed: \(error.localizedDescription)")
+        }
+    }
+}
+
+private var g_connectionWorker: ConnectionWorker?
+
+func runConnectionAndDumpJSON() -> Never {
+    if ProcessInfo.processInfo.environment["DITING_CONN_VIA_LAUNCH"] == "1" {
+        runConnectionViaLaunchInner()
+    }
+    runConnectionViaLaunchOuter()
+}
+
+private func runConnectionViaLaunchOuter() -> Never {
+    let outPath = NSTemporaryDirectory() + "diting-conn-\(UUID().uuidString).json"
+    let bundlePath = Bundle.main.bundlePath
+
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+    task.arguments = [
+        "-W",
+        "-g",
+        "-n",
+        "-a", bundlePath,
+        "--env", "DITING_CONN_VIA_LAUNCH=1",
+        "--env", "DITING_CONN_OUT=\(outPath)",
+        "--args", "connection",
+    ]
+    do {
+        try task.run()
+    } catch {
+        emitError("connection-via-launch spawn failed: \(error.localizedDescription)")
+    }
+    task.waitUntilExit()
+
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: outPath)) else {
+        emitError("connection-via-launch produced no output at \(outPath)")
+    }
+    FileHandle.standardOutput.write(data)
+    if data.last != UInt8(ascii: "\n") {
+        FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+    }
+    try? FileManager.default.removeItem(atPath: outPath)
+    exit(task.terminationStatus)
+}
+
+private func runConnectionViaLaunchInner() -> Never {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.prohibited)
+
+    let worker = ConnectionWorker()
+    g_connectionWorker = worker
+    worker.start()
+    app.run()
+    exit(0)
 }
 
 // Decode the few beacon information elements diagnostics-grade

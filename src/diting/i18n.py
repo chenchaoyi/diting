@@ -613,17 +613,17 @@ _ZH: dict[str, str] = {
     # ---- `diting once` plain-text output ----
     "backend:    {name}": "后端：    {name}",
     "status:     not associated": "状态：    未连接",
-    "timestamp:  {ts}": "时间：     {ts}",
+    "timestamp:  {ts}": "时间：    {ts}",
     "Country": "区码",
     "Router": "网关",
     "WARNING: SSID and BSSID are hidden. CoreWLAN is redacted by Location\n"
-    "         Services and the SCDynamicStore fallback also returned\n"
-    "         nothing. Grant Location Services to your terminal app, or\n"
-    "         see README's macOS 26 caveats section.\n":
+    "         Services and neither diting-tianer nor SCDynamicStore returned\n"
+    "         them. Run `diting setup` to grant Location Services to\n"
+    "         diting-tianer.app, or see README's macOS 26 caveats section.\n":
         "警告：SSID 与 BSSID 不可见。CoreWLAN 被「定位服务」隐藏，\n"
-        "      SCDynamicStore 旁路也没有数据。请给你的终端 App 授予\n"
-        "      「定位服务」权限，或参考 README 的「macOS 26 注意事项」\n"
-        "      一节。\n",
+        "      diting-tianer 与 SCDynamicStore 均未返回该信息。请运行\n"
+        "      `diting setup` 为 diting-tianer.app 授予「定位服务」权限，\n"
+        "      或参考 README 的「macOS 26 注意事项」一节。\n",
     "note: SSID/BSSID via SCDynamicStore fallback (CoreWLAN is redacted).\n":
         "提示：SSID 与 BSSID 来自 SCDynamicStore 旁路（CoreWLAN 已被隐藏）。\n",
 
@@ -2123,6 +2123,20 @@ _ZH: dict[str, str] = {
     "  No networked cameras or suspicious spy-camera APs detected.":
         "  未检测到联网摄像头或可疑偷拍热点。",
     "Notes:": "提示：",
+    "hidden SSID at very close range ({rssi} dBm >= {thresh} dBm)":
+        "极近距离隐藏 SSID（{rssi} dBm >= {thresh} dBm）",
+    "matches spy-camera AP pattern ({label})":
+        "命中偷拍摄像头热点特征（{label}）",
+    "LAN sweep timed out after {sec}s — re-run with a larger --duration":
+        "局域网扫描在 {sec}s 后超时 — 请增大 --duration 后重试",
+    "LAN sweep timed out after {sec}s (inspected {n} partial host(s))":
+        "局域网扫描在 {sec}s 后超时（已检查部分主机 {n} 台）",
+    "LAN unavailable: not associated to an IPv4 Wi-Fi network":
+        "局域网不可用：当前未连接 IPv4 Wi-Fi 网络",
+    "Wi-Fi scan unavailable: diting-tianer helper not found":
+        "Wi-Fi 扫描不可用：未找到 diting-tianer helper",
+    "Wi-Fi SSIDs redacted by macOS Location Services — run 'diting setup' to grant permission for spy-camera AP detection":
+        "Wi-Fi SSID 被 macOS「定位服务」隐藏 — 请运行 `diting setup` 授权以启用偷拍热点检测",
     "Reminder: offline SD-card or cellular cameras do not appear on LAN/Wi-Fi scans; inspect mirrors, smoke detectors, adapters, and clocks visually or with diting-mobile's optical assistant.":
         "提示：纯离线插卡或 4G 流量偷拍摄像头不会出现在局域网或 Wi-Fi 扫描中；请同时配合目视检查或 diting-mobile 的光学红外/反光辅助排查镜面、烟感、充电头和闹钟等高危位置。",
     "checkup: invalid --duration {val!r}": "checkup：无效的 --duration 值 {val!r}",

@@ -29,9 +29,74 @@ from __future__ import annotations
 from typing import Any
 
 from ..ble import BLEDevice
+from ..sanitize import sanitize_text
 from . import register
 
 _XIAOMI_CID = 0x038F
+_XIAOMI_FCC0_UUID = "FCC0"
+
+
+def xiaomi_fcc0_device_name(
+    service_data: tuple[tuple[str, str], ...],
+) -> str | None:
+    """Extract a validated UTF-8 device name from Xiaomi `0xFCC0` service data.
+
+    Observed in Xiaomi HyperOS / Mi Continuity BLE advertisements (28-byte
+    `0xFCC0` service data starting with `0x03`), where byte 14 carries a
+    nibble-tagged length (`0x20 | name_len`) followed immediately by the
+    UTF-8 device name (e.g. `29 5869616f6d69203135` -> `"Xiaomi 15"`).
+    Strictly validates length bounds and printable characters; abstains
+    (`None`) on anything malformed or ambiguous.
+    """
+    for uuid, hex_str in service_data:
+        if uuid.upper() != _XIAOMI_FCC0_UUID:
+            continue
+        try:
+            blob = bytes.fromhex(hex_str)
+        except ValueError:
+            continue
+        if len(blob) < 16 or blob[0] != 0x03:
+            continue
+        tag_len = blob[14]
+        if (tag_len & 0xF0) != 0x20:
+            continue
+        name_len = tag_len & 0x0F
+        if name_len < 3 or 15 + name_len > len(blob):
+            continue
+        try:
+            raw = blob[15 : 15 + name_len].decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if not raw.isprintable():
+            continue
+        clean = sanitize_text(raw).strip()
+        if len(clean) >= 3 and sum(ch.isalnum() for ch in clean) >= 2:
+            return clean
+    return None
+
+
+@register
+def decode_fcc0(d: BLEDevice) -> dict[str, Any] | None:
+    """Xiaomi HyperOS / Mi Continuity `0xFCC0` service-data decoder."""
+    for uuid, hex_str in d.service_data:
+        if uuid.upper() != _XIAOMI_FCC0_UUID:
+            continue
+        try:
+            blob = bytes.fromhex(hex_str)
+        except ValueError:
+            return None
+        if not blob:
+            return None
+        out: dict[str, Any] = {
+            "xiaomi.service_uuid": _XIAOMI_FCC0_UUID,
+            "xiaomi.payload_hex": blob.hex(),
+            "xiaomi.payload_len": len(blob),
+        }
+        dev_name = xiaomi_fcc0_device_name(d.service_data)
+        if dev_name:
+            out["xiaomi.device_name"] = dev_name
+        return out
+    return None
 
 
 @register
