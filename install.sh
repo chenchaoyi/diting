@@ -464,6 +464,18 @@ if [ "$OS" != "Darwin" ]; then
   die "diting is macOS-only (uname -s = $OS)"
 fi
 
+# Under Rosetta 2 on Apple Silicon (e.g. `diting update` invoked from a
+# previously-installed x86_64 binary, or a Rosetta shell), `uname -m`
+# reports `x86_64` while the host CPU is actually arm64. Prefer native
+# arm64 so Apple Silicon users are never trapped in Rosetta (which would
+# also execute the x86_64 slice of the universal2 helper and collide with
+# the arm64 slice's ad-hoc cdhash in macOS locationd).
+if [ "$ARCH_RAW" = "x86_64" ] || [ "$ARCH_RAW" = "amd64" ]; then
+  if [ "$(sysctl -in hw.optional.arm64 2>/dev/null || true)" = "1" ]; then
+    ARCH_RAW="arm64"
+  fi
+fi
+
 case "$ARCH_RAW" in
   arm64|aarch64) ARCH="arm64" ;;
   x86_64|amd64)  ARCH="x86_64" ;;
@@ -701,7 +713,14 @@ else
   # Indent `diting setup`'s output the same 7 spaces under the step header in
   # the framed tiers (FULL / PLAIN). TIER LOG keeps the flush-left prose the
   # install tests pin.
-  if [ "$TIER" = "log" ]; then
+  if [ "$ARCH" = "arm64" ] && [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || true)" = "1" ]; then
+    if [ "$TIER" = "log" ]; then
+      DITING_LANG="${DITING_LOCALE}" /usr/bin/arch -arm64 "${BIN_DIR}/diting" setup || true
+    else
+      DITING_LANG="${DITING_LOCALE}" DITING_SETUP_INDENT=7 \
+        /usr/bin/arch -arm64 "${BIN_DIR}/diting" setup || true
+    fi
+  elif [ "$TIER" = "log" ]; then
     DITING_LANG="${DITING_LOCALE}" "${BIN_DIR}/diting" setup || true
   else
     DITING_LANG="${DITING_LOCALE}" DITING_SETUP_INDENT=7 \

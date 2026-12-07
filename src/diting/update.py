@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import urllib.request
 
 # Same repo + install URL the README documents. `DITING_REPO` mirrors the
@@ -129,6 +130,28 @@ def fetch_latest_tag(*, timeout: float = 10.0) -> str:
     raise last_exc
 
 
+def _is_rosetta_on_arm64() -> bool:
+    """True when this process is running under Rosetta 2 on Apple Silicon."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        val = ctypes.c_int(0)
+        size = ctypes.c_size_t(ctypes.sizeof(val))
+        rc = libc.sysctlbyname(
+            b"sysctl.proc_translated",
+            ctypes.byref(val),
+            ctypes.byref(size),
+            None,
+            0,
+        )
+        return rc == 0 and val.value == 1
+    except (OSError, AttributeError):
+        return False
+
+
 def run_installer(tag: str, *, lang: str | None = None,
                   timeout: float = 30.0) -> int:
     """Fetch tag-pinned `install.sh` (with CN mirror fallback) and run it
@@ -159,5 +182,10 @@ def run_installer(tag: str, *, lang: str | None = None,
     env["DITING_VERSION"] = tag
     if lang:
         env["DITING_LANG"] = lang
-    proc = subprocess.run(["bash", "-s"], input=script, env=env)
+    cmd = (
+        ["/usr/bin/arch", "-arm64", "bash", "-s"]
+        if _is_rosetta_on_arm64()
+        else ["bash", "-s"]
+    )
+    proc = subprocess.run(cmd, input=script, env=env)
     return proc.returncode

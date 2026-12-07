@@ -24,10 +24,13 @@ Search order for the bundle:
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
+import struct
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -98,6 +101,79 @@ def _resolve(path: Path) -> str | None:
     return None
 
 
+_FAT_MAGIC = 0xCAFEBABE
+_FAT_MAGIC_64 = 0xCAFEBABF
+_CPU_TYPE_ARM64 = 0x0100000C
+
+
+@functools.lru_cache(maxsize=1)
+def _is_rosetta_on_arm64() -> bool:
+    """True when this Python process runs under Rosetta 2 on Apple Silicon."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        val = ctypes.c_int(0)
+        size = ctypes.c_size_t(ctypes.sizeof(val))
+        rc = libc.sysctlbyname(
+            b"sysctl.proc_translated",
+            ctypes.byref(val),
+            ctypes.byref(size),
+            None,
+            0,
+        )
+        return rc == 0 and val.value == 1
+    except (OSError, AttributeError):
+        return False
+
+
+def _is_universal_with_arm64(binary: str) -> bool:
+    """True iff ``binary`` is a Mach-O universal (fat) binary carrying an arm64 slice."""
+    try:
+        with open(binary, "rb") as fh:
+            hdr = fh.read(8)
+            if len(hdr) < 8:
+                return False
+            magic, nfat = struct.unpack(">II", hdr)
+            if magic == _FAT_MAGIC:
+                entry_size = 20
+            elif magic == _FAT_MAGIC_64:
+                entry_size = 32
+            else:
+                return False
+            # Cap slice count to guard against corrupted headers.
+            for _ in range(min(nfat, 16)):
+                entry = fh.read(entry_size)
+                if len(entry) < 4:
+                    return False
+                (cputype,) = struct.unpack(">I", entry[:4])
+                if cputype == _CPU_TYPE_ARM64:
+                    return True
+            return False
+    except OSError:
+        return False
+
+
+def _helper_argv(binary: str, *args: str) -> list[str]:
+    """Build the argv for invoking the helper binary.
+
+    When a Rosetta-translated Python process runs a universal2 ad-hoc-signed
+    helper on Apple Silicon, macOS would otherwise pick the x86_64 slice whose
+    ad-hoc CDHash differs from the arm64 slice launched via ``open``, causing
+    ``locationd`` to invalidate Location authorization. Prefixing with
+    ``/usr/bin/arch -arm64`` ensures the helper always runs natively.
+    """
+    if (
+        _is_rosetta_on_arm64()
+        and _is_universal_with_arm64(binary)
+        and os.path.exists("/usr/bin/arch")
+    ):
+        return ["/usr/bin/arch", "-arm64", binary, *args]
+    return [binary, *args]
+
+
 def scan_with_error(
     binary: str, timeout: float = 12.0
 ) -> tuple[list[ScanResult], dict, str | None]:
@@ -110,7 +186,7 @@ def scan_with_error(
     """
     try:
         proc = subprocess.run(
-            [binary, "scan"],
+            _helper_argv(binary, "scan"),
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -410,7 +486,7 @@ def has_permission(binary: str) -> bool:
     """
     try:
         proc = subprocess.run(
-            [binary, "scan"], capture_output=True, timeout=12, check=False
+            _helper_argv(binary, "scan"), capture_output=True, timeout=12, check=False
         )
     except (subprocess.TimeoutExpired, OSError):
         return False
@@ -438,7 +514,7 @@ def has_bluetooth_permission(binary: str) -> bool:
     """
     try:
         proc = subprocess.run(
-            [binary, "bluetooth-status"],
+            _helper_argv(binary, "bluetooth-status"),
             capture_output=True, timeout=8, check=False,
         )
     except (subprocess.TimeoutExpired, OSError):
@@ -460,7 +536,7 @@ def _auth_status(binary: str, subcommand: str, *, env: dict | None = None,
                  timeout: float = 6.0) -> str:
     try:
         proc = subprocess.run(
-            [binary, subcommand], capture_output=True, timeout=timeout,
+            _helper_argv(binary, subcommand), capture_output=True, timeout=timeout,
             check=False, env=env,
         )
     except (subprocess.TimeoutExpired, OSError):
