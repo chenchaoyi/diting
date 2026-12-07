@@ -63,11 +63,7 @@ def _run_heuristics(
     suspicious_jump = False
     for i in range(1, len(sorted_ts)):
         gap = (sorted_ts[i] - sorted_ts[i - 1]).total_seconds()
-        if 3500 <= (gap % 3600) <= 3600 - 100 and gap >= 3500:
-            # Gap of ~Nh ± a few seconds. Likely tz mislabel.
-            suspicious_jump = True
-            break
-        # Specifically: gap is N hours within 5 s.
+        # Specifically: gap is N hours within 5 s (likely local/UTC tz mislabel).
         for hours in range(1, 24):
             if abs(gap - hours * 3600) < 5:
                 suspicious_jump = True
@@ -195,7 +191,7 @@ def _run_heuristics(
     #     network_change events the heuristic stays quiet — that
     #     means the post-fix code refreshed the poller correctly.
     if (
-        r.loss_burst_count >= 5
+        r.router_loss_burst_count >= 5
         and not r.network_changes
         and len(r.distinct_router_ips) <= 1
         and r.roams >= 1
@@ -212,7 +208,7 @@ def _run_heuristics(
                 "pinging the previous network's gateway. The flood "
                 "of loss bursts is then a measurement artifact, not "
                 "real link degradation.",
-                n=r.loss_burst_count, ip=ip, roams=r.roams,
+                n=r.router_loss_burst_count, ip=ip, roams=r.roams,
             ),
             todo=t(
                 "Update diting and re-record. Post-fix the "

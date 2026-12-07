@@ -182,7 +182,7 @@ class SessionStore:
     # ---------- lifecycle ----------
 
     def build_argv(self, *, capture_path: Path, sensors: str | None,
-                   duration: str | None) -> list[str]:
+                   duration: str | None, scene: str | None = None) -> list[str]:
         # In a PyInstaller frozen install (`~/.local/bin/diting`, the shipped
         # binary) `sys.executable` IS the `diting` binary, which does not
         # understand `-m diting` — it parses `-m` as a subcommand and exits
@@ -191,10 +191,12 @@ class SessionStore:
         # source / `uv run` install (where `sys.executable` is a real Python)
         # uses `-m diting`.
         if getattr(sys, "frozen", False):
-            argv = [sys.executable, "stream", "--out", str(capture_path)]
+            argv = [sys.executable]
         else:
-            argv = [sys.executable, "-m", "diting", "stream",
-                    "--out", str(capture_path)]
+            argv = [sys.executable, "-m", "diting"]
+        if scene:
+            argv += ["--scene", scene]
+        argv += ["stream", "--out", str(capture_path)]
         if sensors:
             argv += ["--sensors", sensors]
         if duration:
@@ -203,7 +205,7 @@ class SessionStore:
 
     def start(self, *, name: str, sensors: str | None = None,
               out: str | None = None, duration: str | None = None,
-              spawn=None) -> dict:
+              scene: str | None = None, spawn=None) -> dict:
         """Spawn a detached capture and record it. ``spawn`` is an injection
         seam for tests: ``spawn(argv, stderr_path) -> pid``."""
         self.validate_name(name)
@@ -217,7 +219,10 @@ class SessionStore:
             Path(out).expanduser() if out else self.default_capture_path(name)
         )
         argv = self.build_argv(
-            capture_path=capture_path, sensors=sensors, duration=duration,
+            capture_path=capture_path,
+            sensors=sensors,
+            duration=duration,
+            scene=scene,
         )
         stderr_path = self._stderr_path(name)
         pid = (spawn or self._spawn)(argv, stderr_path)
@@ -233,6 +238,8 @@ class SessionStore:
             "status": "running",
             "argv": argv,
         }
+        if scene:
+            rec["scene"] = scene
         if pid_start:
             rec["pid_start_time"] = pid_start
         self.write_record(rec)

@@ -92,26 +92,31 @@ def is_newer(latest: str, current: str) -> bool:
 def fetch_latest_tag(*, timeout: float = 10.0) -> str:
     """Return the latest release tag (e.g. `v2.0.5`) from the GitHub API,
     falling back through the CN mirror redirect chain when direct API access
-    fails and `DITING_INSTALL_MIRROR` permits mirrors."""
+    fails and `DITING_INSTALL_MIRROR` permits mirrors. When
+    `DITING_INSTALL_MIRROR=ghproxy` is set explicitly, query the mirror
+    redirect chain first instead of waiting for a direct `api.github.com`
+    timeout."""
     last_exc: Exception | None = None
-    req = urllib.request.Request(
-        LATEST_API_URL,
-        headers={"Accept": "application/vnd.github+json", "User-Agent": _UA},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-            data = json.load(resp)
-        tag = data.get("tag_name")
-        if tag:
-            return tag
-        last_exc = RuntimeError("releases/latest response had no tag_name")
-    except Exception as exc:  # noqa: BLE001
-        last_exc = exc
-
     mirror = os.environ.get("DITING_INSTALL_MIRROR", "auto").strip()
-    if mirror == "github":
-        assert last_exc is not None
-        raise last_exc
+
+    if mirror != "ghproxy":
+        req = urllib.request.Request(
+            LATEST_API_URL,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": _UA},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+                data = json.load(resp)
+            tag = data.get("tag_name")
+            if tag:
+                return tag
+            last_exc = RuntimeError("releases/latest response had no tag_name")
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+
+        if mirror == "github":
+            assert last_exc is not None
+            raise last_exc
 
     for url in _candidate_urls(LATEST_PAGE_URL, mirror=mirror):
         if url == LATEST_PAGE_URL:
@@ -126,7 +131,8 @@ def fetch_latest_tag(*, timeout: float = 10.0) -> str:
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
 
-    assert last_exc is not None
+    if last_exc is None:
+        last_exc = RuntimeError("could not resolve latest release tag from mirror")
     raise last_exc
 
 

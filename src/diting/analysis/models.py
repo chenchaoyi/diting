@@ -214,6 +214,7 @@ class Report:
     latency_spike_max_rtt: float | None
     loss_burst_count: int
     loss_burst_max_pct: float | None
+    router_loss_burst_count: int = 0
     network_changes: list[tuple[str | None, str | None]] = field(
         default_factory=list,
     )

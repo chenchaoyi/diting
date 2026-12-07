@@ -139,7 +139,7 @@ class ConnectionPanel(Static):
             or (cluster_label(conn.bssid) if conn.bssid else None)
             or t("(unknown)")
         )
-        band = band_label(conn.channel)
+        band = _band_bucket(conn)
         header = Text()
         header.append(ap_name, style="bold cyan")
         if band:
@@ -477,11 +477,11 @@ def _help_content() -> tuple[Text, Text]:
 
     def line(label: str, desc: str) -> None:
         body.append("  ")
-        body.append(f"{label:<6}", style="bold")
-        # Prepend a guaranteed separator: `:<6` is a MINIMUM width, so a
-        # label that is exactly 6 chars ("Events") or longer ("enter / i")
-        # gets no trailing pad and the description would abut it
-        # ("Eventsstrip", "enter / iinspect"). One leading space keeps a
+        body.append(pad_cells(label, 6), style="bold")
+        # Prepend a guaranteed separator: `pad_cells(..., 6)` is a MINIMUM
+        # width, so a label that is 6 cells ("Events") or longer
+        # ("enter / i") gets no trailing pad and the description would abut
+        # it ("Eventsstrip", "enter / iinspect"). One leading space keeps a
         # gap for every label length.
         body.append(" " + desc + "\n")
 
@@ -3166,27 +3166,26 @@ def _scan_line(r: ScanResult, current_bssid: str | None, inv: NetworkInventory) 
         bssid_style = "dim"
         security_text, security_style = _security_badge(r.security)
 
-    # band display uses the short form (2.4G / 5G) derived from the
-    # channel number — fixed width 4 keeps subsequent columns aligned.
-    # The verbose "2.4 GHz" form would overflow column 4 and shift
-    # every column to the right by two characters on 2.4 GHz rows.
-    band_short = band_label(r.channel) or "?"
+    # band display uses the short form (2.4G / 5G / 6G) preferring explicit
+    # channel_band metadata over channel-number heuristics — fixed width 4
+    # keeps subsequent columns aligned.
+    band_short = _band_bucket(r) or "?"
 
     line = Text()
     line.append(f" {star:<2}", style="bold cyan" if is_current else "")
     line.append(f"{r.rssi_dbm if r.rssi_dbm is not None else '?':>{_COL_RSSI}}  ", style=rssi_color)
     line.append(_signal_bar(r.rssi_dbm, length=_COL_SIGNAL))
     line.append("  ")
-    # ASCII-only fields keep str.format alignment for speed; ap_text
-    # and ssid_text can hold CJK (user-defined inventory names, real
-    # network SSIDs in foreign locales) so they go through fit_cells
-    # which counts terminal cells and never chops a wide glyph.
+    # ASCII-only fields keep str.format alignment for speed; ap_text,
+    # ssid_text, and bssid_text (which may render localized "(redacted)" in
+    # ZH) can hold CJK so they go through fit_cells which counts terminal
+    # cells and never chops a wide glyph.
     line.append(f"{r.channel if r.channel is not None else '?':<{_COL_CH}}  ", style="white")
     line.append(f"{band_short:<{_COL_BAND}}  ", style="white")
     line.append(fit_cells(ap_text, _COL_AP) + "  ", style=ap_style)
     line.append(fit_cells(ssid_text, _COL_SSID) + "  ", style=ssid_style)
     line.append(f"{security_text:<{_COL_SEC}}  ", style=security_style)
-    line.append(f"{bssid_text:<{_COL_BSSID}}  ", style=bssid_style)
+    line.append(fit_cells(bssid_text, _COL_BSSID) + "  ", style=bssid_style)
     width_str = f"{r.channel_width_mhz}MHz" if r.channel_width_mhz else "?"
     line.append(f"{width_str:<{_COL_WIDTH}}", style="white")
     if is_current:
@@ -3474,7 +3473,7 @@ def _ble_section_header(label: str, count: int, width: int = 80) -> Text:
     # Build "── {title} ──...──" filling to width.
     prefix = "── "
     suffix_min = 4  # at least " ──" trailing
-    used = len(prefix) + len(title) + 1  # +1 trailing space before fill
+    used = cell_len(prefix) + cell_len(title) + 1  # +1 trailing space before fill
     fill_len = max(width - used - suffix_min, 4)
     line = Text(style="dim")
     line.append(prefix)
@@ -3710,26 +3709,12 @@ def _bonjour_age_text(d, now: datetime) -> str:
     return t("{n}s", n=int(delta))
 
 
-def _bonjour_by_host_rows(
-    devices: list, now: datetime, *, lan_lookup=None,
-) -> list[tuple[Text, str]]:
-    """Render the Bonjour panel grouped by host.
+def _bonjour_group_hosts(devices: list) -> list[tuple[str, list]]:
+    """Group Bonjour devices by normalized host display key, newest-host-first.
 
-    Each row carries one host. The services column folds every service
-    type announced by that host into an alphabetically-ordered,
-    comma-joined string (`AirPlay, AirPlay audio, Apple Companion, …`).
-    Truncated via ``fit_cells`` so long lists collapse with an
-    ellipsis instead of overflowing the column.
-
-    The row's vendor / name / age / host fields come from the
-    freshest service announce for that host. The row key is the host
-    string (with the trailing ``.`` stripped) — distinct from the
-    per-service `_bonjour_row_key` used in `service` mode, but stable
-    across re-sorts in `by-host` mode.
-
-    Hosts without an announced ``host`` field (rare) fall back to
-    joining their addresses or to the per-service key as a last
-    resort, so every row still has a unique cursor target.
+    Shared by `_bonjour_by_host_rows()` and the app's `by-host` selection,
+    click, lookup, and stale-selection pruning so rendered row keys and
+    interaction keys stay 1:1.
     """
     groups: dict[str, list] = {}
     for d in devices:
@@ -3745,17 +3730,37 @@ def _bonjour_by_host_rows(
             )
         groups.setdefault(host, []).append(d)
 
-    # Newest-host-first so a freshly-re-advertising host floats to the
-    # top of the panel.
     host_order = sorted(
         groups.keys(),
         key=lambda h: max(d.last_seen for d in groups[h]),
         reverse=True,
     )
+    return [(host, groups[host]) for host in host_order]
 
+
+def _bonjour_by_host_rows(
+    devices: list, now: datetime, *, lan_lookup=None,
+) -> list[tuple[Text, str]]:
+    """Render the Bonjour panel grouped by host.
+
+    Each row carries one host. The services column folds every service
+    type announced by that host into an alphabetically-ordered,
+    comma-joined string (`AirPlay, AirPlay audio, Apple Companion, …`).
+    Truncated via ``fit_cells(..., ellipsis=True)`` so long lists collapse
+    with an ellipsis instead of overflowing the column.
+
+    The row's vendor / name / age / host fields come from the
+    freshest service announce for that host. The row key is the host
+    string (with the trailing ``.`` stripped) — distinct from the
+    per-service `_bonjour_row_key` used in `service` mode, but stable
+    across re-sorts in `by-host` mode.
+
+    Hosts without an announced ``host`` field (rare) fall back to
+    joining their addresses or to the per-service key as a last
+    resort, so every row still has a unique cursor target.
+    """
     out: list[tuple[Text, str]] = []
-    for host in host_order:
-        members = groups[host]
+    for host, members in _bonjour_group_hosts(devices):
         freshest = max(members, key=lambda d: d.last_seen)
         # Vendor / name / age come from the freshest member. When
         # Bonjour-derived vendor is None, fall back to the LAN side's
@@ -3789,14 +3794,7 @@ def _bonjour_by_host_rows(
             t(d.category) for d in members if d.category
         })
         services_text = ", ".join(cats) if cats else ""
-        # `fit_cells` hard-truncates without an ellipsis, which is the
-        # right default for AP / device names where every glyph
-        # matters. For a comma-joined list we'd rather lose a couple
-        # of cells and gain a `…` hint that more services are folded
-        # in; otherwise the user reads `AirPlay, AirP` and assumes
-        # that's the complete list.
-        if cell_len(services_text) > _COL_MDNS_SERVICES:
-            services_text = services_text[: _COL_MDNS_SERVICES - 1].rstrip() + "…"
+        services_cell = fit_cells(services_text, _COL_MDNS_SERVICES, ellipsis=True)
 
         age_text = _bonjour_age_text(freshest, now)
 
@@ -3806,9 +3804,7 @@ def _bonjour_by_host_rows(
         line.append(
             fit_cells(name_text, _COL_MDNS_NAME) + "  ", style=name_style,
         )
-        line.append(
-            fit_cells(services_text, _COL_MDNS_SERVICES) + "  ", style="dim",
-        )
+        line.append(services_cell + "  ", style="dim")
         line.append(
             fit_cells(age_text, _COL_MDNS_AGE) + "  ", style="dim",
         )
@@ -5818,9 +5814,9 @@ class LANProbeConsentScreen(ModalScreen):
     """
 
     BINDINGS = [
-        Binding("escape", "app.pop_screen", "Cancel"),
-        Binding("q", "app.pop_screen", "Cancel"),
-        Binding("y", "confirm", "Confirm"),
+        Binding("escape", "app.pop_screen", t("Cancel")),
+        Binding("q", "app.pop_screen", t("Cancel")),
+        Binding("y", "confirm", t("Confirm")),
     ]
 
     DEFAULT_CSS = """
@@ -6189,6 +6185,7 @@ class CompanionScreen(ModalScreen):
         super().__init__()
         self._presence: dict[str, Any] | None = None
         self._presence_errored = False
+        self._presence_inflight = False
         self._presence_timer = None
         self._camera_busy = False
         self._camera_status = ""  # transient result line after a toggle
@@ -6241,28 +6238,36 @@ class CompanionScreen(ModalScreen):
         from ..companion import state as cstate
         from ..companion.relay_client import RelayClient
 
+        if self._presence_inflight or not self.is_mounted:
+            return
         # Honour the companion mute (`--no-companion` / DITING_COMPANION=0):
         # no relay traffic at all, including the presence poll. Leaves the
         # line in its dim "checking…" rest state.
         if os.environ.get("DITING_COMPANION") == "0":
             return
-        st = cstate.load_state()
-        if st is None:
-            self._presence = None
-            self._presence_errored = False
-            self._render_presence()
-            return
+        self._presence_inflight = True
         try:
-            client = RelayClient(st.relay_url, st.channel, st.relay_token())
-            result = await run_daemon(client.fetch_presence)
-        except Exception:
-            result = None
-        if result is None:
-            self._presence_errored = True
-        else:
-            self._presence = result
-            self._presence_errored = False
-        self._render_presence()
+            st = cstate.load_state()
+            if st is None:
+                self._presence = None
+                self._presence_errored = False
+                if self.is_mounted:
+                    self._render_presence()
+                return
+            try:
+                client = RelayClient(st.relay_url, st.channel, st.relay_token())
+                result = await run_daemon(client.fetch_presence)
+            except Exception:
+                result = None
+            if result is None:
+                self._presence_errored = True
+            else:
+                self._presence = result
+                self._presence_errored = False
+            if self.is_mounted:
+                self._render_presence()
+        finally:
+            self._presence_inflight = False
 
     def _content(self) -> tuple[Text, Text]:
         import os
@@ -6310,7 +6315,11 @@ class CompanionScreen(ModalScreen):
 
         existing = cstate.load_state()
         if existing is not None:
-            asyncio.create_task(run_daemon(cruntime.delete_remote_channel, existing))
+            self.app.run_worker(
+                run_daemon(cruntime.delete_remote_channel, existing),
+                exclusive=False,
+                name="companion-delete-channel",
+            )
         relay = os.environ.get("DITING_COMPANION_RELAY") or DEFAULT_RELAY_URL
         cstate.PairingState.generate(relay).save()
         self.app._reload_companion()  # type: ignore[attr-defined]
@@ -6327,7 +6336,11 @@ class CompanionScreen(ModalScreen):
 
         existing = cstate.load_state()
         if existing is not None:
-            asyncio.create_task(run_daemon(cruntime.delete_remote_channel, existing))
+            self.app.run_worker(
+                run_daemon(cruntime.delete_remote_channel, existing),
+                exclusive=False,
+                name="companion-delete-channel",
+            )
         cstate.clear_state()
         self.app._reload_companion()  # type: ignore[attr-defined]
         self.app.pop_screen()
@@ -6354,8 +6367,12 @@ class CompanionScreen(ModalScreen):
         self._camera_busy = True
         self._camera_status = t("requesting access…")
         self._refresh()
-        ok, status, _frame = await run_daemon(cruntime.enable_camera)
-        self._camera_busy = False
+        try:
+            ok, status, _frame = await run_daemon(cruntime.enable_camera)
+        except Exception:
+            ok, status = False, "error"
+        finally:
+            self._camera_busy = False
         if ok:
             self.app._reload_companion()  # type: ignore[attr-defined] — live
             self._camera_status = t("enabled")
@@ -6365,12 +6382,18 @@ class CompanionScreen(ModalScreen):
             self._camera_status = t("helper not found")
         else:
             self._camera_status = t("access {status}", status=status)
-        self._refresh()
+        if self.is_mounted:
+            self._refresh()
 
     def _refresh(self) -> None:
+        if not self.is_mounted:
+            return
         body, footer = self._content()
-        self.query_one("#companion-content", Static).update(body)
-        self.query_one("#companion-footer", Static).update(footer)
+        try:
+            self.query_one("#companion-content", Static).update(body)
+            self.query_one("#companion-footer", Static).update(footer)
+        except NoMatches:
+            return
         self._render_presence()
 
 
@@ -6851,10 +6874,14 @@ class DitingApp(App):
         if sink is not None and self._familiarity_store is not None:
             sink.set_familiarity(self._familiarity_store)
         self._event_logger.set_observer(sink.offer if sink is not None else None)
-        if sink is not None and self._companion_flush_timer is None:
-            self._companion_flush_timer = self.set_interval(
-                3.0, self._companion_flush,
-            )
+        if sink is not None:
+            if self._companion_flush_timer is None:
+                self._companion_flush_timer = self.set_interval(
+                    3.0, self._companion_flush,
+                )
+        elif self._companion_flush_timer is not None:
+            self._companion_flush_timer.stop()
+            self._companion_flush_timer = None
         # Stop any active camera stream before replacing the driver (covers
         # unpair, re-pair, and toggling camera off in the modal).
         old_driver = self._camera_driver
@@ -6875,10 +6902,14 @@ class DitingApp(App):
             )
             if sink is not None else None
         )
-        if sink is not None and self._camera_timer is None:
-            self._camera_timer = self.set_interval(
-                1.0, self._companion_camera_tick,
-            )
+        if sink is not None:
+            if self._camera_timer is None:
+                self._camera_timer = self.set_interval(
+                    1.0, self._companion_camera_tick,
+                )
+        elif self._camera_timer is not None:
+            self._camera_timer.stop()
+            self._camera_timer = None
         self.sub_title = self._build_subtitle()
 
     async def _companion_flush(self) -> None:
@@ -7547,9 +7578,10 @@ class DitingApp(App):
             panel = self.query_one("#mdns", BonjourPanel)
         except Exception:
             return
-        # Prune stale selection same as Wi-Fi / BLE.
+        # Prune stale selection same as Wi-Fi / BLE (using the active
+        # sort mode's key space so `by-host` host keys aren't pruned).
         if self._bonjour_selected_key is not None:
-            keys = {_bonjour_row_key(d) for d in self._latest_mdns}
+            keys = set(self._bonjour_ordered_keys())
             if self._bonjour_selected_key not in keys:
                 self._bonjour_selected_key = None
         if not panel.display:
@@ -7808,6 +7840,7 @@ class DitingApp(App):
                 "by-host" if self._bonjour_sort_mode == "service"
                 else "service"
             )
+            self._bonjour_selected_key = None
             self.sub_title = self._build_subtitle()
             self._refresh_mdns_panel()
             return
@@ -8187,9 +8220,16 @@ class DitingApp(App):
         ))
 
     def _bonjour_ordered_keys(self) -> list[str]:
+        if self._bonjour_sort_mode == "by-host":
+            return [host for host, _ in _bonjour_group_hosts(self._latest_mdns)]
         return [_bonjour_row_key(d) for d in self._latest_mdns]
 
     def _bonjour_lookup(self, key: str):
+        if self._bonjour_sort_mode == "by-host":
+            for host, members in _bonjour_group_hosts(self._latest_mdns):
+                if host == key:
+                    return max(members, key=lambda d: d.last_seen)
+            return None
         for d in self._latest_mdns:
             if _bonjour_row_key(d) == key:
                 return d
@@ -8586,6 +8626,8 @@ class DitingApp(App):
             # poller will catch up shortly and the modal would
             # otherwise show `(joining…)` next to a connection
             # state that has already settled.
+            self._app_joining_to = None
+            self._sync_open_detail_modal()
             if result.keychain_saved:
                 self.notify(
                     t(

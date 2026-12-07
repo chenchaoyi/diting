@@ -614,6 +614,7 @@ def analyze(
 
     loss_max_pct: float | None = None
     loss_count = 0
+    router_loss_count = 0
 
     network_changes: list[tuple[str | None, str | None]] = []
     distinct_router_ips: set[str] = set()
@@ -640,14 +641,14 @@ def analyze(
     population_acc = _BlePopulationAcc()
 
     for ev in events:
-        kind = ev.get("type")
+        raw_kind = ev.get("type")
+        kind = raw_kind if isinstance(raw_kind, str) and raw_kind else "unknown"
         counts[kind] = counts.get(kind, 0) + 1
         ts = _parsing._parse_ts(ev.get("ts", ""))
         if ts is not None:
             timestamps.append(ts)
-            typ = kind or "unknown"
             h_bucket = hour_buckets_acc[ts.hour]
-            h_bucket[typ] = h_bucket.get(typ, 0) + 1
+            h_bucket[kind] = h_bucket.get(kind, 0) + 1
             dxh_grid[ts.weekday()][ts.hour] += 1
             day_key = ts.date().isoformat()
             daily_acc[day_key] = daily_acc.get(day_key, 0) + 1
@@ -693,9 +694,12 @@ def analyze(
                 loss_max_pct = (
                     pct if loss_max_pct is None else max(loss_max_pct, pct)
                 )
-            ip = ev.get("target_ip")
-            if isinstance(ip, str):
-                distinct_router_ips.add(ip)
+            target = ev.get("target")
+            if target in ("router", None):
+                router_loss_count += 1
+                ip = ev.get("target_ip")
+                if isinstance(ip, str):
+                    distinct_router_ips.add(ip)
         elif kind == "network_change":
             network_changes.append((
                 ev.get("previous_router_ip"),
@@ -803,6 +807,7 @@ def analyze(
         latency_spike_max_rtt=latency_max_rtt,
         loss_burst_count=loss_count,
         loss_burst_max_pct=loss_max_pct,
+        router_loss_burst_count=router_loss_count,
         network_changes=network_changes,
         distinct_router_ips=tuple(sorted(distinct_router_ips)),
         source_paths=paths_t,

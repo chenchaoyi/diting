@@ -21,11 +21,23 @@ _RE_LAN_TIMEOUT_RETRY = re.compile(
 _RE_LAN_TIMEOUT_PARTIAL = re.compile(
     r"^LAN sweep timed out after ([0-9.]+)s \(inspected (\d+) partial host\(s\)\)$"
 )
+_RE_ONVIF = re.compile(r"^ONVIF WS-Discovery \((.+)\)$")
+_RE_CAMERA_OUI = re.compile(r"^camera vendor OUI \((.+)\)$")
+_RE_UPNP_CAMERA = re.compile(r"^UPnP camera signature \((.+)\)$")
+_RE_HOSTNAME_CLUE = re.compile(r"^camera hostname/Bonjour clue \((.+)\)$")
+_RE_CAMERA_PORTS = re.compile(r"^camera ports open: (.+)$")
+_RE_LAN_UNAVAILABLE = re.compile(r"^LAN unavailable: (.+)$")
+_RE_WIFI_UNAVAILABLE = re.compile(r"^Wi-Fi scan unavailable: (.+)$")
 
 
 def _localize_checkup_text(text: str) -> str:
     """Translate structured English checkup reasons/notes for human output while
     keeping JSON payloads stable English."""
+    # Exact catalog hits take precedence over generic `LAN unavailable:` /
+    # `Wi-Fi scan unavailable:` fallback regexes so curated translations win.
+    translated = t(text)
+    if translated != text:
+        return translated
     m = _RE_HIDDEN_CLOSE.match(text)
     if m:
         return t(
@@ -49,7 +61,28 @@ def _localize_checkup_text(text: str) -> str:
             sec=m.group(1),
             n=m.group(2),
         )
-    return t(text)
+    m = _RE_ONVIF.match(text)
+    if m:
+        return t("ONVIF WS-Discovery ({detail})", detail=m.group(1))
+    m = _RE_CAMERA_OUI.match(text)
+    if m:
+        return t("camera vendor OUI ({vendor})", vendor=m.group(1))
+    m = _RE_UPNP_CAMERA.match(text)
+    if m:
+        return t("UPnP camera signature ({banner})", banner=m.group(1))
+    m = _RE_HOSTNAME_CLUE.match(text)
+    if m:
+        return t("camera hostname/Bonjour clue ({label})", label=m.group(1))
+    m = _RE_CAMERA_PORTS.match(text)
+    if m:
+        return t("camera ports open: {ports}", ports=m.group(1))
+    m = _RE_LAN_UNAVAILABLE.match(text)
+    if m:
+        return t("LAN unavailable: {reason}", reason=m.group(1))
+    m = _RE_WIFI_UNAVAILABLE.match(text)
+    if m:
+        return t("Wi-Fi scan unavailable: {reason}", reason=m.group(1))
+    return translated
 
 
 def _print_report_human(report: CheckupReport) -> None:

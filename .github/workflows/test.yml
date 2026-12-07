@@ -65,9 +65,13 @@ jobs:
         working-directory: relay
         run: npm test
 
-  helper-build:
+  macos-tests:
+    # Single macOS runner consolidates helper compilation + Python 3.11/3.12/3.13
+    # pytest (EN + ZH) + TUI regression. Requesting 1 macOS runner instead of 4
+    # eliminates self-contention during GitHub arm64 capacity crunches while
+    # reusing the warm uv cache across Python versions (~4 min total).
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -83,46 +87,33 @@ jobs:
         working-directory: helper
         run: swift build -c release
 
-  pytest:
-    # macOS only: the package wraps CoreWLAN through pyobjc and the
-    # SCDynamicStore framework; both unavailable on Linux runners.
-    runs-on: macos-latest
-    timeout-minutes: 10
-
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           enable-cache: true
 
-      - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
+      - name: Set up Python 3.11, 3.12, 3.13
+        run: uv python install 3.11 3.12 3.13
 
-      - name: Sync dev dependencies
-        run: uv sync --all-groups --python ${{ matrix.python-version }}
+      - name: Run pytest 3.11 (EN + ZH) and TUI regression
+        run: |
+          uv sync --all-groups --python 3.11
+          uv run --python 3.11 pytest -n auto --dist load
+          DITING_LANG=zh uv run --python 3.11 pytest -n auto --dist load
+          uv run --python 3.11 python scripts/tui_snapshot.py --mode regression --check
 
-      - name: Run pytest (EN)
-        run: uv run --python ${{ matrix.python-version }} pytest -n auto --dist load
+      - name: Run pytest 3.12 (EN)
+        run: |
+          uv sync --all-groups --python 3.12
+          uv run --python 3.12 pytest -n auto --dist load
 
-      - name: Run pytest (ZH locale)
-        if: matrix.python-version == '3.11'
-        env:
-          DITING_LANG: zh
-        run: uv run --python ${{ matrix.python-version }} pytest -n auto --dist load
-
-      - name: Run TUI regression scenarios (--check enforced)
-        if: matrix.python-version == '3.11'
-        run: uv run --python 3.11 python scripts/tui_snapshot.py --mode regression --check
+      - name: Run pytest 3.13 (EN)
+        run: |
+          uv sync --all-groups --python 3.13
+          uv run --python 3.13 pytest -n auto --dist load
 
       - name: Upload snapshot artifacts on failure
-        if: failure() && matrix.python-version == '3.11'
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: snapshot-output
