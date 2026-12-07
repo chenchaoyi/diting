@@ -13,18 +13,31 @@ def _run_companion(argv: list[str]) -> None:
 
     Companion modules are imported lazily so the crypto/QR dependencies
     do not load on the hot TUI / stream path."""
-    if argv and argv[0] in ("--help", "-h"):
+    if "-h" in argv or "--help" in argv:
         print(_render_help("companion"), end="")
         return
     action = argv[0] if argv else "status"
+    rest = argv[1:]
     if action == "pair":
-        _companion_pair(argv[1:])
+        _companion_pair(rest)
     elif action == "status":
+        if rest:
+            print(
+                t("companion: unknown option {opt!r}", opt=rest[0]) + "\n",
+                file=sys.stderr,
+            )
+            sys.exit(2)
         _companion_status()
     elif action == "unpair":
+        if rest:
+            print(
+                t("companion: unknown option {opt!r}", opt=rest[0]) + "\n",
+                file=sys.stderr,
+            )
+            sys.exit(2)
         _companion_unpair()
     elif action == "camera":
-        _companion_camera(argv[1:])
+        _companion_camera(rest)
     else:
         print(
             t("companion: unknown action {action!r} (use pair / status / unpair / camera)",
@@ -35,11 +48,37 @@ def _run_companion(argv: list[str]) -> None:
 
 
 def _companion_relay_url(argv: list[str]) -> str:
-    for i, a in enumerate(argv):
-        if a == "--relay" and i + 1 < len(argv):
-            return argv[i + 1]
-        if a.startswith("--relay="):
-            return a.split("=", 1)[1]
+    relay: str | None = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--relay":
+            if i + 1 >= len(argv) or not argv[i + 1].strip():
+                print(
+                    t("companion pair: --relay requires a URL") + "\n",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            relay = argv[i + 1].strip()
+            i += 2
+        elif a.startswith("--relay="):
+            val = a.split("=", 1)[1].strip()
+            if not val:
+                print(
+                    t("companion pair: --relay requires a URL") + "\n",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            relay = val
+            i += 1
+        else:
+            print(
+                t("companion: unknown option {opt!r}", opt=a) + "\n",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+    if relay is not None:
+        return relay
     env = os.environ.get("DITING_COMPANION_RELAY")
     if env:
         return env
@@ -50,18 +89,26 @@ def _companion_relay_url(argv: list[str]) -> str:
 def _companion_pair(argv: list[str]) -> None:
     from ..companion import runtime as cruntime
     from ..companion import state as cstate
+    from ..companion.protocol.errors import ProtocolError
 
     relay = _companion_relay_url(argv)
+    # Generate & validate the new pairing BEFORE deleting any live remote
+    # channel so an invalid --relay URL never strands an existing pairing.
+    try:
+        st = cstate.PairingState.generate(relay)
+        qr_uri = st.qr_uri()
+    except ProtocolError as exc:
+        print(t("companion pair: {msg}", msg=str(exc)) + "\n", file=sys.stderr)
+        sys.exit(2)
     existing = cstate.load_state()
     if existing is not None:
         cruntime.delete_remote_channel(existing)
-    st = cstate.PairingState.generate(relay)
     path = st.save()
     if existing is not None:
         print(t("Replaced the existing pairing."))
     print(t("Companion pairing — scan this in diting-mobile:"))
     print()
-    print(cstate.render_qr(st.qr_uri()))
+    print(cstate.render_qr(qr_uri))
     print(t("relay:   {url}", url=relay))
     print(t("channel: {channel}", channel=st.channel))
     print(t("Saved to {path} (git-ignored — keep it secret).", path=path))

@@ -287,10 +287,20 @@ class EnvironmentMonitor:
             return []
 
         # Co-located redundancy fusion. Group co-located candidates
-        # within a 5 s window: if >= 2 fire, every co-located event
-        # in the group is upgraded to high confidence. Spatial-
-        # channel events fire alone with medium confidence.
-        co_count = sum(1 for c in candidates if c[3] == "co_located")
+        # within the spike window (default 5 s): count both same-tick
+        # candidates AND other co-located APs that already fired within
+        # `self._spike_window`, so a 1 Hz associated AP and a ~7 s scan
+        # neighbour AP spiking 1-3 s apart still fuse to "high" confidence.
+        same_tick_co = {c[0] for c in candidates if c[3] == "co_located"}
+        recent_co = {
+            b
+            for b, st in self._state.items()
+            if b not in same_tick_co
+            and self._classify_mode(b) == "co_located"
+            and st["last_event_at"] is not None
+            and (now - st["last_event_at"]) <= self._spike_window
+        }
+        co_count = len(same_tick_co) + len(recent_co)
         events: list[RFStirEvent] = []
         for bssid, location, magnitude, mode in candidates:
             state = self._state[bssid]

@@ -446,7 +446,7 @@ WRITEOUT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --output|-o) DEST="$2"; shift 2 ;;
-    --max-time)   shift 2 ;;
+    --max-time|--connect-timeout|--speed-limit|--speed-time) shift 2 ;;
     -w)           WRITEOUT="$2"; shift 2 ;;
     -fsSL|-fsSLO|-sSL|-fsS|-fs|--silent|--fail|--show-error|--location|-L|-f|-s|-S)
       shift ;;

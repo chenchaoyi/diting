@@ -212,7 +212,13 @@ download_with_fallback() {
     if [ "$src" != github ]; then
       note "$(mirror_fallback_notice "$src")"
     fi
-    if curl --max-time 20 -fsSL --output "$dest" "$curl_url" 2>/dev/null \
+    if [ "$kind" = "tarball" ]; then
+      if curl --connect-timeout 10 --speed-limit 10240 --speed-time 15 --max-time 180 -fsSL --output "$dest" "$curl_url" 2>/dev/null \
+         && validate_download "$dest" "$kind"; then
+        eval "${used_var}=\"\$src\""
+        return 0
+      fi
+    elif curl --max-time 20 -fsSL --output "$dest" "$curl_url" 2>/dev/null \
        && validate_download "$dest" "$kind"; then
       eval "${used_var}=\"\$src\""
       return 0
@@ -579,7 +585,6 @@ if [ -n "$TESTONLY" ]; then
   note "TESTONLY: would verify against $SHASUMS_URL"
 else
   TMP_DIR="$(mktemp -d -t diting-install.XXXXXX)"
-  step 3 "Download" "$TARBALL_NAME" "downloading $TARBALL_NAME"
   TARBALL_MIRROR=""
   SHASUMS_MIRROR=""
   # tarball walks the mode's chain (validated as gzip); SHASUMS is
@@ -588,6 +593,7 @@ else
   # as a real checksums file (rejects an HTML 200 from a dead proxy).
   download_with_fallback "$TARBALL_URL" "${TMP_DIR}/${TARBALL_NAME}" TARBALL_MIRROR tarball 0 \
     || die_with_marker 3 "tarball download failed — GitHub and every mirror exhausted or returned invalid content: $TARBALL_URL"
+  step 3 "Download" "$TARBALL_NAME" "downloading $TARBALL_NAME"
   download_with_fallback "$SHASUMS_URL" "${TMP_DIR}/SHASUMS256.txt" SHASUMS_MIRROR shasums 1 \
     || die_with_marker 4 "SHASUMS256.txt download failed — GitHub and every mirror exhausted or returned invalid content: $SHASUMS_URL"
   # The shasums validator already guaranteed a 64-hex entry exists.

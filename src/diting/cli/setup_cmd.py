@@ -219,7 +219,7 @@ def _run_setup(args: list[str]) -> None:
         state = _perm.probe(binary, caps=caps)
         if json_mode:
             print(json.dumps(_setup_state_json(state), ensure_ascii=False))
-            sys.exit(0)
+            sys.exit(0 if _perm.is_ready(state) else 1)
         _print_setup_human(state)
         if not _perm.is_ready(state):
             print(t("Run `diting setup` in an interactive terminal to grant the "

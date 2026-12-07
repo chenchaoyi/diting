@@ -139,7 +139,7 @@ class SessionStore:
 
     @staticmethod
     def pid_alive(pid: int | None) -> bool:
-        if not pid:
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
             return False
         try:
             os.kill(pid, 0)
@@ -262,10 +262,11 @@ class SessionStore:
         if status != "running":
             return status  # already exited / stopped → nothing to do
         pid = rec.get("pid")
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, OSError):
-            pass
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except (ProcessLookupError, OSError):
+                pass
         rec["status"] = "stopped"
         self.write_record(rec)
         return "stopped"

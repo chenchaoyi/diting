@@ -7119,6 +7119,10 @@ class DitingApp(App):
                     ssid=ssid,
                     previous_vendor=lookup_ap_vendor(event.previous_bssid),
                     new_vendor=lookup_ap_vendor(event.new_bssid),
+                    security=event.security or (
+                        self._latest_connection.security
+                        if self._latest_connection else None
+                    ),
                 )
 
     async def _collect_environment_events(self, now: datetime) -> None:
@@ -7203,6 +7207,8 @@ class DitingApp(App):
         )
         panel = self.query_one("#roam", EventsPanel)
         current_gw: str | None = None
+        current_ssid: str | None = None
+        current_bssid: str | None = None
         while True:
             # Wait for a gateway. First boot or after the previous
             # network dropped — sample the live connection up to
@@ -7228,8 +7234,13 @@ class DitingApp(App):
                 self._fire_network_change(
                     previous_router_ip=current_gw,
                     new_router_ip=new_gw,
+                    previous_ssid=current_ssid,
+                    previous_bssid=current_bssid,
                 )
             current_gw = new_gw
+            if self._latest_connection is not None:
+                current_ssid = self._latest_connection.ssid
+                current_bssid = self._latest_connection.bssid
 
             wan_override = (
                 os.environ.get("DITING_LATENCY_WAN_TARGET") or ""
@@ -7254,6 +7265,11 @@ class DitingApp(App):
                     if live_gw and live_gw != current_gw:
                         poller.stop()
                         break
+                    if self._latest_connection is not None:
+                        if self._latest_connection.ssid is not None:
+                            current_ssid = self._latest_connection.ssid
+                        if self._latest_connection.bssid is not None:
+                            current_bssid = self._latest_connection.bssid
                     # Refresh aggregates whenever a sample lands;
                     # the panel reads them on the next tick.
                     self._latency_gw_agg = poller.aggregate("router")
@@ -7359,7 +7375,12 @@ class DitingApp(App):
         )
 
     def _fire_network_change(
-        self, *, previous_router_ip: str | None, new_router_ip: str | None,
+        self,
+        *,
+        previous_router_ip: str | None,
+        new_router_ip: str | None,
+        previous_ssid: str | None = None,
+        previous_bssid: str | None = None,
     ) -> None:
         """Push one NetworkChangeEvent into the ring + log + panel.
 
@@ -7382,9 +7403,9 @@ class DitingApp(App):
             timestamp=datetime.now().astimezone(),
             previous_router_ip=previous_router_ip,
             new_router_ip=new_router_ip,
-            previous_ssid=None,
+            previous_ssid=previous_ssid,
             new_ssid=new_ssid,
-            previous_bssid=None,
+            previous_bssid=previous_bssid,
             new_bssid=new_bssid,
         )
         self._events_ring.push(ev)

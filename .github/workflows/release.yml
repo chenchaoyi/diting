@@ -27,8 +27,9 @@ permissions:
   contents: write
 
 jobs:
-  verify:
-    runs-on: macos-15
+  verify-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -52,19 +53,15 @@ jobs:
       - name: Set up Python 3.11
         run: uv python install 3.11
 
-      - name: Sync dev dependencies
-        run: uv sync --all-groups --python 3.11
-
-      - name: Run ruff + pytest + TUI regression
-        run: |
-          uv run --python 3.11 ruff check src tests scripts
-          uv run --python 3.11 pytest
-          uv run --python 3.11 python scripts/tui_snapshot.py --mode regression --check
+      - name: Run ruff lint
+        run: uvx ruff@0.17.6 check src tests scripts
 
       - name: Set up Node 22
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: relay/package-lock.json
 
       - name: Run design/OpenSpec checks + relay tests
         run: |
@@ -72,8 +69,9 @@ jobs:
           ( cd relay && npm ci && npm test )
 
   build:
-    needs: verify
+    needs: verify-linux
     runs-on: macos-15
+    timeout-minutes: 30
     env:
       UV_PIN: "0.11.14"
     steps:
@@ -100,6 +98,14 @@ jobs:
           version: "0.11.14"
           enable-cache: true
 
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: helper/.build
+          key: ${{ runner.os }}-swift-helper-univ-${{ hashFiles('helper/Package.swift', 'helper/Sources/**') }}
+          restore-keys: |
+            ${{ runner.os }}-swift-helper-univ-
+
       # ---- Swift helper: build ONCE as universal2, reused by both tarballs ----
       - name: Build Swift helper (universal2)
         env:
@@ -111,12 +117,18 @@ jobs:
           lipo -info "$HELPER_BIN" | grep -q "arm64"
           lipo -info "$HELPER_BIN" | grep -q "x86_64"
 
-      # ---- arm64 build (native) ----
+      # ---- arm64 verification + build (native, single macOS runner) ----
       - name: Set up Python 3.11 (arm64 native)
         run: uv python install 3.11
 
-      - name: Sync release deps (arm64)
-        run: uv sync --group release --python 3.11
+      - name: Sync dev + release deps (arm64)
+        run: uv sync --all-groups --python 3.11
+
+      - name: Run macOS pytest (EN + ZH) + TUI regression
+        run: |
+          uv run --python 3.11 pytest -n auto --dist load
+          DITING_LANG=zh uv run --python 3.11 pytest -n auto --dist load
+          uv run --python 3.11 python scripts/tui_snapshot.py --mode regression --check
 
       - name: Package arm64 tarball (reusing universal2 helper)
         env:

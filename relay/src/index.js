@@ -119,22 +119,34 @@ async function getChannel(env, channelId) {
 }
 
 // Trust-on-first-use: bind the channel to this bearer's hash if new,
-// else require the hash to match. Returns the (existing or freshly
-// created) channel row. Throws 401/403 on auth failure.
+// else require the hash to match. Uses ON CONFLICT DO NOTHING so concurrent
+// first-contact requests from desktop + mobile never collide with a 500, and
+// rejects channels tombstoned in `revoked_channels` so unpair cannot be
+// resurrected by a late writer.
 async function authorizeOrBind(env, channelId, request) {
   const token = bearer(request);
   if (!token) throw new HttpError(401, "missing bearer token");
   const hash = await tokenHash(token);
-  const row = await getChannel(env, channelId);
-  if (!row) {
-    await env.DB.prepare(
-      "INSERT INTO channels (channel, token_hash, created) VALUES (?, ?, ?)",
+  try {
+    const revoked = await env.DB.prepare(
+      "SELECT channel FROM revoked_channels WHERE channel=?",
     )
-      .bind(channelId, hash, nowSec())
-      .run();
-    return { channel: channelId, token_hash: hash, apns_token: null, apns_sandbox: 0 };
+      .bind(channelId)
+      .first();
+    if (revoked) throw new HttpError(403, "channel revoked");
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    // Table may not exist yet before 0005_revoked_channels.sql is applied.
   }
-  if (!timingSafeEqual(row.token_hash, hash)) throw new HttpError(403, "forbidden");
+  await env.DB.prepare(
+    "INSERT INTO channels (channel, token_hash, created) VALUES (?, ?, ?) ON CONFLICT(channel) DO NOTHING",
+  )
+    .bind(channelId, hash, nowSec())
+    .run();
+  const row = await getChannel(env, channelId);
+  if (!row || !timingSafeEqual(row.token_hash, hash)) {
+    throw new HttpError(403, "forbidden");
+  }
   return row;
 }
 
@@ -350,6 +362,14 @@ async function handleUnpair(env, ctx, channelId, request) {
     await env.DB.prepare("DELETE FROM push_devices WHERE channel=?").bind(channelId).run();
   } catch {}
   await env.DB.prepare("DELETE FROM channels WHERE channel=?").bind(channelId).run();
+  try {
+    await env.DB.prepare(
+      "INSERT INTO revoked_channels (channel, revoked_at) VALUES (?, ?) " +
+        "ON CONFLICT(channel) DO UPDATE SET revoked_at=excluded.revoked_at",
+    )
+      .bind(channelId, nowSec())
+      .run();
+  } catch {}
   const hub = getChannelHub(env, channelId);
   if (hub) {
     ctx.waitUntil(hub.closeAll("channel unpaired").catch(() => 0));
@@ -502,12 +522,18 @@ async function route(request, env, ctx) {
 async function pruneExpired(env) {
   const now = nowSec();
   const presenceCutoff = now - PRESENCE_TTL_SECONDS;
+  const revokedCutoff = now - 30 * 86400;
   await env.DB.batch([
     env.DB.prepare("DELETE FROM envelopes WHERE expiry<=?").bind(now),
     env.DB.prepare("DELETE FROM commands WHERE expiry<=?").bind(now),
     env.DB.prepare("DELETE FROM media WHERE expiry<=?").bind(now),
     env.DB.prepare("DELETE FROM presence WHERE last_seen<=?").bind(presenceCutoff),
   ]);
+  try {
+    await env.DB.prepare("DELETE FROM revoked_channels WHERE revoked_at<=?")
+      .bind(revokedCutoff)
+      .run();
+  } catch {}
 }
 
 export default {

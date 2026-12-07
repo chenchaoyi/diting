@@ -281,7 +281,7 @@ class MacOSWiFiBackend(WiFiBackend):
                 or None
             ),
             ip_address=_get_ipv4_address(iface.interfaceName()),
-            router_ip=_get_default_router(),
+            router_ip=_get_default_router(iface.interfaceName()),
             max_link_speed_mbps=_maybe_int(max_link),
         )
 

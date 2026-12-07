@@ -436,19 +436,32 @@ class FamiliarityStore:
 
     def _prune(self, now: datetime) -> None:
         with self._lock:
-            # Age out stale entities, then cap to the most-recently-seen.
+            def _is_pinned(rec: _Record) -> bool:
+                if rec.trusted:
+                    return True
+                if rec.muted_until:
+                    until = _parse(rec.muted_until)
+                    if until is not None and until > now:
+                        return True
+                return False
+
+            # Age out stale entities, preserving trusted + actively muted rows.
             cutoff = now - timedelta(days=_AGE_OUT_DAYS)
             live = {
                 k: r for k, r in self._records.items()
-                if r.trusted or (_parse(r.last_seen) or now) >= cutoff
+                if _is_pinned(r) or (_parse(r.last_seen) or now) >= cutoff
             }
             if len(live) > _MAX_ENTITIES:
-                ordered = sorted(
-                    live.items(),
+                pinned = {k: r for k, r in live.items() if _is_pinned(r)}
+                unpinned = [
+                    (k, r) for k, r in live.items() if k not in pinned
+                ]
+                unpinned.sort(
                     key=lambda kv: _parse(kv[1].last_seen) or now,
                     reverse=True,
                 )
-                live = dict(ordered[:_MAX_ENTITIES])
+                cap = max(0, _MAX_ENTITIES - len(pinned))
+                live = {**pinned, **dict(unpinned[:cap])}
             self._records = live
 
     # ---- introspection (tests / future phases) ----

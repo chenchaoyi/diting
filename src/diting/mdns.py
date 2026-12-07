@@ -318,6 +318,7 @@ class BonjourPoller:
         # `events()` iteration so the consumer sees them BEFORE the
         # corresponding `BonjourScanUpdate` snapshot.
         self._pending_transitions: list[Any] = []
+        self._probe_tasks: set[asyncio.Task[Any]] = set()
 
     def drain_transitions(self) -> list[Any]:
         """Pop transition events (``BonjourServiceSeenEvent`` /
@@ -347,35 +348,26 @@ class BonjourPoller:
         # callbacks and stabilise state. Probing on tick 1 races
         # the listener path on freshly-added entries.
         self._last_active_probe_monotonic = _time.monotonic()
-        if self._zc is None:
-            # `Zeroconf()` opens a UDP multicast socket and joins
-            # 224.0.0.251:5353; that handshake can take 100 – 500 ms
-            # on macOS. Run it on a worker thread so the asyncio
-            # event loop stays responsive across view switches.
-            await run_daemon(self._start_browser)
         try:
+            if self._zc is None and not self._stopped:
+                # `Zeroconf()` opens a UDP multicast socket and joins
+                # 224.0.0.251:5353; that handshake can take 100 – 500 ms
+                # on macOS. Run it on a worker thread so the asyncio
+                # event loop stays responsive across view switches.
+                await run_daemon(self._start_browser)
             while not self._stopped:
-                # Drain anything the listener queued since the last
-                # tick. ``queue.get_nowait`` raises QueueEmpty when
-                # nothing's there — wrap in a defensive try.
-                while True:
+                # Drain queued callbacks (capped per tick so a burst never
+                # starves snapshot yields or stale eviction).
+                drained = 0
+                while drained < 32:
                     try:
                         op, type_, name = self._queue.get_nowait()
                     except asyncio.QueueEmpty:
                         break
                     await self._apply_callback(op, type_, name)
+                    drained += 1
                 now = datetime.now(timezone.utc)
-                # Active per-service probe. Fires every
-                # `_active_probe_interval_s` and is fire-and-forget
-                # (one task per entry; we don't await any of them).
-                # Devices with short announce TTLs (~60-120 s on
-                # some HomePods / printers) would otherwise age out
-                # of zeroconf's cache, and the passive refresh
-                # below would have nothing to keep alive.
                 self._maybe_kick_active_probes()
-                # Bump last_seen for entries that zeroconf's own DNS
-                # cache still considers alive — defeats the
-                # "update_service-only-on-change" eviction trap.
                 self._refresh_liveness_from_cache(now)
                 self._expire_stale(now)
                 yield BonjourScanUpdate(
@@ -390,9 +382,9 @@ class BonjourPoller:
                 )
                 await asyncio.sleep(self._snapshot_interval_s)
         finally:
-            # Best-effort cleanup if the generator is closed early.
-            if not self._stopped:
-                self.stop()
+            # Always clean up zeroconf & probe tasks even if stop() was
+            # called while _start_browser was still in flight.
+            self.stop()
 
     def stop(self) -> None:
         """Close the zeroconf browser and join its background thread.
@@ -401,6 +393,9 @@ class BonjourPoller:
         was never iterated.
         """
         self._stopped = True
+        for task in list(self._probe_tasks):
+            task.cancel()
+        self._probe_tasks.clear()
         if self._browser is not None:
             try:
                 self._browser.cancel()
@@ -448,7 +443,16 @@ class BonjourPoller:
             return False
 
     def _start_browser(self) -> None:
-        self._zc = Zeroconf(interfaces=InterfaceChoice.Default)
+        if self._stopped:
+            return
+        zc = Zeroconf(interfaces=InterfaceChoice.Default)
+        if self._stopped:
+            try:
+                zc.close()
+            except Exception:
+                pass
+            return
+        self._zc = zc
         listener = _Listener(self)
         self._browser = ServiceBrowser(
             self._zc,
@@ -570,10 +574,14 @@ class BonjourPoller:
             return
         self._last_active_probe_monotonic = now_mono
         for type_, name in list(self._state.keys()):
-            self._loop.create_task(
+            if len(self._probe_tasks) >= 32:
+                break
+            task = self._loop.create_task(
                 self._apply_callback("update", type_, name),
                 name=f"mdns-active-probe-{name[:32]}",
             )
+            self._probe_tasks.add(task)
+            task.add_done_callback(self._probe_tasks.discard)
 
     def _refresh_liveness_from_cache(self, now: datetime) -> None:
         # zeroconf's ServiceListener is change-driven: `update_service`

@@ -393,7 +393,12 @@ class CaptureEngine:
         return True
 
     def _fire_network_change(
-        self, *, previous_router_ip: str | None, new_router_ip: str | None,
+        self,
+        *,
+        previous_router_ip: str | None,
+        new_router_ip: str | None,
+        previous_ssid: str | None = None,
+        previous_bssid: str | None = None,
     ) -> None:
         new_ssid = self._latest_connection.ssid if self._latest_connection else None
         new_bssid = self._latest_connection.bssid if self._latest_connection else None
@@ -401,9 +406,9 @@ class CaptureEngine:
             timestamp=datetime.now().astimezone(),
             previous_router_ip=previous_router_ip,
             new_router_ip=new_router_ip,
-            previous_ssid=None,
+            previous_ssid=previous_ssid,
             new_ssid=new_ssid,
-            previous_bssid=None,
+            previous_bssid=previous_bssid,
             new_bssid=new_bssid,
         )
         self._logger.emit_network_change(ev)
@@ -422,8 +427,7 @@ class CaptureEngine:
                 now = datetime.now(timezone.utc)
                 if isinstance(event, ConnectionUpdate):
                     conn = event.connection
-                    if conn is not None:
-                        self._latest_connection = conn
+                    self._latest_connection = conn
                     self._logger.emit_connection_update(
                         conn, now=now,
                         vendor=lookup_ap_vendor(conn.bssid if conn else None),
@@ -485,6 +489,9 @@ class CaptureEngine:
                         ssid=self._latest_connection.ssid if self._latest_connection else None,
                         previous_vendor=lookup_ap_vendor(event.previous_bssid),
                         new_vendor=lookup_ap_vendor(event.new_bssid),
+                        security=event.security or (
+                            self._latest_connection.security if self._latest_connection else None
+                        ),
                     )
         except (asyncio.CancelledError, GeneratorExit):
             raise
@@ -493,6 +500,8 @@ class CaptureEngine:
 
     async def _latency_consumer(self) -> None:
         current_gw: str | None = None
+        current_ssid: str | None = None
+        current_bssid: str | None = None
         while True:
             # Wait for a known gateway (override wins).
             new_gw: str | None = self._gateway_override
@@ -511,20 +520,33 @@ class CaptureEngine:
             # emits a NetworkChangeEvent as a segmentation marker.
             if current_gw is not None and current_gw != new_gw:
                 self._fire_network_change(
-                    previous_router_ip=current_gw, new_router_ip=new_gw,
+                    previous_router_ip=current_gw,
+                    new_router_ip=new_gw,
+                    previous_ssid=current_ssid,
+                    previous_bssid=current_bssid,
                 )
             current_gw = new_gw
+            if self._latest_connection is not None:
+                current_ssid = self._latest_connection.ssid
+                current_bssid = self._latest_connection.bssid
 
             poller = LatencyPoller(gateway_ip=new_gw, wan_ip=self._wan_override)
             try:
                 async for sample in poller.events():
-                    # Rebuild on gateway change (unless pinned by override).
+                    # Rebuild on gateway change or disassociation (unless pinned).
                     if self._gateway_override is None:
                         live = self._latest_connection
-                        live_gw = live.router_ip if live is not None else None
+                        if live is None:
+                            poller.stop()
+                            break
+                        live_gw = live.router_ip
                         if live_gw and live_gw != current_gw:
                             poller.stop()
                             break
+                        if live.ssid is not None:
+                            current_ssid = live.ssid
+                        if live.bssid is not None:
+                            current_bssid = live.bssid
                     history = list(poller._history.get(sample.target, ()))
                     if not history:
                         continue

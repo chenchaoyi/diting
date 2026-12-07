@@ -10,6 +10,7 @@ is safe to call from the TUI / monitor event loop; a separate periodic
 from __future__ import annotations
 
 import os
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -61,6 +62,7 @@ class CompanionSink:
         self._monotonic = monotonic
         self._push_privacy = push_privacy
         self._key = state.key_bytes()
+        self._lock = threading.Lock()
         self._unpaired = False
         self._state_mtime_ns: int | None = None
         if state_path is not None:
@@ -105,6 +107,14 @@ class CompanionSink:
             else:
                 self._state.camera_enabled = reloaded.camera_enabled
 
+    def mark_unpaired(self) -> None:
+        """Mark this sink unpaired (e.g. after WS `unpair` or 401/403) and
+        immediately halt outbound relay flushes."""
+        with self._lock:
+            self._unpaired = True
+            self._state.camera_enabled = False
+        self.close()
+
     def is_unpaired(self) -> bool:
         """True if this sink's pairing was revoked (HTTP 401/403) or removed /
         replaced on disk by an external ``diting companion unpair`` / ``pair``."""
@@ -145,11 +155,13 @@ class CompanionSink:
     def send_frame(self, frame: dict[str, Any]) -> int:
         """Seal one still frame under the channel key on the media sequence
         and POST it to the ephemeral media route. Returns the HTTP status."""
-        self._media_seq += 1
+        with self._lock:
+            self._media_seq += 1
+            seq = self._media_seq
         envelope = seal_media(
             self._key,
             channel=self._state.channel,
-            seq=self._media_seq,
+            seq=seq,
             ts=datetime.now().astimezone().isoformat(),
             frame=frame,
         )
@@ -162,14 +174,6 @@ class CompanionSink:
             payload = {
                 k: v for k, v in payload.items() if k not in _LOCAL_ONLY_FIELDS
             }
-        seq = self._state.next_seq(self._state_path)
-        envelope = seal_event(
-            self._key,
-            channel=self._state.channel,
-            seq=seq,
-            ts=datetime.now().astimezone().isoformat(),
-            payload=payload,
-        )
         if silent:
             category = None
             summary = None
@@ -180,12 +184,26 @@ class CompanionSink:
                 if self._effective_push_privacy() == PUSH_PRIVACY_SUMMARY
                 else None
             )
-        self._client.enqueue(
-            envelope,
-            category=category,
-            summary=summary,
-            silent=silent,
-        )
+        # Hold _lock across next_seq() + seal_event() + enqueue() so concurrent
+        # callers (event loop + camera audit thread) enqueue strictly in
+        # monotonic seq order and never cause mobile pull cursor skips.
+        with self._lock:
+            if self._unpaired or self._client.auth_rejected:
+                return
+            seq = self._state.next_seq(self._state_path)
+            envelope = seal_event(
+                self._key,
+                channel=self._state.channel,
+                seq=seq,
+                ts=datetime.now().astimezone().isoformat(),
+                payload=payload,
+            )
+            self._client.enqueue(
+                envelope,
+                category=category,
+                summary=summary,
+                silent=silent,
+            )
 
     def set_familiarity(self, store: Any) -> None:
         self._policy.set_familiarity(store)

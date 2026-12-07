@@ -323,10 +323,16 @@ async def command_poll_loop(
             if kind == "command":
                 wake_event.set()
             elif kind == "unpair":
+                mark = getattr(sink, "mark_unpaired", None)
+                if callable(mark):
+                    mark()
                 unpaired_event.set()
                 wake_event.set()
 
         def _on_ws_auth_error() -> None:
+            mark = getattr(sink, "mark_unpaired", None)
+            if callable(mark):
+                mark()
             unpaired_event.set()
             wake_event.set()
 

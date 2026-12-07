@@ -779,7 +779,8 @@ class LANInventoryPoller:
         # with first_seen=now, making the chip universal noise.
         self._constructed_at: datetime = datetime.now(timezone.utc)
         self._state: dict[str, LANHost] = {}
-        self._queue: asyncio.Queue[LANInventoryUpdate] = asyncio.Queue(maxsize=64)
+        self._last_network: tuple[str, str | None] | None = None
+        self._queue: asyncio.Queue[LANInventoryUpdate | None] = asyncio.Queue(maxsize=64)
         # Transition events (LANHostSeenEvent / LANHostLeftEvent /
         # LANHostDHCPRotationEvent) accumulated during each sweep.
         # Drained via ``drain_transitions()`` so `events()` stays
@@ -804,8 +805,11 @@ class LANInventoryPoller:
         loop = asyncio.get_running_loop()
         task = loop.create_task(self._sweep_loop(), name="lan-inventory")
         try:
-            while True:
-                yield await self._queue.get()
+            while not self._stopped:
+                item = await self._queue.get()
+                if item is None:
+                    break
+                yield item
         finally:
             self._stopped = True
             task.cancel()
@@ -820,6 +824,14 @@ class LANInventoryPoller:
         self._stopped = True
         if self._sweep_wakeup is not None:
             self._sweep_wakeup.set()
+        try:
+            self._queue.put_nowait(None)
+        except asyncio.QueueFull:
+            try:
+                self._queue.get_nowait()
+                self._queue.put_nowait(None)
+            except (asyncio.QueueEmpty, asyncio.QueueFull):
+                pass
 
     async def _sweep_loop(self) -> None:
         self._sweep_wakeup = asyncio.Event()
@@ -847,6 +859,14 @@ class LANInventoryPoller:
             return
 
         hosts_to_probe, cidr, cap_prefix, was_capped = _detect_subnet(conn.ip_address)
+        # Drop stale non-self entries immediately when switching subnets or
+        # gateways so hosts from the previous network don't linger for 5 min.
+        net_key = (cidr, conn.router_ip)
+        if self._last_network is not None and self._last_network != net_key:
+            self._state = {
+                mac: h for mac, h in self._state.items() if h.is_self
+            }
+        self._last_network = net_key
         # Always include the gateway IP, even when it falls outside
         # the /24 cap. Corporate networks frequently put the gateway
         # in a different /24 from clients ("management subnet"
@@ -1062,7 +1082,28 @@ class LANInventoryPoller:
         if iface_mac_lc:
             observed_macs.add(iface_mac_lc)
 
-        for ip, mac, _iface in triples:
+        # Deduplicate multi-IP MACs in one ARP snapshot so routers / NAS /
+        # proxy-ARP hosts with ≥2 IPs under one MAC do not emit false
+        # DHCP-rotation flaps on every sweep. Prefer gateway IP, then the
+        # MAC's previously tracked IP, then first seen.
+        deduped_by_mac: dict[str, tuple[str, str, str]] = {}
+        for ip, mac, iface in triples:
+            mac_lc = mac.lower()
+            prev_triple = deduped_by_mac.get(mac_lc)
+            if prev_triple is None:
+                deduped_by_mac[mac_lc] = (ip, mac, iface)
+                continue
+            prev_ip = prev_triple[0]
+            if router_ip is not None and ip == router_ip:
+                deduped_by_mac[mac_lc] = (ip, mac, iface)
+            elif router_ip is not None and prev_ip == router_ip:
+                continue
+            else:
+                existing_mac = self._state.get(mac_lc)
+                if existing_mac is not None and ip == existing_mac.ip:
+                    deduped_by_mac[mac_lc] = (ip, mac, iface)
+
+        for ip, mac, _iface in deduped_by_mac.values():
             mac_lc = mac.lower()
             observed_macs.add(mac_lc)
             existing = self._state.get(mac_lc)
@@ -1071,7 +1112,9 @@ class LANInventoryPoller:
             bonjour_host, bonjour_cats, bonjour_model = bonjour_index.get(
                 ip, (None, (), None),
             )
-            hostname = rdns_results.get(ip, existing.hostname if existing else None)
+            hostname = rdns_results.get(ip) or (
+                existing.hostname if existing and existing.ip == ip else None
+            )
             last_rtt_ms, last_reachable_at, ttl = _rtt_for(existing, ip)
             is_gateway_now = (router_ip is not None and ip == router_ip)
             is_self_now = (mac_lc == iface_mac_lc)

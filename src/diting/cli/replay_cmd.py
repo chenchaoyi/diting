@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 import time
 from datetime import datetime
@@ -19,7 +20,7 @@ _MAX_REPLAY_GAP_S = 2.0
 
 def _newest_log_in_cwd() -> Path | None:
     matches = sorted(
-        Path(".").glob("diting-*.jsonl"),
+        (p for p in Path(".").glob("diting-*.jsonl") if p.is_file()),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
@@ -86,12 +87,12 @@ def _run_replay(args: list[str]) -> None:
             i += 1
         elif a == "--speed":
             if i + 1 >= len(args):
-                _emit_cli_error(t("replay: --speed requires a positive number"), json_mode=json_mode, code=2)
+                _emit_cli_error(t("replay: --speed requires a non-negative number"), json_mode=json_mode, code=2)
                 sys.exit(2)
             try:
                 speed = float(args[i + 1])
-                if speed <= 0:
-                    raise ValueError("non-positive")
+                if not math.isfinite(speed) or speed < 0:
+                    raise ValueError("negative or non-finite")
             except ValueError:
                 _emit_cli_error(t("replay: invalid --speed {val!r}", val=args[i + 1]), json_mode=json_mode, code=2)
                 sys.exit(2)
@@ -100,8 +101,8 @@ def _run_replay(args: list[str]) -> None:
             raw = a.split("=", 1)[1]
             try:
                 speed = float(raw)
-                if speed <= 0:
-                    raise ValueError("non-positive")
+                if not math.isfinite(speed) or speed < 0:
+                    raise ValueError("negative or non-finite")
             except ValueError:
                 _emit_cli_error(t("replay: invalid --speed {val!r}", val=raw), json_mode=json_mode, code=2)
                 sys.exit(2)
@@ -154,7 +155,7 @@ def _run_replay(args: list[str]) -> None:
 
     events: list[dict[str, Any]] = []
     for raw_path in paths:
-        p = Path(raw_path)
+        p = Path(raw_path).expanduser()
         if not p.is_file():
             _emit_cli_error(t("replay: file not found: {path}", path=raw_path), json_mode=json_mode, code=2)
             sys.exit(2)

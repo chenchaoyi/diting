@@ -20,12 +20,14 @@ const SCHEMA = [
   "DROP TABLE IF EXISTS commands",
   "DROP TABLE IF EXISTS media",
   "DROP TABLE IF EXISTS push_devices",
+  "DROP TABLE IF EXISTS revoked_channels",
   "CREATE TABLE channels (channel TEXT PRIMARY KEY, token_hash TEXT NOT NULL, apns_token TEXT, apns_sandbox INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL)",
   "CREATE TABLE envelopes (channel TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, expiry INTEGER NOT NULL, PRIMARY KEY (channel, seq))",
   "CREATE TABLE presence (channel TEXT NOT NULL, puller TEXT NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY (channel, puller))",
   "CREATE TABLE commands (channel TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, expiry INTEGER NOT NULL, PRIMARY KEY (channel, seq))",
   "CREATE TABLE media (channel TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, expiry INTEGER NOT NULL, PRIMARY KEY (channel, seq))",
   "CREATE TABLE push_devices (channel TEXT NOT NULL, token TEXT NOT NULL, sandbox INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY (channel, token))",
+  "CREATE TABLE revoked_channels (channel TEXT PRIMARY KEY, revoked_at INTEGER NOT NULL)",
 ];
 
 beforeEach(async () => {
@@ -309,13 +311,25 @@ describe("apns registration + unpair", () => {
     ).toBe(413);
   });
 
-  it("unpair deletes the channel and its envelopes", async () => {
+  it("unpair deletes the channel and its envelopes and blocks TOFU resurrection", async () => {
     await store(1);
     expect((await call("DELETE", `/v1/channel/${CH}`, { headers: AUTH })).status).toBe(200);
     const row = await env.DB.prepare("SELECT channel FROM channels WHERE channel=?")
       .bind(CH)
       .first();
     expect(row).toBeNull();
+    // Subsequent write with the old token must fail 403 instead of recreating the channel.
+    expect((await store(2)).status).toBe(403);
+    const after = await env.DB.prepare("SELECT channel FROM channels WHERE channel=?")
+      .bind(CH)
+      .first();
+    expect(after).toBeNull();
+  });
+
+  it("handles concurrent TOFU channel creation without 500", async () => {
+    const [r1, r2] = await Promise.all([store(1), store(2)]);
+    expect(r1.status).toBe(200);
+    expect(r2.status).toBe(200);
   });
 });
 
