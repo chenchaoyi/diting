@@ -243,7 +243,7 @@
           "handoff.activity_id": "ce5ae1dbc2dfa9791763"
         },
         "type": "Handoff",
-        "device_class": null
+        "device_class": "iPhone"
       }
     },
     {
@@ -260,6 +260,7 @@
         "decoded": {
           "ms_cdp.subtype": "device beacon",
           "ms_cdp.device_type": "0x0f",
+          "ms_cdp.device_type_name": "Windows Laptop",
           "ms_cdp.version": "0x20",
           "ms_cdp.flags": "0x22",
           "ms_cdp.salt": "0aa05303",
@@ -439,6 +440,32 @@
           "apple_proximity.battery_case_pct": 90,
           "apple_proximity.charging_case": true,
           "apple_proximity.lid_open_count": 3
+        },
+        "type": "AirPods Pro 2",
+        "device_class": null
+      }
+    },
+    {
+      "id": "apple_find_my_chained_airpods_pro_2",
+      "input": {
+        "name": "Chaoyi's AirPods Pro",
+        "vendor": null,
+        "vendor_id": 76,
+        "manufacturer_hex": "4c0012026e03071901142020874903000000000000000000000000000000000000",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "apple_proximity.model_id": "0x1420",
+          "apple_proximity.model": "AirPods Pro 2",
+          "apple_proximity.battery_left_pct": 80,
+          "apple_proximity.battery_right_pct": 70,
+          "apple_proximity.battery_case_pct": 90,
+          "apple_proximity.charging_case": true,
+          "apple_proximity.lid_open_count": 3,
+          "find_my.status_hex": "0x6e",
+          "find_my.hint_hex": "0x03"
         },
         "type": "AirPods Pro 2",
         "device_class": null
