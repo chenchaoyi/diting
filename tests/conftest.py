@@ -17,7 +17,25 @@ import os
 import pytest
 
 
+from diting import i18n
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _mute_companion_in_tests():
     os.environ["DITING_COMPANION"] = "0"
     yield
+
+
+@pytest.fixture(autouse=True)
+def _restore_i18n_lang():
+    """Keep process-global ``i18n._lang`` isolated per test.
+
+    CLI tests that invoke ``cli.main`` under ``DITING_LANG=zh`` mutate the
+    module-level language singleton; restoring it after each test prevents
+    order-dependent cross-test leakage under ``pytest-xdist``.
+    """
+    saved = i18n.get_lang()
+    try:
+        yield
+    finally:
+        i18n.set_lang(saved)
