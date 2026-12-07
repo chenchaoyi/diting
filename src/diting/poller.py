@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from .backend import WiFiBackend
+from .daemon_pool import run_daemon
 from .models import Connection, ScanResult
 from .sanitize import put_bounded
 
@@ -118,12 +119,11 @@ class WiFiPoller:
             await asyncio.sleep(self._connection_interval)
 
     async def _scan_loop(self) -> None:
-        loop = asyncio.get_running_loop()
         # Lazy-init the wakeup event in the loop that owns it.
         self._scan_wakeup = asyncio.Event()
         while True:
             try:
-                results = await loop.run_in_executor(None, self._backend.scan)
+                results = await run_daemon(self._backend.scan)
             except Exception:
                 results = []
             put_bounded(self._queue, ScanUpdate(results))

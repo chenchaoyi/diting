@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..daemon_pool import run_daemon
 from ..i18n import t
 from ..paths import resolve_user_file
 
@@ -83,17 +84,23 @@ async def flush_loop(sink: "CompanionSink", *, interval: float = FLUSH_INTERVAL_
             if _sink_unpaired(sink):
                 return
             if sink.client.pending:
-                await asyncio.to_thread(sink.flush, DEFAULT_FLUSH_BATCH)
+                await run_daemon(sink.flush, DEFAULT_FLUSH_BATCH)
                 if _sink_unpaired(sink):
                     return
     except asyncio.CancelledError:
         if sink.client.pending and not _sink_unpaired(sink):
             try:
-                # Best-effort, bounded: a clean quit never hangs the shutdown
-                # draining a deep backlog over a slow link.
-                await asyncio.to_thread(sink.flush, DEFAULT_FLUSH_BATCH)
+                # Best-effort, time-bounded: a clean quit never hangs the
+                # shutdown draining a deep backlog over a slow/dead link.
+                await asyncio.wait_for(
+                    run_daemon(sink.flush, DEFAULT_FLUSH_BATCH),
+                    timeout=1.0,
+                )
             except Exception:
                 pass
+        close = getattr(sink, "close", None)
+        if callable(close):
+            close()
         raise
 
 
@@ -348,14 +355,14 @@ async def command_poll_loop(
             enabled = refresh() if callable(refresh) else sink.camera_enabled
             if not enabled:
                 if driver.active:
-                    await asyncio.to_thread(driver.stop, "camera disabled")
+                    await run_daemon(driver.stop, "camera disabled")
                 if on_feedback is None:
                     continue
                 now_mono = _time.monotonic()
                 if not woke and now_mono - last_feedback_poll < feedback_interval:
                     continue
                 last_feedback_poll = now_mono
-            await asyncio.to_thread(driver.tick)
+            await run_daemon(driver.tick)
     finally:
         if ws_task is not None:
             ws_task.cancel()
@@ -363,7 +370,13 @@ async def command_poll_loop(
                 await ws_task
             except asyncio.CancelledError:
                 pass
-        await asyncio.to_thread(driver.stop, "daemon shutdown")
+        try:
+            await asyncio.wait_for(
+                run_daemon(driver.stop, "daemon shutdown"),
+                timeout=1.0,
+            )
+        except Exception:
+            pass
 
 
 def subtitle_chip(sink: "CompanionSink") -> str:

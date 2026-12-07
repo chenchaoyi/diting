@@ -58,6 +58,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Callable
 
+from .daemon_pool import run_daemon
 from .sanitize import put_bounded
 
 # ``time=12.5 ms`` / ``time=412 ms`` / ``time=0.123 ms`` shapes from
@@ -456,7 +457,6 @@ class LatencyPoller:
         return self._wan_ip
 
     async def _probe_loop(self, target: str, ip_fn: Callable[[], str | None]) -> None:
-        loop = asyncio.get_running_loop()
         while not self._stopped:
             ip = ip_fn()
             if ip is None:
@@ -476,15 +476,15 @@ class LatencyPoller:
                 # this DNS" — and produces an honest RTT from the
                 # SYN/ACK handshake. It also avoids the macOS ping
                 # binary's BSD-flavour quirks entirely.
-                sample = await loop.run_in_executor(
-                    None, self._tcp_probe_once, target, ip, 53,
+                sample = await run_daemon(
+                    self._tcp_probe_once, target, ip, 53,
                 )
             else:
                 # Gateway probe stays on ICMP — home / office routers
                 # almost always respond to ping, and they may or may
                 # not listen on any specific TCP port.
-                sample = await loop.run_in_executor(
-                    None, self._ping_once, target, ip,
+                sample = await run_daemon(
+                    self._ping_once, target, ip,
                 )
             sample = self._record(sample)
             put_bounded(self._queue, sample)

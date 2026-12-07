@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from . import lan_probes as _lp
 
+from .daemon_pool import run_daemon
 from .events import (
     LANHostDHCPRotationEvent,
     LANHostLeftEvent,
@@ -631,7 +632,7 @@ async def _reverse_dns(ip: str, *, timeout_s: float = _REVERSE_DNS_TIMEOUT_S) ->
     """Return ``socket.gethostbyaddr(ip)[0]`` or None on timeout / fail."""
     try:
         host, _aliases, _addrs = await asyncio.wait_for(
-            asyncio.to_thread(socket.gethostbyaddr, ip),
+            run_daemon(socket.gethostbyaddr, ip),
             timeout=timeout_s,
         )
     except (asyncio.TimeoutError, OSError):
