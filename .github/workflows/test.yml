@@ -68,6 +68,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: helper/.build
+          key: ${{ runner.os }}-swift-helper-${{ hashFiles('helper/Package.swift', 'helper/Sources/**') }}
+          restore-keys: |
+            ${{ runner.os }}-swift-helper-
+
       - name: Build Swift helper (release)
         working-directory: helper
         run: swift build -c release
@@ -97,17 +105,16 @@ jobs:
         run: uv sync --all-groups --python ${{ matrix.python-version }}
 
       - name: Run pytest (EN)
-        run: uv run --python ${{ matrix.python-version }} pytest
+        run: uv run --python ${{ matrix.python-version }} pytest -n auto --dist worksteal
 
       - name: Run pytest (ZH locale)
         if: matrix.python-version == '3.11'
         env:
           DITING_LANG: zh
-        run: uv run --python ${{ matrix.python-version }} pytest
+        run: uv run --python ${{ matrix.python-version }} pytest -n auto --dist worksteal
 
   regression:
     runs-on: macos-latest
-    needs: pytest
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

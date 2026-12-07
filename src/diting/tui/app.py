@@ -38,6 +38,7 @@ from ..ble import (
     BLEDevice,
     BLEHistory,
     BLEPoller,
+    is_ephemeral_token_name,
     is_silent_device,
     service_category,
 )
@@ -3248,12 +3249,29 @@ _BLE_VENDOR_DISPLAY: dict[str, str] = {
     # strip (the cap would otherwise truncate them mid-word).
     "Qualcomm Technologies International, Ltd. (QTIL)": "Qualcomm",
     "GuangDong Oppo Mobile Telecommunications Corp., Ltd.": "OPPO",
+    "GuangDong Oppo Mobile Telecommunications Corp.,Ltd": "OPPO",
+    "vivo Mobile Communication Co., Ltd.": "vivo",
+    "vivo Mobile Communication Co.,Ltd": "vivo",
+    "Bose Corporation": "Bose",
+    "Sonova Consumer Hearing GmbH": "Sennheiser",
     "RESIDEO TECHNOLOGIES, INC.": "Resideo",
     "Sony Corporation": "Sony",
     # Long-tail registrant confirmed in a 2026-06-23 live audit — 29 chars,
     # overflows the event vendor slot without an alias.
     "Edifier International Limited": "Edifier",
 }
+
+_BLE_VENDOR_DISPLAY_NORM: dict[str, str] = {
+    re.sub(r"\s+", " ", k.strip()).lower().rstrip("."): v
+    for k, v in _BLE_VENDOR_DISPLAY.items()
+}
+
+
+def _short_vendor(name: str) -> str:
+    """Return the compact display alias for a BLE vendor string, tolerating
+    SIG/OUI differences in casing, double-spaces, and trailing periods."""
+    norm = re.sub(r"\s+", " ", name.strip()).lower().rstrip(".")
+    return _BLE_VENDOR_DISPLAY_NORM.get(norm, _BLE_VENDOR_DISPLAY.get(name, name))
 
 
 def _fit_vendor(name: str) -> str:
@@ -3263,7 +3281,7 @@ def _fit_vendor(name: str) -> str:
     "…" (one cell) so the truncation is visible rather than blending
     into the next column.
     """
-    display = _BLE_VENDOR_DISPLAY.get(name, name)
+    display = _short_vendor(name)
     return fit_cells(display, _COL_BLE_VENDOR, ellipsis=True)
 
 
@@ -3297,7 +3315,7 @@ def _looks_like_rotating_id(name: str | None) -> bool:
     lo = name.lower()
     if any(lo.startswith(pfx) for pfx in _REAL_NAME_PREFIXES):
         return False
-    return bool(_ROTATING_ID_RE.match(name))
+    return bool(_ROTATING_ID_RE.match(name)) or is_ephemeral_token_name(name)
 
 
 def _ble_header_line() -> Text:
@@ -3315,8 +3333,16 @@ def _ble_header_line() -> Text:
 
 
 def _ble_row_line(d: BLEDevice, now: datetime) -> Text:
-    rssi_color = _rssi_color(d.rssi_dbm) if d.rssi_dbm is not None else "dim"
-    rssi_text = f"{d.rssi_dbm:>{_COL_BLE_RSSI}}" if d.rssi_dbm is not None else f"{'?':>{_COL_BLE_RSSI}}"
+    # Display the same smoothed RSSI that `merge_for_display` sorts by so the
+    # `★RSSI` column is monotonically ordered (the detail modal still shows
+    # both raw live and smoothed values).
+    display_rssi = d.rssi_smooth if d.rssi_smooth is not None else d.rssi_dbm
+    rssi_color = _rssi_color(display_rssi) if display_rssi is not None else "dim"
+    rssi_text = (
+        f"{display_rssi:>{_COL_BLE_RSSI}}"
+        if display_rssi is not None
+        else f"{'?':>{_COL_BLE_RSSI}}"
+    )
     if d.vendor:
         vendor_cell = _fit_vendor(d.vendor)
     else:
@@ -3352,7 +3378,7 @@ def _ble_row_line(d: BLEDevice, now: datetime) -> Text:
     # in the BLE view because BLE doesn't expose an association concept.
     line.append(f" {' ':<2}")
     line.append(f"{rssi_text}  ", style=rssi_color)
-    line.append(_signal_bar(d.rssi_dbm, length=_COL_BLE_SIGNAL))
+    line.append(_signal_bar(display_rssi, length=_COL_BLE_SIGNAL))
     line.append("  ")
     line.append(vendor_cell + "  ",
                 style="cyan" if d.vendor else "dim")
@@ -3444,13 +3470,30 @@ def _ble_section_header(label: str, count: int, width: int = 80) -> Text:
     return line
 
 
-def _ble_services_summary(services: tuple[str, ...]) -> str:
+def _ble_services_summary(
+    services: tuple[str, ...],
+    *,
+    vendor: str | None = None,
+) -> str:
     if not services:
         return ""
+    vendor_norms: set[str] = set()
+    if vendor:
+        vendor_norms.add(re.sub(r"\s+", " ", vendor.strip()).lower().rstrip("."))
+        vendor_norms.add(
+            re.sub(r"\s+", " ", _short_vendor(vendor).strip()).lower().rstrip(".")
+        )
     cats: list[str] = []
     seen: set[str] = set()
     for s in services:
         cat = service_category(s)
+        # Skip member-UUID labels that merely echo the Vendor column
+        # (e.g. "Bose Corporation", "Sony Corporation", "Qualcomm Techno…").
+        if vendor_norms:
+            cat_norm = re.sub(r"\s+", " ", cat.strip()).lower().rstrip(".")
+            cat_short = re.sub(r"\s+", " ", _short_vendor(cat).strip()).lower().rstrip(".")
+            if cat_norm in vendor_norms or cat_short in vendor_norms:
+                continue
         # Translate categories that have catalog entries; raw UUIDs
         # pass through unchanged.
         translated = t(cat)
@@ -3476,7 +3519,7 @@ def _ble_label_summary(d: BLEDevice) -> str:
     "(unknown) / Find My target · Find My" redundancy where the same
     fact rendered in two columns.
     """
-    return _ble_services_summary(d.services)
+    return _ble_services_summary(d.services, vendor=d.vendor)
 
 
 def _ble_age_text(d: BLEDevice, now: datetime) -> str:

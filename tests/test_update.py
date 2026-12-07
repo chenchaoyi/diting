@@ -91,7 +91,8 @@ def test_update_already_latest_exits_0_without_install(monkeypatch, capsys):
     with pytest.raises(SystemExit) as ei:
         cli._run_update([])
     assert ei.value.code == 0
-    assert "latest" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "2.0.5" in out and ("latest" in out or "最新" in out)
 
 
 def test_update_installs_when_newer_pinning_tag(monkeypatch, capsys):
