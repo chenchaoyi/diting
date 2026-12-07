@@ -47,6 +47,8 @@ import urllib.request
 from dataclasses import dataclass
 from xml.etree import ElementTree as ET
 
+from .daemon_pool import run_daemon
+
 
 # ---------- shared budget knobs ----------
 
@@ -602,7 +604,7 @@ async def fetch_upnp_location(
     if safe_url is None:
         return None, None
     try:
-        body = await asyncio.to_thread(
+        body = await run_daemon(
             _fetch_upnp_location_sync,
             safe_url,
             timeout_s=timeout_s,

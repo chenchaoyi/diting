@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections import deque
@@ -120,6 +121,13 @@ class RelayClient:
         self._dropped = 0
         self._consecutive_failures = 0
         self._auth_rejected = False
+        self._closed = False
+
+    def close(self) -> None:
+        """Mark the client closed so any in-progress or future ``flush()``
+        stops issuing further POSTs immediately."""
+        with self._lock:
+            self._closed = True
 
     @property
     def uses_default_transport(self) -> bool:
@@ -282,33 +290,52 @@ class RelayClient:
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         return self._transport(self._url(), headers, body)
 
-    def flush(self, max_batch: int | None = None) -> FlushReport:
+    def flush(
+        self,
+        max_batch: int | None = None,
+        *,
+        deadline_s: float | None = None,
+    ) -> FlushReport:
         """Drain the queue in order until empty, a retryable POST fails, or —
         when ``max_batch`` is a positive int — this call has sent that many
-        envelopes. Permanent 4xx poison-pill rejections (400/404/413/422) drop
-        the offending head envelope instead of head-of-line blocking later
-        envelopes. Thread-safe with concurrent :meth:`enqueue` calls; a second
-        concurrent ``flush()`` skips cleanly rather than double-POSTing."""
+        envelopes. When ``deadline_s`` is given, stop starting new POSTs once
+        the monotonic deadline elapses. Permanent 4xx poison-pill rejections
+        (400/404/413/422) drop the offending head envelope instead of
+        head-of-line blocking later envelopes. Thread-safe with concurrent
+        :meth:`enqueue` calls; a second concurrent ``flush()`` skips cleanly
+        rather than double-POSTing."""
         if not self._flush_lock.acquire(blocking=False):
             with self._lock:
                 return FlushReport(
                     sent=0, pending=len(self._queue), dropped=self._dropped
                 )
         try:
-            return self._flush_locked(max_batch=max_batch)
+            return self._flush_locked(max_batch=max_batch, deadline_s=deadline_s)
         finally:
             self._flush_lock.release()
 
-    def _flush_locked(self, max_batch: int | None = None) -> FlushReport:
+    def _flush_locked(
+        self,
+        max_batch: int | None = None,
+        *,
+        deadline_s: float | None = None,
+    ) -> FlushReport:
+        deadline = (time.monotonic() + deadline_s) if deadline_s is not None else None
         with self._lock:
+            if self._closed:
+                return FlushReport(
+                    sent=0, pending=len(self._queue), dropped=self._dropped
+                )
             attempted = bool(self._queue)
         sent = 0
         retryable_failure = False
         while True:
             if max_batch is not None and sent >= max_batch:
                 break  # batch full — leave the rest for the next flush
+            if deadline is not None and time.monotonic() >= deadline:
+                break  # wall-clock budget exhausted — resume next tick
             with self._lock:
-                if not self._queue:
+                if self._closed or not self._queue:
                     break
                 head = self._queue[0]
                 is_silent = id(head[0]) in self._silent_ids

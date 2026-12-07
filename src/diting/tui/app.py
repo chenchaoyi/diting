@@ -42,6 +42,7 @@ from ..ble import (
     service_category,
 )
 from .._watchdog import SilenceClock, WatchdogConfig, maybe_notify
+from ..daemon_pool import run_daemon
 from ..environment import (
     APBaseline,
     DEFAULT_SPIKE_MIN_DB,
@@ -6183,7 +6184,7 @@ class CompanionScreen(ModalScreen):
             return
         try:
             client = RelayClient(st.relay_url, st.channel, st.relay_token())
-            result = await asyncio.to_thread(client.fetch_presence)
+            result = await run_daemon(client.fetch_presence)
         except Exception:
             result = None
         if result is None:
@@ -6239,7 +6240,7 @@ class CompanionScreen(ModalScreen):
 
         existing = cstate.load_state()
         if existing is not None:
-            asyncio.create_task(asyncio.to_thread(cruntime.delete_remote_channel, existing))
+            asyncio.create_task(run_daemon(cruntime.delete_remote_channel, existing))
         relay = os.environ.get("DITING_COMPANION_RELAY") or DEFAULT_RELAY_URL
         cstate.PairingState.generate(relay).save()
         self.app._reload_companion()  # type: ignore[attr-defined]
@@ -6256,7 +6257,7 @@ class CompanionScreen(ModalScreen):
 
         existing = cstate.load_state()
         if existing is not None:
-            asyncio.create_task(asyncio.to_thread(cruntime.delete_remote_channel, existing))
+            asyncio.create_task(run_daemon(cruntime.delete_remote_channel, existing))
         cstate.clear_state()
         self.app._reload_companion()  # type: ignore[attr-defined]
         self.app.pop_screen()
@@ -6283,7 +6284,7 @@ class CompanionScreen(ModalScreen):
         self._camera_busy = True
         self._camera_status = t("requesting access…")
         self._refresh()
-        ok, status, _frame = await asyncio.to_thread(cruntime.enable_camera)
+        ok, status, _frame = await run_daemon(cruntime.enable_camera)
         self._camera_busy = False
         if ok:
             self.app._reload_companion()  # type: ignore[attr-defined] — live
@@ -6431,8 +6432,10 @@ class DitingApp(App):
         # nothing (including pynacl) loads on the hot path.
         self._companion_sink = None
         self._companion_flush_timer = None
+        self._companion_flush_inflight = False
         self._camera_driver = None
         self._camera_timer = None
+        self._camera_tick_inflight = False
         self._feedback_poll_mono = 0.0
         self._lan_snapshot_throttle = None
         try:
@@ -6757,7 +6760,7 @@ class DitingApp(App):
         # Same fail-soft contract as the on_unmount flush: baseline
         # persistence is best-effort and must never crash the monitor.
         try:
-            await asyncio.to_thread(store.flush)
+            await run_daemon(store.flush)
         except Exception:
             pass
 
@@ -6810,10 +6813,14 @@ class DitingApp(App):
 
     async def _companion_flush(self) -> None:
         sink = self._companion_sink
-        if sink is None:
+        if sink is None or self._companion_flush_inflight:
             return
         if sink.client.pending:
-            await asyncio.to_thread(sink.flush, 16)
+            self._companion_flush_inflight = True
+            try:
+                await run_daemon(sink.flush, 16, deadline_s=2.5)
+            finally:
+                self._companion_flush_inflight = False
         self.sub_title = self._build_subtitle()
 
     async def _companion_camera_tick(self) -> None:
@@ -6822,16 +6829,19 @@ class DitingApp(App):
         / POST work. Watches live ``camera_enabled`` on disk so external
         ``diting companion camera on/off`` takes effect without restarting."""
         sink = self._companion_sink
-        if sink is None:
+        if sink is None or self._camera_tick_inflight:
             return
         enabled = sink.refresh_camera_enabled()
         driver = self._camera_driver
         if not enabled:
             if driver is not None and driver.active:
+                self._camera_tick_inflight = True
                 try:
-                    await asyncio.to_thread(driver.stop, "camera disabled")
+                    await run_daemon(driver.stop, "camera disabled")
                 except Exception:
                     pass
+                finally:
+                    self._camera_tick_inflight = False
             if self._familiarity_store is None:
                 return
             import time as _time
@@ -6851,27 +6861,33 @@ class DitingApp(App):
             self._camera_driver = driver
             if driver is None:
                 return
+        self._camera_tick_inflight = True
         try:
-            await asyncio.to_thread(driver.tick)
+            await run_daemon(driver.tick)
         except Exception:
             pass  # a transient capture/relay error must never crash the TUI
+        finally:
+            self._camera_tick_inflight = False
 
     def on_unmount(self) -> None:
         # Stop any live remote-camera stream first so the Mac camera LED
-        # turns off immediately and its stop audit event can be flushed below.
+        # turns off immediately.
         if self._camera_driver is not None:
             try:
                 self._camera_driver.stop("tui exit")
             except Exception:
                 pass
             self._camera_driver = None
-        # Best-effort bounded final drain so a clean quit isn't lossy and
-        # never freezes for minutes against a slow relay.
+        # Close the companion sink without running a synchronous blocking
+        # HTTPS flush on the UI thread — quitting the TUI must be instant
+        # even when the relay is unreachable or slow.
         if self._companion_sink is not None:
-            try:
-                self._companion_sink.flush(max_batch=8)
-            except Exception:
-                pass
+            close = getattr(self._companion_sink, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
         # Flush + close the JSONL log on TUI exit so the file is
         # complete and other processes can read it cleanly. Safe
         # when logging is disabled (close() on a no-op logger is
@@ -6883,6 +6899,9 @@ class DitingApp(App):
                 self._familiarity_store.flush()
             except Exception:
                 pass
+        # Terminate the BLE helper subprocess if it was started.
+        if self._ble_poller is not None:
+            self._ble_poller.stop()
         # Close the Bonjour browser if it was started. Joins the
         # zeroconf background threads so the process exits cleanly.
         if self._mdns_poller is not None:
@@ -7397,7 +7416,7 @@ class DitingApp(App):
         rebuild it.
         """
         try:
-            BonjourPoller = await asyncio.to_thread(_import_bonjour_poller)
+            BonjourPoller = await run_daemon(_import_bonjour_poller)
             poller = BonjourPoller()
             self._mdns_poller = poller
         finally:
@@ -8412,7 +8431,7 @@ class DitingApp(App):
         Runs off the UI thread so its radio-cycle sleep never stalls TUI input.
         """
         fn = getattr(self._backend, "force_reroam", None)
-        ok = bool(await asyncio.to_thread(fn)) if callable(fn) else False
+        ok = bool(await run_daemon(fn)) if callable(fn) else False
         if ok:
             self.notify(
                 t("Wi-Fi off → on — reconnecting via auto-join (2-5 s)")
@@ -8449,7 +8468,7 @@ class DitingApp(App):
 
         async def _run() -> None:
             try:
-                result = await asyncio.to_thread(associate, ssid, bssid=bssid)
+                result = await run_daemon(associate, ssid, bssid=bssid)
             except Exception as exc:  # defensive: helper or backend bug
                 self._app_joining_to = None
                 self._sync_open_detail_modal()

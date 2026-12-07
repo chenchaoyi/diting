@@ -39,6 +39,7 @@ from zeroconf.asyncio import AsyncServiceInfo
 from zeroconf.const import _CLASS_IN, _FLAGS_QR_QUERY, _TYPE_PTR
 
 from .ble import _NAME_PATTERN_VENDORS
+from .daemon_pool import run_daemon
 from .events import BonjourServiceLeftEvent, BonjourServiceSeenEvent
 from .oui import load_ouis, lookup_oui_vendor
 from .sanitize import put_bounded, sanitize_text
@@ -351,7 +352,7 @@ class BonjourPoller:
             # 224.0.0.251:5353; that handshake can take 100 – 500 ms
             # on macOS. Run it on a worker thread so the asyncio
             # event loop stays responsive across view switches.
-            await asyncio.to_thread(self._start_browser)
+            await run_daemon(self._start_browser)
         try:
             while not self._stopped:
                 # Drain anything the listener queued since the last

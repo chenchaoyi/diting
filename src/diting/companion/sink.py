@@ -218,5 +218,14 @@ class CompanionSink:
         self._enqueue_payload(payload, silent=True)
         return True
 
-    def flush(self, max_batch: int | None = None):
-        return self._client.flush(max_batch)
+    def close(self) -> None:
+        """Stop any further outbound relay flushes immediately."""
+        self._client.close()
+
+    def flush(
+        self,
+        max_batch: int | None = None,
+        *,
+        deadline_s: float | None = None,
+    ):
+        return self._client.flush(max_batch, deadline_s=deadline_s)
