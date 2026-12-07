@@ -29,6 +29,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.0.3",
+    "pytest-timeout>=2.3",
     "pytest-xdist>=3.6",
     "ruff>=0.11.0,<1.0",
 ]
@@ -40,6 +41,7 @@ release = [
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = ["-q", "--tb=short", "--strict-markers"]
+timeout = 45
 
 [tool.ruff]
 target-version = "py311"
