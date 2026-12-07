@@ -600,10 +600,12 @@ def test_diagnostics_renders_link_line_when_latency_data_available():
             console = Console(file=StringIO(), width=140, force_terminal=False)
             console.print(content)
             text = console.file.getvalue()
-            assert "Link" in text
-            assert "Router 14 ms" in text
-            assert "Environment" in text
-            assert "stable" in text
+            from diting.i18n import t
+
+            assert t("Link") in text
+            assert f"{t('Router')} 14 ms" in text
+            assert t("Environment") in text
+            assert t("stable") in text
             await pilot.press("q")
 
     asyncio.run(go())
@@ -654,8 +656,10 @@ def test_unified_events_panel_renders_roam_and_stir_interleaved():
             for line in panel.lines:
                 console.print(line)
             text = console.file.getvalue()
-            assert "[ROAM]" in text
-            assert "[STIR]" in text
+            from diting.i18n import t
+
+            assert f"[{t('ROAM')}]" in text
+            assert f"[{t('STIR')}]" in text
             assert "1F-bedroom" in text
             # The "(no events yet)" placeholder must be cleared once
             # the first real event arrives — otherwise it sits above
@@ -806,8 +810,10 @@ def test_ble_panel_renders_both_connected_and_advertising_sections():
             console = Console(file=StringIO(), width=160, force_terminal=False)
             console.print(renderable)
             text = console.file.getvalue()
-            assert "Connected (1)" in text
-            assert "Advertising (1)" in text
+            from diting.i18n import t
+
+            assert f"{t('Connected')} (1)" in text
+            assert f"{t('Advertising')} (1)" in text
             assert "Magic Keyboard" in text
             assert "AirTag" in text
             await pilot.press("q")

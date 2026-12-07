@@ -263,3 +263,56 @@ def test_corebluetooth_app_payload_uuids_do_not_hijack_mac_vendor() -> None:
     # Short Base64 tokens with + / = are also flagged as ephemeral noise.
     assert is_ephemeral_token_name("HAA2u1r+A+D/") is True
     assert is_ephemeral_token_name("KeychronK3Pro") is False
+
+
+def test_unnamed_apple_clusters_do_not_mix_airtag_with_iphones() -> None:
+    from diting.ble import merge_for_display
+
+    airtag = _dev(
+        identifier="at-1",
+        vendor="Apple, Inc.",
+        vendor_id=0x004C,
+        type="AirTag",
+        rssi_dbm=-66,
+    )
+    iphone1 = _dev(
+        identifier="ip-1",
+        vendor="Apple, Inc.",
+        vendor_id=0x004C,
+        device_class="iPhone",
+        rssi_dbm=-65,
+    )
+    iphone2 = _dev(
+        identifier="ip-2",
+        vendor="Apple, Inc.",
+        vendor_id=0x004C,
+        device_class="iPhone",
+        rssi_dbm=-68,
+    )
+    merged = merge_for_display([airtag, iphone1, iphone2])
+    assert len(merged) == 2
+    by_label = {(d.type, d.device_class): d.merged_count for d in merged}
+    assert by_label == {("AirTag", None): 1, (None, "iPhone"): 2}
+
+
+def test_ble_tui_vendor_aliases_services_dedupe_and_smoothed_rssi() -> None:
+    from datetime import datetime, timezone
+
+    from diting.tui.app import _ble_label_summary, _ble_row_line, _short_vendor
+
+    assert lookup_name_vendor("sanag S8S Ultra") == "Sanag"
+    assert lookup_name_vendor("Printer001") == "Printer (unknown)"
+    assert _short_vendor("GuangDong Oppo Mobile Telecommunications Corp.,Ltd") == "OPPO"
+    assert _short_vendor("vivo Mobile Communication Co., Ltd.") == "vivo"
+    assert _short_vendor("Bose Corporation") == "Bose"
+
+    bose = _dev(
+        vendor="Bose Corporation",
+        services=("FEBE",),
+        rssi_dbm=-79,
+        rssi_smooth=-85,
+    )
+    assert _ble_label_summary(bose) == ""
+    row = _ble_row_line(bose, datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)).plain
+    assert "-85" in row
+    assert "-79" not in row

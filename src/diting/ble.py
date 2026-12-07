@@ -534,7 +534,7 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     (r"^Belkin\b", "Belkin"),
     # Printers
     (r"^HP-\w", "HP"),
-    (r"^Printer_\w", "Printer (unknown)"),
+    (r"^Printer[_\d]", "Printer (unknown)"),
     (r"^Brother\b", "Brother"),
     (r"^Canon\b", "Canon"),
     (r"^EPSON\b", "EPSON"),
@@ -556,6 +556,7 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     (r"^Nothing\b", "Nothing"),
     (r"^Marshall\b", "Marshall"),
     (r"^Shokz\b|^OpenRun\b|^OpenFit\b", "Shokz"),
+    (r"^sanag\b", "Sanag"),
     (r"^Beoplay\b|^Beosound\b", "Bang & Olufsen"),
     (r"^Sonos\b", "Sonos"),
     (r"^Dyson\b", "Dyson"),
@@ -1590,7 +1591,10 @@ def merge_for_display(
         if d.is_connected and d.name and d.name.strip()
     }
     connected_groups: dict[str, list[BLEDevice]] = {}
-    bucket_groups: dict[tuple[int | None, str | None], list[BLEDevice]] = {}
+    bucket_groups: dict[
+        tuple[int | None, str | None, str | None, str | None],
+        list[BLEDevice],
+    ] = {}
     unmergeable: list[BLEDevice] = []
     for d in devices:
         norm_name = d.name.strip().lower() if d.name and d.name.strip() else None
@@ -1600,7 +1604,15 @@ def merge_for_display(
         if d.vendor_id is None and d.name is None:
             unmergeable.append(d)
             continue
-        bucket_groups.setdefault((d.vendor_id, d.name), []).append(d)
+        # Unnamed devices (especially Apple 0x004C Continuity frames) also key
+        # on (type, device_class) so a single AirTag / Find My packet never
+        # absorbs dozens of unrelated iPhones/Macs within ±10 dB. Named devices
+        # still fold across alternating types (e.g. AirPods Pro Find My + 0x07).
+        if d.name is None:
+            bkey = (d.vendor_id, None, d.type, d.device_class)
+        else:
+            bkey = (d.vendor_id, d.name, None, None)
+        bucket_groups.setdefault(bkey, []).append(d)
 
     for members in connected_groups.values():
         out.append(_fold_cluster(members) if len(members) > 1 else members[0])

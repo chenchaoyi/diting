@@ -42,5 +42,5 @@ uv run ruff check src tests scripts
 if [ -d relay/node_modules ]; then
   ( cd relay && npm test )
 fi
-uv run pytest -q
+uv run pytest -n 4 --dist load -q
 echo "✓ pre-push checks passed."
