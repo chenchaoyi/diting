@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from diting.ble import (
     BLEDevice,
     detect_advertisement,
+    is_ephemeral_token_name,
     load_appearances,
     lookup_member_vendor,
     lookup_name_vendor,
@@ -247,3 +248,18 @@ def test_ms_cdp_decodes_device_type_name() -> None:
     decoded = decode_all(d)
     assert decoded["ms_cdp.device_type"] == "0x09"
     assert decoded["ms_cdp.device_type_name"] == "Windows Desktop"
+
+
+def test_corebluetooth_app_payload_uuids_do_not_hijack_mac_vendor() -> None:
+    # Real-world capture: a Mac ("steven的Mac") running a client app that
+    # packs 10 payload bytes into 5 non-SIG 16-bit UUIDs alongside FE35.
+    member_uuids = {"FE35": "HUAWEI Technologies Co., Ltd"}
+    services = ("FE35", "933E", "3BC8", "531E", "7553", "0300")
+    assert lookup_member_vendor(services, member_uuids) is None
+    assert lookup_name_vendor("steven的Mac") == "Apple, Inc."
+    assert lookup_name_vendor("MAC address") is None
+    # Genuine Huawei peripheral advertising FE35 alone still resolves.
+    assert lookup_member_vendor(("FE35",), member_uuids) == "HUAWEI Technologies Co., Ltd"
+    # Short Base64 tokens with + / = are also flagged as ephemeral noise.
+    assert is_ephemeral_token_name("HAA2u1r+A+D/") is True
+    assert is_ephemeral_token_name("KeychronK3Pro") is False

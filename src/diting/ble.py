@@ -508,7 +508,7 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     # without firing on arbitrary prose like "My iPhone is great").
     (r"^iPhone\b|iPhone$", "Apple, Inc."),
     (r"^iPad\b|iPad$", "Apple, Inc."),
-    (r"\bMacBook\b|\bMBP\d*\b", "Apple, Inc."),
+    (r"\bMacBook\b|\bMBP\d*\b|的Mac\b|\biMac\b", "Apple, Inc."),
     (r"^Mac mini\b", "Apple, Inc."),
     # Apple peripherals — patterns are NOT anchored, so user-renamed
     # variants like "ccy's Magic Keyboard" still match. The tokens
@@ -577,13 +577,13 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
 )
 
 
-_EPHEMERAL_TOKEN_RE = re.compile(r"^[A-Za-z0-9+/=_-]{20,32}$")
+_EPHEMERAL_TOKEN_RE = re.compile(r"^[A-Za-z0-9+/=_-]{12,32}$")
 
 
 def is_ephemeral_token_name(name: str | None) -> bool:
     """True when ``name`` looks like an ephemeral Base64/random app beacon token
-    (e.g. ``NGNSCTGi1VWQot0QpKQUXGV20``, ``NZJ2yyP5jvkcrrzEZ/TT...``) broadcast
-    by attendance/chat SDKs rather than a human-readable device name."""
+    (e.g. ``HAA2u1r+A+D/``, ``NGNSCTGi1VWQot0QpKQUXGV20``) broadcast by
+    attendance/chat SDKs rather than a human-readable device name."""
     if not name:
         return False
     s = name.strip()
@@ -594,7 +594,13 @@ def is_ephemeral_token_name(name: str | None) -> bool:
     has_upper = any("A" <= c <= "Z" for c in s)
     has_lower = any("a" <= c <= "z" for c in s)
     has_digit = any("0" <= c <= "9" for c in s)
-    return has_upper and has_lower and has_digit
+    if not (has_upper and has_lower and has_digit):
+        return False
+    # Short (12–15 char) tokens require Base64 punctuation (+, /, =) so normal
+    # CamelCase product names like "KeychronK3Pro" are never misclassified.
+    if len(s) < 16 and not any(c in "+/=" for c in s):
+        return False
+    return True
 
 
 def lookup_name_vendor(name: str | None) -> str | None:
@@ -675,6 +681,34 @@ _BRAND_PRIORITY_SERVICE_UUIDS: dict[str, str] = {
 }
 
 
+def _is_sig_16bit_uuid(short: str) -> bool:
+    """True when a 4-hex-char 16-bit UUID falls in Bluetooth SIG allocated ranges
+    (0x1800–0x2BFF services/characteristics/units or 0xFC00–0xFFFF member/SDO)."""
+    if len(short) != 4:
+        return True
+    try:
+        val = int(short, 16)
+    except ValueError:
+        return True
+    return (0x1800 <= val <= 0x2BFF) or (0xFC00 <= val <= 0xFFFF)
+
+
+def has_non_sig_payload_uuids(services: tuple[str, ...] | list[str]) -> bool:
+    """True when ``services`` carries >=2 non-SIG 16-bit UUIDs (outside
+    0x1800–0x2BFF and 0xFC00–0xFFFF) — the CoreBluetooth fingerprint of a
+    macOS/iOS app smuggling payload bytes via fake 16-bit service UUIDs."""
+    non_sig = 0
+    for s in services:
+        if not isinstance(s, str):
+            continue
+        short = _normalize_uuid(s)
+        if len(short) == 4 and not _is_sig_16bit_uuid(short):
+            non_sig += 1
+            if non_sig >= 2:
+                return True
+    return False
+
+
 def lookup_member_vendor(
     services: tuple[str, ...] | list[str],
     member_uuids: dict[str, str],
@@ -685,9 +719,12 @@ def lookup_member_vendor(
     SIG-listed company name verbatim ("Xiaomi Inc.", "Sony Mobile
     Communications") so it sits next to manufacturer-derived vendors
     in the UI without flicker. Cross-vendor protocol UUIDs (Fast Pair,
-    Matter, BTHome, Eddystone, Exposure Notification) are skipped so
-    third-party hardware is not misattributed to the protocol owner.
+    Matter, BTHome, Eddystone, Exposure Notification) and CoreBluetooth
+    app-layer payload-smuggling frames (multiple non-SIG 16-bit UUIDs)
+    are skipped so host Macs/iPhones are not misattributed to an app SDK.
     """
+    if has_non_sig_payload_uuids(services):
+        return None
     for s in services:
         if not isinstance(s, str):
             continue
