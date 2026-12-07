@@ -131,3 +131,119 @@ def test_new_decoders_abstain_on_malformed_input() -> None:
         # Must never raise on truncated or non-hex bytes.
         result = decode_all(bad)
         assert isinstance(result, dict)
+
+
+def test_cid_zero_and_protocol_uuids_do_not_misattribute_vendors() -> None:
+    from diting.ble import lookup_vendor
+
+    assert lookup_vendor(0, {0: "Ericsson AB", 76: "Apple, Inc."}) is None
+    assert lookup_vendor(76, {0: "Ericsson AB", 76: "Apple, Inc."}) == "Apple, Inc."
+    # Cross-vendor protocol UUIDs must not claim Google/CSA as hardware vendor.
+    member_table = {"FE2C": "Google LLC", "FEAA": "Google LLC", "FD2A": "Sony Corporation"}
+    assert lookup_member_vendor(["FE2C"], member_table) is None
+    assert lookup_member_vendor(["FEAA"], member_table) is None
+    assert lookup_member_vendor(["FE2C", "FD2A"], member_table) == "Sony Corporation"
+
+
+def test_bose_member_uuid_overrides_colliding_cid() -> None:
+    from diting.ble import _build_device
+
+    dev = _build_device(
+        {
+            "id": "bose-1",
+            "manufacturer_id": 0x0901,
+            "manufacturer_hex": "01095112aed0789f",
+            "service_uuids": ["FEBE", "FDD2", "FE26"],
+            "rssi_dbm": -78,
+        },
+        vendors={0x0901: "Lucimed"},
+        prior=None,
+    )
+    assert dev is not None
+    assert dev.vendor == "Bose Corporation"
+
+
+def test_compound_apple_continuity_prefers_airpods_and_keeps_device_class() -> None:
+    # 0x12 Find My followed by 0x07 AirPods Pro 2 Proximity Pairing in one frame.
+    compound_airpods = "4c0012026e03071901142020874903" + "00" * 18
+    t, dc = detect_advertisement(
+        {"manufacturer_id": 0x004C, "manufacturer_hex": compound_airpods, "name": "Chaoyi's AirPods Pro"}
+    )
+    assert t == "AirPods Pro 2"
+    assert dc is None
+
+    # 0x0C Handoff followed by 0x10 Nearby Info (iPhone).
+    handoff_nearby = "4c000c0e01082eb8ce5ae1dbc2dfa97917631006731d54f15038"
+    t2, dc2 = detect_advertisement(
+        {"manufacturer_id": 0x004C, "manufacturer_hex": handoff_nearby}
+    )
+    assert t2 == "Handoff"
+    assert dc2 == "iPhone"
+
+
+def test_ephemeral_token_name_and_new_brand_patterns() -> None:
+    from diting.ble import is_ephemeral_token_name
+
+    assert is_ephemeral_token_name("NGNSCTGi1VWQot0QpKQUXGV20") is True
+    assert is_ephemeral_token_name("NZJ2yyP5jvkcrrzEZ/TTa1b2") is True
+    assert is_ephemeral_token_name("ccy MBP2024 M4 Office") is False
+    assert is_ephemeral_token_name("Chaoyi's AirPods Pro") is False
+    assert is_ephemeral_token_name("Venu 4 45mm") is False
+    assert is_ephemeral_token_name("BOE_d49e3b416bd9") is False
+
+    assert lookup_name_vendor("ccy MBP2024 M4 Office") == "Apple, Inc."
+    assert lookup_name_vendor("AAAAiPhone") == "Apple, Inc."
+    assert lookup_name_vendor("Venu 4 45mm") == "Garmin"
+    assert lookup_name_vendor("MOMENTUM 4") == "Sennheiser"
+    assert lookup_name_vendor("BOE_d49e3b416bd9") == "BOE"
+
+
+def test_connected_same_name_merges_across_rssi_and_null_vendor_id() -> None:
+    from diting.ble import merge_for_display
+
+    now = datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc)
+    a = BLEDevice(
+        identifier="id-1",
+        name="Chaoyi’s AirPods Pro",
+        vendor="Apple, Inc.",
+        vendor_id=0x004C,
+        services=(),
+        rssi_dbm=-39,
+        rssi_smooth=-39,
+        is_connectable=True,
+        first_seen=now,
+        last_seen=now,
+        ad_count=5,
+        is_connected=True,
+    )
+    b = BLEDevice(
+        identifier="id-2",
+        name="Chaoyi’s AirPods Pro",
+        vendor=None,
+        vendor_id=None,
+        services=("180F",),
+        rssi_dbm=-54,
+        rssi_smooth=-54,
+        is_connectable=True,
+        first_seen=now,
+        last_seen=now,
+        ad_count=2,
+        is_connected=True,
+    )
+    merged = merge_for_display([a, b])
+    assert len(merged) == 1
+    assert merged[0].merged_count == 2
+    assert merged[0].is_connected is True
+    assert merged[0].vendor == "Apple, Inc."
+    assert merged[0].vendor_id == 0x004C
+    assert "180F" in merged[0].services
+
+
+def test_ms_cdp_decodes_device_type_name() -> None:
+    d = _dev(
+        vendor_id=0x0006,
+        manufacturer_hex="0600010920220ec5e307cc2030aa4bf17bbf",
+    )
+    decoded = decode_all(d)
+    assert decoded["ms_cdp.device_type"] == "0x09"
+    assert decoded["ms_cdp.device_type_name"] == "Windows Desktop"

@@ -389,6 +389,12 @@ def _ble_decoder_fixtures() -> dict[str, Any]:
             "manufacturer_hex": "4c00071901142020874903000000000000000000000000000000000000",
         },
         {
+            "id": "apple_find_my_chained_airpods_pro_2",
+            "vendor_id": 0x004C,
+            "name": "Chaoyi's AirPods Pro",
+            "manufacturer_hex": "4c0012026e03071901142020874903000000000000000000000000000000000000",
+        },
+        {
             "id": "xiaomi_mibeacon_thermometer2",
             "service_data": [["FE95", "50585b052a665544332211041002"]],
         },

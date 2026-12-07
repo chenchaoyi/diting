@@ -35,6 +35,19 @@ from . import register
 _MICROSOFT_CID = 0x0006
 
 _SUBTYPE_DEVICE_BEACON = 0x01
+# Microsoft CDP device_type byte mapping (public CDP / Nearby Sharing spec).
+_CDP_DEVICE_TYPES: dict[int, str] = {
+    0x01: "Xbox",
+    0x06: "Apple iPhone",
+    0x07: "Apple iPad",
+    0x08: "Android",
+    0x09: "Windows Desktop",
+    0x0B: "Windows Phone",
+    0x0C: "Linux",
+    0x0D: "Windows IoT",
+    0x0E: "Surface Hub",
+    0x0F: "Windows Laptop",
+}
 # Swift Pair sub-scenarios. Different Microsoft pages list slightly
 # different values; we only use the set to route into the Swift Pair
 # decoder vs the generic device-beacon decoder.
@@ -93,6 +106,9 @@ def decode_device_beacon(d: BLEDevice) -> dict[str, Any] | None:
     out: dict[str, Any] = {"ms_cdp.subtype": "device beacon"}
     if len(payload) >= 2:
         out["ms_cdp.device_type"] = f"0x{payload[1]:02x}"
+        dt_name = _CDP_DEVICE_TYPES.get(payload[1])
+        if dt_name is not None:
+            out["ms_cdp.device_type_name"] = dt_name
     if len(payload) >= 3:
         out["ms_cdp.version"] = f"0x{payload[2]:02x}"
     if len(payload) >= 4:

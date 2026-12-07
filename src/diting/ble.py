@@ -314,8 +314,14 @@ def load_vendors(path: Path | None = None) -> dict[int, str]:
 
 
 def lookup_vendor(company_id: int | None, vendors: dict[int, str]) -> str | None:
-    """Resolve a Bluetooth SIG company ID to a vendor name, or None."""
-    if company_id is None:
+    """Resolve a Bluetooth SIG company ID to a vendor name, or None.
+
+    Company ID ``0x0000`` is historically assigned to Ericsson Technology
+    Licensing, but cheap printers, displays, and IoT firmware routinely leave
+    the 2-byte prefix zero-filled. Skip ``0`` so those devices fall through to
+    service-UUID or name-pattern resolution instead of misreporting Ericsson.
+    """
+    if company_id is None or company_id == 0:
         return None
     return vendors.get(company_id)
 
@@ -481,7 +487,7 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     (r"^LE_WH-\d", "Sony"),              # LE-prefixed variant
     (r"^Bose\b", "Bose"),
     (r"^Beats\b", "Apple (Beats)"),
-    (r"^Sennheiser\b", "Sennheiser"),
+    (r"^Sennheiser\b|^MOMENTUM\b", "Sennheiser"),
     (r"^JBL\b", "JBL (Harman)"),
     (r"^UGREEN\b", "UGREEN"),
     (r"^Anker\b", "Anker"),
@@ -495,12 +501,14 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     (r"^Fitbit\b", "Google (Fitbit)"),
     (r"^Garmin\b", "Garmin"),
     (r"^OURA\b", "Oura"),
-    (r"^Forerunner\b", "Garmin"),
+    (r"^(Forerunner|Venu|Fenix|Epix|Instinct)\b", "Garmin"),
     (r"^Versa\b", "Google (Fitbit)"),
-    # Phones / tablets that surface a useful name
-    (r"^iPhone\b", "Apple, Inc."),
-    (r"^iPad\b", "Apple, Inc."),
-    (r"^MacBook\b", "Apple, Inc."),
+    # Phones / tablets / Macs that surface a useful name (anchored prefix or
+    # trailing model word so "AAAAiPhone" / "ccy MBP2024 M4 Office" match
+    # without firing on arbitrary prose like "My iPhone is great").
+    (r"^iPhone\b|iPhone$", "Apple, Inc."),
+    (r"^iPad\b|iPad$", "Apple, Inc."),
+    (r"\bMacBook\b|\bMBP\d*\b", "Apple, Inc."),
     (r"^Mac mini\b", "Apple, Inc."),
     # Apple peripherals — patterns are NOT anchored, so user-renamed
     # variants like "ccy's Magic Keyboard" still match. The tokens
@@ -564,8 +572,29 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     (r"^Zepp\b", "Anhui Huami (Zepp)"),
     (r"^BTHome\b", "BTHome"),
     (r"^Shelly\b", "Shelly"),
+    (r"^BOE_", "BOE"),
     (r"^S[0-9a-f]{16}[CR]$", "Tesla"),
 )
+
+
+_EPHEMERAL_TOKEN_RE = re.compile(r"^[A-Za-z0-9+/=_-]{20,32}$")
+
+
+def is_ephemeral_token_name(name: str | None) -> bool:
+    """True when ``name`` looks like an ephemeral Base64/random app beacon token
+    (e.g. ``NGNSCTGi1VWQot0QpKQUXGV20``, ``NZJ2yyP5jvkcrrzEZ/TT...``) broadcast
+    by attendance/chat SDKs rather than a human-readable device name."""
+    if not name:
+        return False
+    s = name.strip()
+    if not _EPHEMERAL_TOKEN_RE.match(s):
+        return False
+    if lookup_name_vendor(s) is not None:
+        return False
+    has_upper = any("A" <= c <= "Z" for c in s)
+    has_lower = any("a" <= c <= "z" for c in s)
+    has_digit = any("0" <= c <= "9" for c in s)
+    return has_upper and has_lower and has_digit
 
 
 def lookup_name_vendor(name: str | None) -> str | None:
@@ -624,6 +653,28 @@ _LONG_MEMBER_UUIDS: dict[str, str] = {
 }
 
 
+# Cross-vendor protocol UUIDs: advertising these identifies the *protocol*
+# (Google Fast Pair, Matter, BTHome, Eddystone, Exposure Notification), NOT
+# the hardware manufacturer. Skip them in `lookup_member_vendor` so third-party
+# earbuds supporting Fast Pair (`FE2C`) are not mislabelled "Google LLC".
+_PROTOCOL_MEMBER_UUIDS = frozenset({
+    "FE2C",  # Google Fast Pair
+    "FEAA",  # Eddystone
+    "FD6F",  # Exposure Notification
+    "FFF6",  # Matter
+    "FCD2",  # BTHome
+})
+
+# Brand-specific SIG member UUIDs that reliably override non-SIG manufacturer
+# payload headers colliding with unrelated SIG company IDs (e.g. Bose
+# headphones advertise proprietary prefix 0x01 0x09 = CID 0x0901 "Lucimed"
+# alongside Bose's own SIG member UUIDs FEBE / FDD2).
+_BRAND_PRIORITY_SERVICE_UUIDS: dict[str, str] = {
+    "FEBE": "Bose Corporation",
+    "FDD2": "Bose Corporation",
+}
+
+
 def lookup_member_vendor(
     services: tuple[str, ...] | list[str],
     member_uuids: dict[str, str],
@@ -633,12 +684,16 @@ def lookup_member_vendor(
     Used as a fallback when ``manufacturer_id`` is absent. Returns the
     SIG-listed company name verbatim ("Xiaomi Inc.", "Sony Mobile
     Communications") so it sits next to manufacturer-derived vendors
-    in the UI without flicker.
+    in the UI without flicker. Cross-vendor protocol UUIDs (Fast Pair,
+    Matter, BTHome, Eddystone, Exposure Notification) are skipped so
+    third-party hardware is not misattributed to the protocol owner.
     """
     for s in services:
         if not isinstance(s, str):
             continue
         short = _normalize_uuid(s)
+        if short in _PROTOCOL_MEMBER_UUIDS:
+            continue
         # 16-bit shortform first (covers the bulk of SIG assignments)
         if member_uuids:
             name = member_uuids.get(short)
@@ -866,30 +921,58 @@ def detect_advertisement(obj: dict[str, Any]) -> tuple[str | None, str | None]:
     #    Find My vs Samsung SmartTag) before service-UUID rules fire.
     if mfg_bytes is not None and company_id is not None:
         if company_id == _COMPANY_APPLE and len(mfg_bytes) >= 3:
-            type_byte = mfg_bytes[2]
-            if type_byte == 0x02:
-                return "iBeacon", None
-            if type_byte == 0x07:
-                from .decoders.apple_continuity import (
-                    apple_proximity_model_from_bytes,
-                )
+            # Walk ALL Continuity (subtype, length, payload) TLVs so a
+            # compound frame (e.g. 0x12 Find My + 0x07 Proximity Pairing on
+            # AirPods Pro, or 0x0C Handoff + 0x10 Nearby Info on iPhone) picks
+            # the most specific type AND still surfaces device_class.
+            from .decoders.apple_continuity import (
+                apple_proximity_model_from_bytes,
+            )
 
-                model = apple_proximity_model_from_bytes(mfg_bytes)
-                return (model or "AirPods"), None
-            if type_byte == 0x10:
-                dc = None
-                if len(mfg_bytes) >= 6:
-                    dc = _apple_nearby_info_device_class(mfg_bytes[5])
-                return None, dc
-            if type_byte == 0x12:
-                has_name = isinstance(obj.get("name"), str) and bool(
-                    obj.get("name")
-                )
-                is_airtag = len(mfg_bytes) >= 25 and not has_name
-                return ("AirTag" if is_airtag else "Find My target"), None
-            label = _APPLE_CONTINUITY_TYPE.get(type_byte)
-            if label is not None:
-                return label, None
+            subtypes: list[tuple[int, int, int]] = []
+            pos = 2
+            while pos + 1 < len(mfg_bytes):
+                st = mfg_bytes[pos]
+                ln = mfg_bytes[pos + 1]
+                start = pos + 2
+                end = start + ln
+                if end > len(mfg_bytes):
+                    # Truncated single-TLV frame (common in synthetic fixtures):
+                    # still inspect the leading subtype byte.
+                    if not subtypes:
+                        subtypes.append((st, start, len(mfg_bytes)))
+                    break
+                subtypes.append((st, start, end))
+                pos = end
+            if not subtypes:
+                subtypes.append((mfg_bytes[2], 4, len(mfg_bytes)))
+
+            found_dc: str | None = None
+            primary_type: str | None = None
+            fallback_find_my: str | None = None
+            has_name = isinstance(obj.get("name"), str) and bool(obj.get("name"))
+
+            for st, start, end in subtypes:
+                if st == 0x10 and end - start >= 2:
+                    dc = _apple_nearby_info_device_class(mfg_bytes[start + 1])
+                    if dc is not None and found_dc is None:
+                        found_dc = dc
+                elif st == 0x02 and primary_type is None:
+                    primary_type = "iBeacon"
+                elif st == 0x07:
+                    model = apple_proximity_model_from_bytes(mfg_bytes)
+                    primary_type = model or "AirPods"
+                elif st == 0x12:
+                    is_airtag = (end - start) >= 21 and not has_name
+                    fallback_find_my = "AirTag" if is_airtag else "Find My target"
+                else:
+                    label = _APPLE_CONTINUITY_TYPE.get(st)
+                    if label is not None and primary_type is None:
+                        primary_type = label
+
+            best_type = primary_type or fallback_find_my
+            if best_type is not None or found_dc is not None:
+                return best_type, found_dc
         if company_id == _COMPANY_MICROSOFT and len(mfg_bytes) >= 3:
             label = _MS_CDP_TYPE.get(mfg_bytes[2])
             if label is not None:
@@ -1023,7 +1106,16 @@ def _build_device(
     # in the exact case it is meant to address.
     if vendor_id is None and prior is not None:
         vendor_id = prior.vendor_id
-    vendor = lookup_vendor(vendor_id, vendors)
+    vendor: str | None = None
+    # Brand-priority service UUIDs override non-SIG manufacturer prefixes that
+    # collide with unrelated SIG company IDs (e.g. Bose FEBE/FDD2 vs 0x0901).
+    for svc in services:
+        hit = _BRAND_PRIORITY_SERVICE_UUIDS.get(_normalize_uuid(svc))
+        if hit is not None:
+            vendor = hit
+            break
+    if vendor is None:
+        vendor = lookup_vendor(vendor_id, vendors)
     # Fallback: if the advertisement has no manufacturer ID but does
     # carry a SIG-assigned member UUID, use the company that owns
     # that UUID. Resolves rows that would otherwise show "(unknown)"
@@ -1451,13 +1543,30 @@ def merge_for_display(
     spec calls this out under "lightweight, transparent").
     """
     out: list[BLEDevice] = []
+    # 1) Connected devices with the same non-empty name collapse together even
+    #    when one entry came from retrieveConnectedPeripherals (vendor_id=None)
+    #    and another from a live advertisement (vendor_id=76) or their RSSIs
+    #    differ by > 10 dB (e.g. left/right earbuds or case vs bud).
+    connected_names: set[str] = {
+        d.name.strip().lower()
+        for d in devices
+        if d.is_connected and d.name and d.name.strip()
+    }
+    connected_groups: dict[str, list[BLEDevice]] = {}
     bucket_groups: dict[tuple[int | None, str | None], list[BLEDevice]] = {}
     unmergeable: list[BLEDevice] = []
     for d in devices:
+        norm_name = d.name.strip().lower() if d.name and d.name.strip() else None
+        if norm_name is not None and norm_name in connected_names:
+            connected_groups.setdefault(norm_name, []).append(d)
+            continue
         if d.vendor_id is None and d.name is None:
             unmergeable.append(d)
             continue
         bucket_groups.setdefault((d.vendor_id, d.name), []).append(d)
+
+    for members in connected_groups.values():
+        out.append(_fold_cluster(members) if len(members) > 1 else members[0])
 
     # Use the smoothed RSSI for both clustering and final sort so the
     # row order is stable across snapshots. Falling back to rssi_dbm
@@ -1531,14 +1640,35 @@ def _fold_cluster(cluster: list[BLEDevice]) -> BLEDevice:
     )
     seen: set[str] = set()
     services: list[str] = []
+    service_data_map: dict[str, str] = {}
     for d in cluster:
         for s in d.services:
             if s not in seen:
                 seen.add(s)
                 services.append(s)
+        for k, v in d.service_data:
+            service_data_map.setdefault(k, v)
+    best_vendor = primary.vendor or next((d.vendor for d in cluster if d.vendor), None)
+    best_vid = primary.vendor_id if primary.vendor_id is not None else next(
+        (d.vendor_id for d in cluster if d.vendor_id is not None), None
+    )
+    best_type = primary.type or next((d.type for d in cluster if d.type), None)
+    best_dc = primary.device_class or next(
+        (d.device_class for d in cluster if d.device_class), None
+    )
+    best_mfg = primary.manufacturer_hex or next(
+        (d.manufacturer_hex for d in cluster if d.manufacturer_hex), None
+    )
     return replace(
         primary,
+        vendor=best_vendor,
+        vendor_id=best_vid,
+        type=best_type,
+        device_class=best_dc,
+        manufacturer_hex=best_mfg,
+        is_connected=any(d.is_connected for d in cluster),
         services=tuple(services),
+        service_data=tuple(service_data_map.items()),
         ad_count=sum(d.ad_count for d in cluster),
         merged_count=len(cluster),
         first_seen=min(d.first_seen for d in cluster),
