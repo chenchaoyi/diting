@@ -11,6 +11,29 @@ behaviours between releases.
 
 ## [Unreleased]
 
+## [2.2.0] — 2026-12-07
+
+Minor release. **Room privacy checkup, deeper BLE decoding, custom companion relay, replay/troubleshoot CLI, and instant TUI quit.**
+
+### Added
+
+- **`diting checkup` room privacy & hidden-camera checkup.** Sweeps LAN hosts (20 s default sweep with parallel Wi-Fi / Bonjour / ONVIF / RTSP / camera-OUI probes), scores `high` / `medium` evidence honestly, guards against redacted Wi-Fi SSIDs and WSD/OUI false positives, and emits structured `--json` output.
+- **Deeper BLE protocol identification.** Bundles official Bluetooth SIG appearance codes and refreshed company/service tables, adds non-raising decoders for Apple Proximity Pairing (AirPods/Beats models & battery), Xiaomi MiBeacon, Google Fast Pair, BTHome v2, and Matter commissioning, and fuses identical non-Apple payloads across RSSI drift.
+- **Offline timeline & diagnostics CLI.** Adds `diting replay` (filter/sort/replay JSONL logs without touching CoreWLAN), `diting troubleshoot <zoom|slow|roam>`, and privacy-safe HMAC `stable_id` (local-only, scrubbed by `--anonymize`).
+- **Companion v2 relay & sync upgrades.** Moves the default companion relay to `https://diting-relay.ccy.dev`, adds a Durable Object WebSocket hub for near-instant desktop wake + live mobile feedback commands, multi-device NSE APNs fan-out with collapse IDs, and silent LAN snapshot sync.
+
+### Changed
+
+- **Instant `q` quit in the TUI.** Blocking network, CoreWLAN scan, mDNS, and reverse-DNS calls now run on a plain daemon-thread pool (`src/diting/daemon_pool.py`) instead of the default `ThreadPoolExecutor`, and `DitingApp.on_unmount()` closes the companion sink without running a synchronous blocking HTTPS flush while stopping the BLE helper cleanly — so pressing `q` returns to the shell immediately even when the relay is unreachable.
+- **Modular lazy CLI, analysis, TUI, and Swift helper architecture.** Splits `diting.cli`, `diting.analysis`, `diting.tui`, `diting.oui`, and the Swift helper into focused modules; non-sensor commands (`--help`, `capabilities`, `analyze`, `replay`) no longer import CoreWLAN or trigger scene detection.
+- **Quieter companion pushes.** Silences noisy discovery chatter by default and respects bounded `?limit=<N>` pulls and APNs collapse headers.
+
+### Fixed
+
+- **Companion WebSocket & unpair lifecycle.** Adds explicit ping/pong liveness timeouts so sleep/wake cannot leave a half-open TCP socket wedged forever, stops `ws_task` and `flush_loop` cleanly on HTTP 401/403 or external `diting companion unpair` without resurrecting `.seq`, and prevents a startup crash when launching the TUI while already paired.
+- **Consistent CLI contracts & mixed-timezone logs.** Enforces strict unknown-flag validation and unified `--json` stderr error output across all subcommands (`status`, `scan`, `capture`, `analyze`, `troubleshoot`, `setup`, `update`, `capabilities`), fixes mixed naive/aware timestamp `TypeError` in `replay` and `analysis`, and surfaces explicit helper / Bluetooth permission errors in `diting scan --ble` instead of silently reporting 0 devices.
+- **24x7 stability, accuracy, and security hardening.** Defends ONVIF/WSD XML parsing against DTD/XXE entities, removes 484 false-positive camera OUI matches across the full 33,557 IEEE OUI registry, hardens LAN probe validation and private `~/.config/diting` permissions, adds bounded log rotation (`0600`), revives `latency_spike`, and completes EN ↔ ZH i18n parity.
+
 ## [2.1.5] — 2026-07-06
 
 Patch release. **Cleaner startup.**
