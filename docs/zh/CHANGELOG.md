@@ -10,6 +10,29 @@
 
 ## [Unreleased]
 
+## [2.2.0] — 2026-12-07
+
+次版本发布。**房间防偷拍巡检、深度 BLE 协议解码、自定义 Companion Relay、`replay`/`troubleshoot` 诊断命令，以及 TUI 按 `q` 瞬时退出。**
+
+### 新增
+
+- **`diting checkup` 房间隐私与偷拍设备巡检。** 并行执行局域网扫描（默认 20 秒窗口）、Wi-Fi、Bonjour、ONVIF/RTSP 与摄像头厂商 OUI 核验，区分 `high` / `medium` 证据等级，防护 macOS 定位脱敏及 WSD/OUI 误报，并输出结构化 `--json`。
+- **深度 BLE 协议识别与解码。** 内置官方 Bluetooth SIG Appearance 表并刷新厂商/服务表；新增 Apple Proximity Pairing（AirPods/Beats 型号与电量）、小米 MiBeacon、Google Fast Pair、BTHome v2 与 Matter 配网解码器，并在展示层跨 RSSI 漂移融合非 Apple 同负载广播。
+- **离线回放与场景排障 CLI。** 新增 `diting replay`（无需加载 CoreWLAN 即可按时间过滤/回放 JSONL 日志）、`diting troubleshoot <zoom|slow|roam>`，以及仅本地保留、随 `--anonymize` 脱敏的加盐 HMAC `stable_id`。
+- **Companion 新一代 Relay 与同步能力。** 默认中继地址切换至 `https://diting-relay.ccy.dev`，新增 Durable Object WebSocket Hub 实时唤醒桌面端、移动端设备反馈回传、多设备 NSE APNs 推送与静默 LAN 快照同步。
+
+### 变更
+
+- **TUI 按 `q` 瞬时退出。** 将阻塞网络、CoreWLAN 扫描、mDNS 与反向 DNS 调用迁移至纯守护线程池（`src/diting/daemon_pool.py`），不再卡在默认 `ThreadPoolExecutor` 的退出等待中；`DitingApp.on_unmount()` 改为直接关闭 companion sink（不再同步执行阻塞 HTTPS POST）并主动终止 BLE helper 子进程，即便中继不可达也能立即退回终端提示符。
+- **CLI、分析、TUI 与 Swift Helper 模块化拆分与惰性加载。** 拆分 `diting.cli`、`diting.analysis`、`diting.tui`、`diting.oui` 与 Swift helper；`--help`、`capabilities`、`analyze`、`replay` 等非传感器命令不再导入 CoreWLAN 或触发场景探测。
+- **更安静的 Companion 推送。** 默认静默常规设备发现噪音，支持有界拉取 `?limit=<N>` 与 APNs 折叠头。
+
+### 修复
+
+- **Companion WebSocket 与解绑收口。** 引入明确的 ping/pong 存活超时，避免休眠唤醒后永久卡死在半开 TCP 连接；遇到 HTTP 401/403 或外部执行 `diting companion unpair` 时优雅停止 `ws_task` / `flush_loop` 且不复活 `.seq`；修复已配对状态下启动 TUI 崩溃的问题。
+- **全 CLI 错误契约与混合时区修复。** 为所有子命令（`status`/`scan`/`capture`/`analyze`/`troubleshoot`/`setup`/`update`/`capabilities`）补齐严格未知参数校验与统一 `--json` stderr 错误结构；修复 `replay` 与 `analysis` 混排 naive/aware 时间戳引发的 `TypeError`；`diting scan --ble` 在 helper 超时或缺少蓝牙权限时显式报错，不再静默返回 0 设备。
+- **24x7 稳定性、精度与安全加固。** 为 ONVIF/WSD XML 解析增加 DTD/XXE 防护，清除全量 33,557 条 IEEE OUI 中的 484 处摄像头误报，加固 LAN 探测与 `~/.config/diting` 权限，新增 `0600` 日志轮转，恢复 `latency_spike` 事件，并补齐中英文文案一致性。
+
 ## [2.1.5] — 2026-07-06
 
 补丁发布。**启动更清爽。**
