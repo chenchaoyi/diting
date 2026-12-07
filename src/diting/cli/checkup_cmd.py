@@ -4,11 +4,52 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 
 from ..camera_checkup import CheckupReport, report_to_dict, run_room_checkup
 from ..i18n import t
 from .registry import _arg_value, _parse_duration_seconds, _render_help
+
+_RE_HIDDEN_CLOSE = re.compile(
+    r"^hidden SSID at very close range \((-?\d+) dBm >= (-?\d+) dBm\)$"
+)
+_RE_SPYCAM_PATTERN = re.compile(r"^matches spy-camera AP pattern \((.+)\)$")
+_RE_LAN_TIMEOUT_RETRY = re.compile(
+    r"^LAN sweep timed out after ([0-9.]+)s — re-run with a larger --duration$"
+)
+_RE_LAN_TIMEOUT_PARTIAL = re.compile(
+    r"^LAN sweep timed out after ([0-9.]+)s \(inspected (\d+) partial host\(s\)\)$"
+)
+
+
+def _localize_checkup_text(text: str) -> str:
+    """Translate structured English checkup reasons/notes for human output while
+    keeping JSON payloads stable English."""
+    m = _RE_HIDDEN_CLOSE.match(text)
+    if m:
+        return t(
+            "hidden SSID at very close range ({rssi} dBm >= {thresh} dBm)",
+            rssi=m.group(1),
+            thresh=m.group(2),
+        )
+    m = _RE_SPYCAM_PATTERN.match(text)
+    if m:
+        return t("matches spy-camera AP pattern ({label})", label=m.group(1))
+    m = _RE_LAN_TIMEOUT_RETRY.match(text)
+    if m:
+        return t(
+            "LAN sweep timed out after {sec}s — re-run with a larger --duration",
+            sec=m.group(1),
+        )
+    m = _RE_LAN_TIMEOUT_PARTIAL.match(text)
+    if m:
+        return t(
+            "LAN sweep timed out after {sec}s (inspected {n} partial host(s))",
+            sec=m.group(1),
+            n=m.group(2),
+        )
+    return t(text)
 
 
 def _print_report_human(report: CheckupReport) -> None:
@@ -42,7 +83,7 @@ def _print_report_human(report: CheckupReport) -> None:
                 head += f" · {item.mac}"
             print(head)
             for reason in item.reasons:
-                print(f"      - {reason}")
+                print(f"      - {_localize_checkup_text(reason)}")
 
     if report.wifi_findings:
         print()
@@ -54,7 +95,7 @@ def _print_report_human(report: CheckupReport) -> None:
             ch = f"ch {item.channel}" if item.channel is not None else "ch ?"
             print(f"  [{conf}] {ssid} ({rssi}, {ch}) · {item.bssid or 'n/a'}")
             for reason in item.reasons:
-                print(f"      - {reason}")
+                print(f"      - {_localize_checkup_text(reason)}")
 
     if not report.lan_findings and not report.wifi_findings:
         print()
@@ -64,7 +105,7 @@ def _print_report_human(report: CheckupReport) -> None:
         print()
         print(t("Notes:"))
         for err in report.errors:
-            print(f"  - {err}")
+            print(f"  - {_localize_checkup_text(err)}")
 
     print()
     print(

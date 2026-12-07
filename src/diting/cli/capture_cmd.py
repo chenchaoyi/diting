@@ -104,6 +104,8 @@ def _run_capture(argv: list[str]) -> None:
 
     if action == "status":
         name = _pop_required_flag(rest, "--name", action="status", json_mode=json_mode)
+        if not name and len(rest) == 1 and not rest[0].startswith("-"):
+            name = rest.pop(0)
         _reject_unknown(rest, action="status", json_mode=json_mode)
         if not name:
             _emit_cli_error(
@@ -134,6 +136,8 @@ def _run_capture(argv: list[str]) -> None:
         stop_all = "--all" in rest
         rest = [a for a in rest if a != "--all"]
         name = _pop_required_flag(rest, "--name", action="stop", json_mode=json_mode)
+        if not stop_all and not name and len(rest) == 1 and not rest[0].startswith("-"):
+            name = rest.pop(0)
         _reject_unknown(rest, action="stop", json_mode=json_mode)
         if stop_all:
             stopped = store.stop_all()
@@ -177,6 +181,8 @@ def _run_capture(argv: list[str]) -> None:
         nraw = _pop_required_flag(rest, "-n", action="tail", json_mode=json_mode)
         if nraw is None:
             nraw = _pop_required_flag(rest, "--lines", action="tail", json_mode=json_mode)
+        if not name and len(rest) == 1 and not rest[0].startswith("-"):
+            name = rest.pop(0)
         _reject_unknown(rest, action="tail", json_mode=json_mode)
         if not name:
             _emit_cli_error(

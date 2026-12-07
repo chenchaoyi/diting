@@ -506,6 +506,21 @@ def assess_lan_host_camera(
     )
 
 
+def _physical_ap_radio_key(
+    bssid: str | None, channel: int | None,
+) -> tuple[str, int] | None:
+    """Return `(bssid_11_hex, channel)` grouping virtual APs (VAPs) that share
+    one physical multi-SSID radio (e.g. enterprise/hotel APs broadcasting
+    several named SSIDs plus one hidden management/mesh VAP on the same
+    channel and `/44` BSSID block)."""
+    if not bssid or channel is None:
+        return None
+    hex_digits = bssid.replace(":", "").replace("-", "").lower()
+    if len(hex_digits) != 12:
+        return None
+    return (hex_digits[:11], channel)
+
+
 def assess_wifi_ap_spycam(ap: ScanResult) -> WifiCameraFinding | None:
     """Evaluate a nearby Wi-Fi ``ScanResult`` for spy-camera AP signatures.
 
@@ -737,7 +752,21 @@ async def run_room_checkup(
                 "Wi-Fi SSIDs redacted by macOS Location Services — run "
                 "'diting setup' to grant permission for spy-camera AP detection"
             )
+        named_ssids_by_radio: dict[tuple[str, int], set[str]] = {}
         for ap in wifi_list:
+            clean_ssid = (ap.ssid or "").strip()
+            if not clean_ssid:
+                continue
+            rkey = _physical_ap_radio_key(ap.bssid, ap.channel)
+            if rkey is not None:
+                named_ssids_by_radio.setdefault(rkey, set()).add(clean_ssid)
+        for ap in wifi_list:
+            if not (ap.ssid or "").strip():
+                rkey = _physical_ap_radio_key(ap.bssid, ap.channel)
+                if rkey is not None and len(named_ssids_by_radio.get(rkey, ())) >= 2:
+                    # Co-located hidden VAP on a multi-SSID enterprise/mesh
+                    # radio — not a standalone spy-camera AP.
+                    continue
             wf = assess_wifi_ap_spycam(ap)
             if wf is not None:
                 wifi_findings.append(wf)

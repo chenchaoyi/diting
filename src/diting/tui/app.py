@@ -210,10 +210,10 @@ class ConnectionPanel(Static):
 
         body = Text()
         for label, value in rows:
-            body.append("  " + pad_cells(label, 11), style="dim")
+            body.append("  " + pad_cells(label, 13), style="dim")
             body.append(f"{value}\n")
         signal_line = Text()
-        signal_line.append("  " + pad_cells(t("Signal"), 11), style="dim")
+        signal_line.append("  " + pad_cells(t("Signal"), 13), style="dim")
         signal_line.append(_rssi_text(conn.rssi_dbm))
         signal_line.append("  ")
         signal_line.append(signal_bar)
@@ -221,10 +221,14 @@ class ConnectionPanel(Static):
         # Footnote: Apple's transmitRate (current data rate, can include
         # frame aggregation) and maximumLinkSpeed (radio capability max
         # at the negotiated PHY/MCS) come from different APIs and do not
-        # always satisfy "current ≤ max". The WiFi panel in System
-        # Settings shows transmitRate only; we expose both, with this
-        # caveat.
-        if conn.tx_rate_mbps is not None and conn.max_link_speed_mbps is not None:
+        # always satisfy "current ≤ max". Only show the footnote when
+        # both values are actually rendered (`_tx_max_row_value` hides
+        # Max whenever Tx > Max).
+        if (
+            conn.tx_rate_mbps is not None
+            and conn.max_link_speed_mbps is not None
+            and conn.tx_rate_mbps <= conn.max_link_speed_mbps
+        ):
             footnote = Text()
             footnote.append(
                 t("  * Tx and Max use different CoreWLAN APIs and may diverge."),
@@ -1949,19 +1953,22 @@ def _group_consecutive_ble_seen(
     """
     out: list[tuple[object, int, BLEDeviceSeenEvent | None]] = []
     run: list[BLEDeviceSeenEvent] = []
-    run_key: tuple[str | None, str] | None = None
+    run_key: tuple[str | None, str, bool] | None = None
 
     def flush() -> None:
         if not run:
             return
-        first = run[0]
-        latest = run[-1] if len(run) >= 2 else None
-        out.append((first, len(run), latest))
+        if len(run) == 1:
+            out.append((run[0], 1, None))
+        else:
+            earliest = min(run, key=lambda e: e.timestamp)
+            latest = max(run, key=lambda e: e.timestamp)
+            out.append((earliest, len(run), latest))
         run.clear()
 
     for ev in events:
         if isinstance(ev, BLEDeviceSeenEvent):
-            key = (ev.vendor, _ble_seen_name_label(ev))
+            key = (ev.vendor, _ble_seen_name_label(ev), bool(ev.at_launch))
             if run and key == run_key:
                 run.append(ev)
                 continue
@@ -2192,7 +2199,7 @@ def _format_ble_device_seen_event(
     line.append(f"{vendor}  ·  {name}", style="white")
     if count >= 2:
         line.append(t("  ×{n}", n=count), style="cyan")
-        if latest is not None and latest is not event:
+        if latest is not None and latest is not event and _ev_ts(latest) != _ev_ts(event):
             line.append(f"  → {_ev_ts(latest)}", style="dim")
     return line
 
@@ -2851,10 +2858,16 @@ def _ble_closest_line(devices: list[BLEDevice]) -> Text:
         key=lambda d: d.rssi_dbm if d.rssi_dbm is not None else -200,
     )
     rssi = closest.rssi_dbm
-    if closest.name and closest.vendor:
-        label = f"{closest.name} ({closest.vendor})"
-    elif closest.name or closest.vendor:
-        label = closest.name or closest.vendor
+    vendor_disp = _short_vendor(closest.vendor) if closest.vendor else None
+    primary = (
+        closest.name
+        if (closest.name and not _looks_like_rotating_id(closest.name))
+        else (t(closest.type) if closest.type else (t(closest.device_class) if closest.device_class else None))
+    )
+    if primary and vendor_disp:
+        label = f"{primary} ({vendor_disp})"
+    elif primary or vendor_disp:
+        label = primary or vendor_disp
     elif is_silent_device(closest):
         label = t("(anonymous)")
     else:
@@ -3483,9 +3496,20 @@ def _ble_services_summary(
         vendor_norms.add(
             re.sub(r"\s+", " ", _short_vendor(vendor).strip()).lower().rstrip(".")
         )
+    from ..ble import _LONG_MEMBER_UUIDS
+
     cats: list[str] = []
     seen: set[str] = set()
     for s in services:
+        # Skip vendor-identifying 128-bit UUIDs that already populated the
+        # Vendor column (e.g. Huami 5A310100-... → "Huami").
+        if vendor_norms and len(s) > 8:
+            u128_vendor = _LONG_MEMBER_UUIDS.get(s.upper().replace("-", ""))
+            if u128_vendor:
+                u_norm = re.sub(r"\s+", " ", u128_vendor.strip()).lower().rstrip(".")
+                u_short = re.sub(r"\s+", " ", _short_vendor(u128_vendor).strip()).lower().rstrip(".")
+                if u_norm in vendor_norms or u_short in vendor_norms:
+                    continue
         cat = service_category(s)
         # Skip member-UUID labels that merely echo the Vendor column
         # (e.g. "Bose Corporation", "Sony Corporation", "Qualcomm Techno…").
@@ -3495,8 +3519,11 @@ def _ble_services_summary(
             if cat_norm in vendor_norms or cat_short in vendor_norms:
                 continue
         # Translate categories that have catalog entries; raw UUIDs
-        # pass through unchanged.
+        # pass through unchanged. Compact "Device Information" in EN so it
+        # fits cleanly inside the 16-cell Services column without ellipsis.
         translated = t(cat)
+        if translated == "Device Information":
+            translated = "Device Info"
         if translated in seen:
             continue
         seen.add(translated)

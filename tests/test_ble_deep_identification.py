@@ -301,7 +301,7 @@ def test_ble_tui_vendor_aliases_services_dedupe_and_smoothed_rssi() -> None:
     from diting.tui.app import _ble_label_summary, _ble_row_line, _short_vendor
 
     assert lookup_name_vendor("sanag S8S Ultra") == "Sanag"
-    assert lookup_name_vendor("Printer001") == "Printer (unknown)"
+    assert lookup_name_vendor("Printer001") == "Printer"
     assert _short_vendor("GuangDong Oppo Mobile Telecommunications Corp.,Ltd") == "OPPO"
     assert _short_vendor("vivo Mobile Communication Co., Ltd.") == "vivo"
     assert _short_vendor("Bose Corporation") == "Bose"

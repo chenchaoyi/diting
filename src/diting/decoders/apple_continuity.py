@@ -66,6 +66,20 @@ APPLE_PROXIMITY_MODELS: dict[int, str] = {
 }
 
 
+_SINGLE_BATTERY_MODELS: frozenset[int] = frozenset({
+    0x0A20,  # AirPods Max
+    0x1F20,  # AirPods Max (USB-C)
+    0x0320,  # Powerbeats3
+    0x0520,  # BeatsX
+    0x0620,  # Beats Solo3
+    0x0920,  # Beats Studio3
+    0x0C20,  # Beats Solo Pro
+    0x1020,  # Beats Flex
+    0x1720,  # Beats Studio Pro
+    0x2620,  # Beats Solo 4
+})
+
+
 def apple_proximity_model_from_bytes(mfg_bytes: bytes) -> str | None:
     """Return exact AirPods/Beats model name from a Continuity 0x07 frame."""
     i = 2
@@ -133,6 +147,7 @@ def decode_proximity_pairing(d: BLEDevice) -> dict[str, Any] | None:
     model = APPLE_PROXIMITY_MODELS.get(model_id)
     if model:
         out["apple_proximity.model"] = model
+    is_single_battery = model_id in _SINGLE_BATTERY_MODELS
     if len(payload) >= 6:
         status = payload[3]
         lr_byte = payload[4]
@@ -145,15 +160,21 @@ def decode_proximity_pairing(d: BLEDevice) -> dict[str, Any] | None:
         left_pct = _battery_nibble_pct(left_raw)
         right_pct = _battery_nibble_pct(right_raw)
         case_pct = _battery_nibble_pct(case_chg & 0x0F)
-        if left_pct is not None:
-            out["apple_proximity.battery_left_pct"] = left_pct
-        if right_pct is not None:
-            out["apple_proximity.battery_right_pct"] = right_pct
-        if case_pct is not None:
-            out["apple_proximity.battery_case_pct"] = case_pct
         chg_nib = (case_chg >> 4) & 0x0F
-        out["apple_proximity.charging_case"] = bool(chg_nib & 0x04)
-    if len(payload) >= 7:
+        if is_single_battery:
+            primary_pct = left_pct if left_pct is not None else right_pct
+            if primary_pct is not None:
+                out["apple_proximity.battery_pct"] = primary_pct
+            out["apple_proximity.charging"] = bool(chg_nib & 0x01)
+        else:
+            if left_pct is not None:
+                out["apple_proximity.battery_left_pct"] = left_pct
+            if right_pct is not None:
+                out["apple_proximity.battery_right_pct"] = right_pct
+            if case_pct is not None:
+                out["apple_proximity.battery_case_pct"] = case_pct
+            out["apple_proximity.charging_case"] = bool(chg_nib & 0x04)
+    if not is_single_battery and len(payload) >= 7:
         out["apple_proximity.lid_open_count"] = payload[6]
     return out
 

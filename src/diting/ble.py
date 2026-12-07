@@ -534,7 +534,7 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     (r"^Belkin\b", "Belkin"),
     # Printers
     (r"^HP-\w", "HP"),
-    (r"^Printer[_\d]", "Printer (unknown)"),
+    (r"^Printer[_\d]", "Printer"),
     (r"^Brother\b", "Brother"),
     (r"^Canon\b", "Canon"),
     (r"^EPSON\b", "EPSON"),
@@ -1232,6 +1232,12 @@ def _build_device(
         service_data = ()
     if not service_data and prior is not None:
         service_data = prior.service_data
+    if detect_type is None and service_data:
+        from .decoders.xiaomi import xiaomi_fcc0_device_name
+
+        fcc0_name = xiaomi_fcc0_device_name(service_data)
+        if fcc0_name:
+            detect_type = fcc0_name
 
     raw_tx = obj.get("tx_power_dbm")
     if isinstance(raw_tx, bool):
@@ -2104,6 +2110,7 @@ class BLEPoller:
         # an identifier that graduates on this tick can still fire its
         # left event if TTL evicts it in the same tick (sub-snapshot
         # race; preserves the seen-then-left ordering invariant).
+        new_adv_seens: list[BLEDeviceSeenEvent] = []
         for ident in list(self._devices.keys()):
             if ident in self._seen_identifiers:
                 continue
@@ -2153,7 +2160,7 @@ class BLEPoller:
             # did the poller become confident".
             self._create_cluster(ident, dev)
             ts = dev.first_seen or first_seen_at
-            self._pending_transitions.append(BLEDeviceSeenEvent(
+            new_adv_seens.append(BLEDeviceSeenEvent(
                 timestamp=ts,
                 identifier=ident,
                 name=dev.name,
@@ -2169,6 +2176,9 @@ class BLEPoller:
             ))
             self._seen_identifiers[ident] = None
             self._pending_seen.pop(ident, None)
+        if new_adv_seens:
+            new_adv_seens.sort(key=lambda ev: ev.timestamp)
+            self._pending_transitions.extend(new_adv_seens)
         # Connected peripherals always bypass the gate — they're
         # bonded by definition. We also bypass the cluster merger
         # for them: a connected peripheral has stable identity (no

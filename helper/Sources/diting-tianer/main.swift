@@ -51,7 +51,7 @@ let args = CommandLine.arguments
 // exit(64)'d on `-AppleLanguages`, so the GUI never ran and no prompt
 // ever appeared.
 let knownSubcommands: Set<String> = [
-    "scan", "ble-scan", "bluetooth-status", "location-status",
+    "scan", "connection", "ble-scan", "bluetooth-status", "location-status",
     "bluetooth-authorization", "notification-status", "notify",
     "associate", "camsnap", "camstream", "--help", "-h",
 ]
@@ -60,6 +60,8 @@ if args.count > 1, knownSubcommands.contains(args[1]) {
     switch args[1] {
     case "scan":
         runScanAndDumpJSON()
+    case "connection":
+        runConnectionAndDumpJSON()
     case "ble-scan":
         runBLEScan()
     case "bluetooth-status":
@@ -88,6 +90,9 @@ if args.count > 1, knownSubcommands.contains(args[1]) {
           scan              Perform a CoreWLAN scan and print one JSON
                             document to stdout, then exit. Used by the
                             Python backend as a subprocess.
+          connection        Read the current CoreWLAN association identity
+                            (SSID, BSSID, channel, country) without running
+                            a full network scan, print JSON, and exit.
           ble-scan          Scan nearby BLE advertisements via
                             CoreBluetooth and stream JSON Lines (one ad
                             per line) to stdout until SIGTERM / parent
