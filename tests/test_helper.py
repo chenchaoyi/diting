@@ -620,3 +620,41 @@ def test_frozen_build_copies_diting_metadata():
         "to PyInstaller so the frozen binary can read its own version "
         "via importlib.metadata. See the v1.0.9 -> v1.0.10 fix."
     )
+
+
+def test_helper_argv_wraps_universal_binary_under_rosetta_only(tmp_path, monkeypatch):
+    """Under Rosetta on Apple Silicon, a universal2 helper carrying an arm64
+    slice must be invoked via `/usr/bin/arch -arm64` so `locationd` always sees
+    the arm64 ad-hoc CDHash; thin binaries and non-Rosetta runs stay unwrapped."""
+    import struct
+
+    universal = tmp_path / "helper-universal"
+    universal.write_bytes(
+        struct.pack(">II", 0xCAFEBABE, 2)
+        + struct.pack(">IIIII", 0x01000007, 3, 4096, 100, 12)
+        + struct.pack(">IIIII", 0x0100000C, 0, 8192, 100, 14)
+    )
+    thin = tmp_path / "helper-thin-x86"
+    thin.write_bytes(struct.pack("<I", 0xFEEDFACF) + b"\x00" * 32)
+
+    assert _helper._is_universal_with_arm64(str(universal)) is True
+    assert _helper._is_universal_with_arm64(str(thin)) is False
+
+    monkeypatch.setattr("os.path.exists", lambda p: p == "/usr/bin/arch")
+    monkeypatch.setattr(_helper, "_is_rosetta_on_arm64", lambda: True)
+    assert _helper._helper_argv(str(universal), "location-status") == [
+        "/usr/bin/arch",
+        "-arm64",
+        str(universal),
+        "location-status",
+    ]
+    assert _helper._helper_argv(str(thin), "location-status") == [
+        str(thin),
+        "location-status",
+    ]
+
+    monkeypatch.setattr(_helper, "_is_rosetta_on_arm64", lambda: False)
+    assert _helper._helper_argv(str(universal), "location-status") == [
+        str(universal),
+        "location-status",
+    ]

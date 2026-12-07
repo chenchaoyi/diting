@@ -11,6 +11,15 @@ behaviours between releases.
 
 ## [Unreleased]
 
+## [2.2.1] — 2026-12-07
+
+Patch release. **Prevent Rosetta `x86_64` traps and Location Services CDHash collisions on Apple Silicon.**
+
+### Fixed
+
+- **Apple Silicon installs and self-updates never stay trapped in Rosetta.** `install.sh` now checks `sysctl -in hw.optional.arm64` when `uname -m` reports `x86_64`, and `diting update` escapes Rosetta via `/usr/bin/arch -arm64 bash -s` when `sysctl.proc_translated == 1`, so upgrading from an older `x86_64` binary automatically migrates to native `darwin-arm64`.
+- **Helper probes always execute the native `arm64` slice on Apple Silicon.** `_helper.py` prefixes `universal2` helper invocations with `/usr/bin/arch -arm64` whenever the caller runs under Rosetta, preventing the `x86_64` slice's distinct ad-hoc `CDHash` from colliding with the `arm64` slice launched via `open` and invalidating macOS `locationd` Location Services authorization mid-setup.
+
 ## [2.2.0] — 2026-12-07
 
 Minor release. **Room privacy checkup, deeper BLE decoding, custom companion relay, replay/troubleshoot CLI, and instant TUI quit.**

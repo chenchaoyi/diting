@@ -10,6 +10,15 @@
 
 ## [Unreleased]
 
+## [2.2.1] — 2026-12-07
+
+补丁发布。**修复 Apple Silicon 在 Rosetta 下误装 `x86_64` 与定位权限 `CDHash` 碰撞问题。**
+
+### 修复
+
+- **Apple Silicon 安装与自更新不再被困在 Rosetta。** 当 `uname -m` 返回 `x86_64` 时，`install.sh` 额外检测 `sysctl -in hw.optional.arm64`，且 `diting update` 在 `sysctl.proc_translated == 1` 时通过 `/usr/bin/arch -arm64 bash -s` 逃逸 Rosetta，从旧 `x86_64` 版本升级时自动切回原生 `darwin-arm64`。
+- **Helper 探测在 Apple Silicon 上始终执行原生 `arm64` 切片。** `_helper.py` 在 Rosetta 环境下调用 `universal2` helper 时自动加 `/usr/bin/arch -arm64` 前缀，避免 `x86_64` 切片不同的 ad-hoc `CDHash` 与 `open` 拉起的 `arm64` 切片在 macOS `locationd` 中冲突并冲毁刚授予的定位权限。
+
 ## [2.2.0] — 2026-12-07
 
 次版本发布。**房间防偷拍巡检、深度 BLE 协议解码、自定义 Companion Relay、`replay`/`troubleshoot` 诊断命令，以及 TUI 按 `q` 瞬时退出。**

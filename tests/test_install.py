@@ -75,6 +75,33 @@ def test_install_script_refuses_unknown_uname():
     assert "unsupported arch" in proc.stderr
 
 
+def test_install_script_prefers_arm64_under_rosetta(tmp_path):
+    """Under Rosetta 2 on Apple Silicon, `uname -m` reports `x86_64` while
+    `sysctl -in hw.optional.arm64` returns `1`. The installer must pick
+    `darwin-arm64` so Apple Silicon users are never trapped on x86_64."""
+    fake_bin = tmp_path / "fake-rosetta-bin"
+    fake_bin.mkdir()
+    fake_uname = fake_bin / "uname"
+    fake_uname.write_text(
+        "#!/bin/sh\nif [ \"$1\" = \"-s\" ]; then echo Darwin; else echo x86_64; fi\n"
+    )
+    fake_uname.chmod(0o755)
+    fake_sysctl = fake_bin / "sysctl"
+    fake_sysctl.write_text(
+        "#!/bin/sh\ncase \"$*\" in\n  *hw.optional.arm64*) echo 1 ;;\n  *) echo 0 ;;\nesac\n"
+    )
+    fake_sysctl.chmod(0o755)
+    proc = _run(
+        {
+            "PATH": f"{fake_bin}:/usr/bin:/bin",
+            "DITING_VERSION": "v2.2.1",
+        }
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "darwin-arm64" in proc.stdout
+    assert "darwin-x86_64" not in proc.stdout
+
+
 def test_install_script_lays_out_user_local_paths_in_dry_run():
     """TESTONLY emits markers describing the steps it would have
     taken. The presence of those markers (not their order) proves

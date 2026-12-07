@@ -192,3 +192,32 @@ def test_run_installer_fetches_tag_pinned_url_with_mirror_fallback(monkeypatch):
     assert "/main/install.sh" not in seen_urls[0]
     assert seen_urls[1].startswith("https://ghfast.top/https://raw.githubusercontent.com/")
     assert seen_urls[2].startswith("https://gh-proxy.com/https://raw.githubusercontent.com/")
+
+
+def test_run_installer_escapes_rosetta_with_arch_arm64(monkeypatch):
+    """When `diting update` runs from a Rosetta-translated x86_64 binary on
+    Apple Silicon, run_installer wraps `bash -s` in `/usr/bin/arch -arm64` so
+    install.sh and the subsequent `diting setup` execute natively."""
+    import io
+
+    class _Resp:
+        def __enter__(self):
+            return io.BytesIO(b"#!/usr/bin/env bash\necho ok\n")
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: _Resp())
+    monkeypatch.setattr(upd, "_is_rosetta_on_arm64", lambda: True)
+    captured = {}
+
+    class _Proc:
+        returncode = 0
+
+    def fake_run(cmd, *, input=None, env=None, **k):
+        captured["cmd"] = cmd
+        return _Proc()
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+    assert upd.run_installer("v2.2.1") == 0
+    assert captured["cmd"] == ["/usr/bin/arch", "-arm64", "bash", "-s"]
