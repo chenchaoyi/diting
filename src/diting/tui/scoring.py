@@ -211,11 +211,20 @@ def _country_codes(results: list[ScanResult]) -> list[str]:
 
 
 def _band_bucket(r: Connection | ScanResult) -> str | None:
+    raw_band = (getattr(r, "channel_band", None) or "").strip().lower()
+    # 6 GHz channel numbers (1..233) overlap 2.4 GHz (1..14) and 5 GHz
+    # (36..177), so explicit 6 GHz metadata must take precedence over
+    # channel-number inference. For 2.4/5 GHz, channel numbers are disjoint
+    # and more reliable when callers omit or default channel_band.
+    if raw_band in ("6 ghz", "6g", "6ghz"):
+        return "6G"
     label = band_label(r.channel)
     if label is not None:
         return label
-    if r.channel_band == "6 GHz":
-        return "6G"
+    if raw_band in ("5 ghz", "5g", "5ghz"):
+        return "5G"
+    if raw_band in ("2.4 ghz", "2.4g", "2.4ghz"):
+        return "2.4G"
     return None
 
 
@@ -224,7 +233,12 @@ def _current_channel_load(
 ) -> int | None:
     if current is None or current.channel is None:
         return None
-    return _channel_load(results, current.channel, exclude_bssid=current.bssid)
+    return _channel_load(
+        results,
+        current.channel,
+        exclude_bssid=current.bssid,
+        band=_band_bucket(current),
+    )
 
 
 def _channel_load(
@@ -232,15 +246,23 @@ def _channel_load(
     channel: int | None,
     *,
     exclude_bssid: str | None = None,
+    band: str | None = None,
 ) -> int:
     if channel is None:
         return 0
     exclude = (exclude_bssid or "").lower()
-    return sum(
-        1 for r in results
-        if r.channel == channel
-        and not (r.bssid and r.bssid.lower() == exclude)
-    )
+    total = 0
+    for r in results:
+        if r.channel != channel:
+            continue
+        if r.bssid and r.bssid.lower() == exclude:
+            continue
+        if band is not None:
+            r_band = _band_bucket(r)
+            if r_band is not None and r_band != band:
+                continue
+        total += 1
+    return total
 
 
 def _recommended_channel(results: list[ScanResult], band: str) -> int | None:
@@ -252,6 +274,12 @@ def _recommended_channel(results: list[ScanResult], band: str) -> int | None:
     seen = [r for r in results if _band_bucket(r) == band and r.channel is not None]
     if band == "2.4G":
         candidates = [1, 6, 11]
+    elif band == "6G":
+        visible = sorted({r.channel for r in seen if r.channel is not None})
+        candidates = sorted({
+            *visible,
+            5, 21, 37, 53, 69, 85, 101, 117, 133, 149, 165, 181, 197, 213,
+        })
     else:
         visible = sorted({r.channel for r in seen if r.channel is not None})
         candidates = sorted({*visible, 36, 40, 44, 48, 149, 153, 157, 161})

@@ -10,7 +10,7 @@ import time
 
 from .. import familiarity as _familiarity
 from .. import i18n
-from ..i18n import t
+from ..i18n import pad_cells, t
 from ..network import load_inventory
 from . import _backend
 from .args import _scan_interval
@@ -83,9 +83,14 @@ def _setup_word(v) -> str:
     return t("waiting")  # not_determined — the prompt is pending
 
 
+def _setup_label(key: str) -> str:
+    raw = _SETUP_LABELS.get(key)
+    return t(raw) if raw is not None else key
+
+
 def _print_setup_human(state: dict) -> None:
     for k in ("location", "bluetooth", "notifications"):
-        _sprint(f"  {_SETUP_LABELS[k]:<20} {_setup_word(state[k])}")
+        _sprint(f"  {pad_cells(_setup_label(k), 20)} {_setup_word(state[k])}")
 
 
 def _maybe_report_notifications(state: dict) -> None:
@@ -102,7 +107,7 @@ def _maybe_report_notifications(state: dict) -> None:
 
 def _route_denied_to_settings(key: str) -> None:
     from .. import permission as _perm
-    label = _SETUP_LABELS.get(key, key)
+    label = _setup_label(key)
     _perm.open_settings_pane(key)
     _sprint()
     _sprint(t("{label} looks denied — macOS will not prompt again.", label=label))

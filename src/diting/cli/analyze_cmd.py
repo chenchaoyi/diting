@@ -192,7 +192,9 @@ def _run_analyze(args: list[str]) -> None:
     all_events = analyze.sort_events_by_epoch(all_events)
 
     if since is not None:
-        all_events = analyze.filter_since(all_events, since)
+        all_events = analyze.filter_since(
+            all_events, since, preserve_session_meta=True,
+        )
 
     report = analyze.analyze(
         all_events,

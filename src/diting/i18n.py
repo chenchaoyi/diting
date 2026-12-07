@@ -283,7 +283,7 @@ _ZH: dict[str, str] = {
     "Network:": "网络：",
     "(disassociated)": "（未连接 Wi-Fi）",
     "Active probing sends UDP packets to OTHER hosts on this network:": (
-        "主动探测会向当前网络中的**其他**设备发送 UDP 报文："
+        "主动探测会向当前网络中的其他设备发送 UDP 报文："
     ),
     "On a public network you accept that:": "在公共网络下你需要明确：",
     "other guests' devices receive your probes": (
@@ -1045,7 +1045,7 @@ _ZH: dict[str, str] = {
         "  扫描和 BLE 数据都通过它拿到完整结果。\n\n"
         "  构建 / 授权：./helper/build.sh，然后\n"
         "    open helper/diting-tianer.app  （一次性，点 Allow 即可）。\n"
-        "  让包留在原地；**不要**移动到 /Applications/\n"
+        "  让包留在原地；不要移动到 /Applications/\n"
         "  （TCC 按 cdhash 记授权，复制 / 移动会强制让你重新授权）。\n",
     "  macOS 14.4+ redacts the SSID and BSSID of every AP in the scan\n"
     "  list to None unless the calling process has Location Services\n"
@@ -1370,6 +1370,7 @@ _ZH: dict[str, str] = {
     "  filter: {mode}": "  过滤：{mode}",
     "all": "全部",
     "roam": "漫游",
+    "link": "链路",
     "stir": "扰动",
     "latency": "延迟",
     "loss": "丢包",
@@ -2003,6 +2004,7 @@ _ZH: dict[str, str] = {
     "must be joined from the system Wi-Fi menu":
         "Esc / i 关闭 · j：企业网请用系统 Wi-Fi 菜单加入",
     "Cancel": "取消",
+    "Confirm": "确认",
 
     # ---- tui.py ZH completeness (Phase 1B) ----
     "LAN view": "LAN 视图",
@@ -2139,8 +2141,27 @@ _ZH: dict[str, str] = {
         "局域网扫描在 {sec}s 后超时（已检查部分主机 {n} 台）",
     "LAN unavailable: not associated to an IPv4 Wi-Fi network":
         "局域网不可用：当前未连接 IPv4 Wi-Fi 网络",
+    "LAN unavailable: {reason}":
+        "局域网不可用：{reason}",
     "Wi-Fi scan unavailable: diting-tianer helper not found":
         "Wi-Fi 扫描不可用：未找到 diting-tianer helper",
+    "Wi-Fi scan unavailable: {reason}":
+        "Wi-Fi 扫描不可用：{reason}",
+    "ONVIF WS-Discovery ({detail})":
+        "ONVIF 设备发现（{detail}）",
+    "camera vendor OUI ({vendor})":
+        "摄像头厂商 OUI（{vendor}）",
+    "UPnP camera signature ({banner})":
+        "UPnP 摄像头特征（{banner}）",
+    "camera hostname/Bonjour clue ({label})":
+        "摄像头主机名 / Bonjour 线索（{label}）",
+    "Bonjour camera/stream service":
+        "Bonjour 摄像头 / 视频流服务",
+    "camera ports open: {ports}":
+        "开放摄像头端口：{ports}",
+    "Location Services": "定位服务",
+    "Bluetooth": "蓝牙",
+    "Notifications": "通知",
     "Wi-Fi SSIDs redacted by macOS Location Services — run 'diting setup' to grant permission for spy-camera AP detection":
         "Wi-Fi SSID 被 macOS「定位服务」隐藏 — 请运行 `diting setup` 授权以启用偷拍热点检测",
     "Reminder: offline SD-card or cellular cameras do not appear on LAN/Wi-Fi scans; inspect mirrors, smoke detectors, adapters, and clocks visually or with diting-mobile's optical assistant.":

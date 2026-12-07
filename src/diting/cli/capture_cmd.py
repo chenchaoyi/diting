@@ -42,7 +42,7 @@ def _reject_unknown(rest: list[str], *, action: str, json_mode: bool) -> None:
         sys.exit(2)
 
 
-def _run_capture(argv: list[str]) -> None:
+def _run_capture(argv: list[str], *, scene: str | None = None) -> None:
     """`diting capture {start|list|status|stop|tail}` — manage detached
     capture sessions backed by the CaptureEngine."""
     if not argv or argv[0] in ("-h", "--help"):
@@ -105,6 +105,7 @@ def _run_capture(argv: list[str]) -> None:
                 sensors=sensors,
                 out=out,
                 duration=duration,
+                scene=scene,
             )
         except SessionError as exc:
             _emit_cli_error(

@@ -448,6 +448,7 @@ async def _run_stream(
     ble_presence_gate_s: float = 5.0,
     lan_active_probe: bool = False,
     lan_upnp_fetch: bool = True,
+    notify_default: bool = False,
 ) -> None:
     """Long-running headless event stream, driven by `CaptureEngine`.
 
@@ -462,7 +463,7 @@ async def _run_stream(
     if "--help" in rest or "-h" in rest:
         print(_render_help("stream"), end="")
         return
-    notify = "--notify" in rest
+    notify = notify_default or ("--notify" in rest)
     rest = [a for a in rest if a != "--notify"]
     out_present, out_path = _pop_arg_value(rest, "--out")
     if out_present and not out_path:

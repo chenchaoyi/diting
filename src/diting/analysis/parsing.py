@@ -18,7 +18,7 @@ def parse_jsonl(path: Path) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if not path.is_file():
         return out
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = line.strip()
         if not line:
             continue
@@ -113,21 +113,37 @@ def filter_since(
     since: timedelta,
     *,
     now: datetime | None = None,
+    preserve_session_meta: bool = False,
 ) -> list[dict[str, Any]]:
     """Return only events whose timestamp is within `since` of `now`.
 
     Naive in design: walks the list once. The CLI already sorts by
     timestamp before calling us so the filtered output stays in
     order. `now` is exposed for tests; production callers omit it.
+
+    When ``preserve_session_meta=True`` and at least one event survives
+    the cutoff but no ``session_meta`` event falls inside the window,
+    the most recent pre-cutoff ``session_meta`` is carried forward
+    without a ``ts`` field so scene, monitoring coverage, and LLM
+    priors remain intact without stretching ``span_start``.
     """
     ref = now or datetime.now(timezone.utc)
     if ref.tzinfo is None:
         ref = ref.replace(tzinfo=timezone.utc)
     cutoff = ref - since
-    out = []
+    out: list[dict[str, Any]] = []
+    last_pre_meta: dict[str, Any] | None = None
+    has_in_window_meta = False
     for ev in events:
         ts = _parse_ts(ev.get("ts", ""))
         if ts is None or ts >= cutoff:
             out.append(ev)
+            if ev.get("type") == "session_meta":
+                has_in_window_meta = True
+        elif preserve_session_meta and ev.get("type") == "session_meta":
+            last_pre_meta = ev
+    if preserve_session_meta and out and not has_in_window_meta and last_pre_meta is not None:
+        carried = {k: v for k, v in last_pre_meta.items() if k != "ts"}
+        out.insert(0, carried)
     return out
 

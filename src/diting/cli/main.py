@@ -67,7 +67,13 @@ def _dispatch_scan(rest: list[str], _scene_cli: str | None) -> None:
         pass
 
 
-def _dispatch_stream(rest: list[str], scene_cli: str | None) -> None:
+def _dispatch_stream(
+    rest: list[str],
+    scene_cli: str | None,
+    *,
+    ble_gate_cli: float | None = None,
+    notify_cli: bool = False,
+) -> None:
     (
         _scene_name,
         scene_source,
@@ -80,10 +86,11 @@ def _dispatch_stream(rest: list[str], scene_cli: str | None) -> None:
             rest,
             scene_source=scene_source,
             ble_presence_gate_s=_args._resolve_ble_presence_gate(
-                None, scene_default=scene_gate_default,
+                ble_gate_cli, scene_default=scene_gate_default,
             ),
             lan_active_probe=lan_active_probe,
             lan_upnp_fetch=lan_upnp_fetch,
+            notify_default=notify_cli,
         ))
     except KeyboardInterrupt:
         pass
@@ -116,8 +123,8 @@ def _dispatch_companion(rest: list[str], _scene_cli: str | None) -> None:
     _companion_cmd._run_companion(rest)
 
 
-def _dispatch_capture(rest: list[str], _scene_cli: str | None) -> None:
-    _capture_cmd._run_capture(rest)
+def _dispatch_capture(rest: list[str], scene_cli: str | None) -> None:
+    _capture_cmd._run_capture(rest, scene=scene_cli)
 
 
 def _dispatch_setup(rest: list[str], _scene_cli: str | None) -> None:
@@ -187,14 +194,22 @@ def _dispatch() -> None:
         return
     cli_lang = _args._extract_lang_arg(args)
     i18n.set_lang(i18n.resolve_lang(cli_lang))
-    has_subcommand = any(a in _registry._KNOWN_SUBCOMMANDS for a in args)
+    first_subcmd = next(
+        (a for a in args if a in _registry._KNOWN_SUBCOMMANDS),
+        None,
+    )
+    has_subcommand = first_subcmd is not None
+    canonical_subcmd = (
+        _registry._resolve_alias(first_subcmd) if first_subcmd is not None else None
+    )
     # Global `--log` belongs to the default TUI; leave subcommand `--log`
     # flags (e.g. `diting troubleshoot zoom --log cap.jsonl`) intact.
     cli_log = _args._extract_log_arg(args) if not has_subcommand else None
     log_path = _args._resolve_log_path(cli_log)
-    tui_notify = _args._extract_notify_arg(args) if not has_subcommand else False
+    stream_or_tui = canonical_subcmd in (None, "stream")
+    tui_notify = _args._extract_notify_arg(args) if stream_or_tui else False
     ble_gate_cli = (
-        _args._extract_ble_presence_gate_arg(args) if not has_subcommand else None
+        _args._extract_ble_presence_gate_arg(args) if stream_or_tui else None
     )
     scene_cli = _args._extract_scene_arg(args)
     _args._extract_no_companion_arg(args)
@@ -231,6 +246,14 @@ def _dispatch() -> None:
               file=sys.stderr)
 
     rest = args[1:]
+    if canonical == "stream":
+        _dispatch_stream(
+            rest,
+            scene_cli,
+            ble_gate_cli=ble_gate_cli,
+            notify_cli=tui_notify,
+        )
+        return
     handler = _COMMAND_HANDLERS.get(canonical)
     if handler is not None:
         handler(rest, scene_cli)
