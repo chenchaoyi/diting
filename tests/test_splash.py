@@ -251,7 +251,7 @@ def test_run_with_splash_zh_locale(monkeypatch):
     """Status labels translate via `t()` at call-site; the splash
     itself doesn't touch i18n. Verify the keys exist in the ZH
     catalog by rendering a step whose label is the EN catalog key."""
-    monkeypatch.setattr(i18n, "_LANG", i18n.ZH, raising=False)
+    saved = i18n.get_lang()
     i18n.set_lang(i18n.ZH)
     try:
         label_a = i18n.t("checking Location Services")
@@ -261,7 +261,7 @@ def test_run_with_splash_zh_locale(monkeypatch):
         # `diting starting...` label travels through Tier C too.
         assert i18n.t("diting starting...") == "diting 启动中…"
     finally:
-        i18n.set_lang(i18n.EN)
+        i18n.set_lang(saved)
 
 
 def test_tier_b_truncates_cjk_by_cell_width():

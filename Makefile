@@ -10,11 +10,11 @@ lint:  ## Run ruff static lint across src, tests, and scripts
 	uv run ruff check src tests scripts
 
 test:  ## Run the pytest suite
-	uv run pytest -n auto --dist worksteal -q
+	uv run pytest -n 4 --dist worksteal -q
 
 test-all: test  ## Run pytest under both EN and ZH default-language settings
-	DITING_LANG=zh uv run pytest -n auto --dist worksteal -q
-	LANG=zh_CN.UTF-8 DITING_LANG= uv run pytest -n auto --dist worksteal -q
+	DITING_LANG=zh uv run pytest -n 4 --dist worksteal -q
+	LANG=zh_CN.UTF-8 DITING_LANG= uv run pytest -n 4 --dist worksteal -q
 
 relay-test:  ## Run Cloudflare Worker relay vitest suite
 	cd relay && npm test

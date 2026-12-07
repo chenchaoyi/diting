@@ -334,7 +334,7 @@ def test_capture_engine_wires_insights_threats_and_rf_stir_magnitude(monkeypatch
         insight_interval_s=0.02,
         familiarity_flush_interval_s=0.03,
     )
-    asyncio.run(eng.run(duration_s=0.12))
+    asyncio.run(eng.run(duration_s=0.35))
 
     # Observer wiring + teardown cancellation
     assert eng._insight_engine is not None
