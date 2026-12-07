@@ -343,7 +343,10 @@ class LatencyPoller:
         )
         try:
             while not self._stopped:
-                yield await self._queue.get()
+                item = await self._queue.get()
+                if item is None:
+                    break
+                yield item
         finally:
             self.stop()
             for t in self._tasks:
@@ -393,6 +396,14 @@ class LatencyPoller:
 
     def stop(self) -> None:
         self._stopped = True
+        try:
+            self._queue.put_nowait(None)  # type: ignore[arg-type]
+        except asyncio.QueueFull:
+            try:
+                self._queue.get_nowait()
+                self._queue.put_nowait(None)  # type: ignore[arg-type]
+            except (asyncio.QueueEmpty, asyncio.QueueFull):
+                pass
 
     @property
     def gateway_ip(self) -> str | None:

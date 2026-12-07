@@ -436,6 +436,7 @@ class EventLogger:
         ssid: str | None = None,
         previous_vendor: str | None = None,
         new_vendor: str | None = None,
+        security: str | None = None,
     ) -> None:
         """Emit a roam event with optional context.
 
@@ -494,6 +495,9 @@ class EventLogger:
             payload["previous_vendor"] = previous_vendor
         if new_vendor:
             payload["new_vendor"] = new_vendor
+        eff_sec = security if security is not None else getattr(event, "security", None)
+        if eff_sec:
+            payload["security"] = eff_sec
         if fam is not None:
             payload["familiarity"] = fam
         self._emit(payload)
@@ -1004,10 +1008,17 @@ class EventLogger:
             return
         if self._bytes_written + incoming_bytes <= self._max_bytes:
             return
+        old_sink = self._sink
+        # Clear self._sink BEFORE closing/reopening so if open_private_append
+        # raises OSError, a subsequent _write never touches a closed handle.
+        self._sink = None
         try:
-            self._sink.flush()
-            self._sink.close()
-        except OSError:
+            old_sink.flush()
+        except (OSError, ValueError):
+            pass
+        try:
+            old_sink.close()
+        except (OSError, ValueError):
             pass
         base = self._path
         # Shift numbered backups: .(N-1) -> .N, ..., .1 -> .2, base -> .1
@@ -1030,12 +1041,23 @@ class EventLogger:
     def _write(self, payload: dict[str, Any]) -> None:
         sink = self._sink
         if sink is None:
-            return
-        # ensure_ascii=False keeps Chinese / emoji / accented
-        # characters readable in `tail -F` instead of escaping
-        # them to \uXXXX. Disk size is also smaller.
-        # separators=(",", ":") yields the compact one-liner
-        # form jq / parsers expect.
+            if self._path is not None and self._owns_sink:
+                try:
+                    sink = open_private_append(self._path, mode=0o600)
+                    self._sink = sink
+                    self._bytes_written = (
+                        self._path.stat().st_size if self._path.exists() else 0
+                    )
+                except OSError as exc:
+                    if not self._io_failed:
+                        print(
+                            f"diting: event log write failed: {exc}",
+                            file=sys.stderr,
+                        )
+                        self._io_failed = True
+                    return
+            else:
+                return
         try:
             line = json.dumps(
                 payload,
@@ -1049,17 +1071,12 @@ class EventLogger:
                 return
             sink.write(line + "\n")
             self._bytes_written += len(encoded)
-            # Append-mode files set buffering=1 → already line-
-            # buffered; stdout may not be when redirected so we
-            # call flush() defensively.
             try:
                 sink.flush()
-            except OSError:
+            except (OSError, ValueError):
                 pass
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             if not self._io_failed:
-                # Only log once per logger lifetime so a stuck
-                # disk does not spam stderr at 1 Hz.
                 print(
                     f"diting: event log write failed: {exc}",
                     file=sys.stderr,

@@ -1467,6 +1467,9 @@ _ZH: dict[str, str] = {
     "Can't confirm connections": "无法确认连接数",
     "companion: unknown action {action!r} (use pair / status / unpair / camera)":
         "companion：未知动作 {action!r}（可用 pair / status / unpair / camera）",
+    "companion: unknown option {opt!r}": "companion：未知参数 {opt!r}",
+    "companion pair: --relay requires a URL": "companion pair：--relay 需要传入 URL",
+    "companion pair: {msg}": "companion pair：{msg}",
     "remote camera: on": "远程摄像头：开",
     "remote camera: off": "远程摄像头：关",
     "Remote camera: on": "远程摄像头：开启",
@@ -1857,6 +1860,9 @@ _ZH: dict[str, str] = {
         "diting stream：未知传感器 {tok!r}；有效值：{valid}",
     "capture start: --name is required":
         "capture start：必须提供 --name",
+    "capture start: {msg}": "capture start：{msg}",
+    "capture start: invalid --duration: {msg}": "capture start：无效的 --duration：{msg}",
+    "capture start: output directory does not exist: {path}": "capture start：输出目录不存在：{path}",
     "capture status: --name is required":
         "capture status：必须提供 --name",
     "capture stop: --name or --all is required":
@@ -2050,7 +2056,7 @@ _ZH: dict[str, str] = {
     "σ": "σ",
 
     # ---- Phase 4D: replay & troubleshoot CLI ----
-    "replay: --speed requires a positive number": "replay：--speed 需要一个正数",
+    "replay: --speed requires a non-negative number": "replay：--speed 需要一个非负数",
     "replay: invalid --speed {val!r}": "replay：无效的 --speed 值 {val!r}",
     "replay: --type requires a comma-separated list": "replay：--type 需要逗号分隔的事件类型列表",
     "replay: --limit requires a positive integer": "replay：--limit 需要一个正整数",

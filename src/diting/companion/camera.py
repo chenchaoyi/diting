@@ -210,9 +210,12 @@ class CameraSessionDriver:
         if name == "camera.start":
             if self._camera_allowed is not None and not self._camera_allowed():
                 return
-            if self._active:
+            pump_alive = self._pump is not None and self._pump.is_alive()
+            if self._active and pump_alive:
                 self._last_seen = now
             else:
+                if self._active:
+                    self._stop("stream ended")
                 self._start(now, _clamp_start_args(cmd.get("args")))
         elif name == "camera.keepalive":
             if self._active:
@@ -242,7 +245,9 @@ class CameraSessionDriver:
 
     def _run_pump(self, stream: _Stream) -> None:
         """Forward streamed frames to the media plane until the session stops
-        (the stream is closed → its frame iterator ends)."""
+        (the stream is closed → its frame iterator ends). Always cleans up
+        session state on premature EOF or error so the driver never wedges."""
+        err_ended = False
         try:
             for frame in stream.frames():
                 with self._lock:
@@ -252,7 +257,29 @@ class CameraSessionDriver:
                     seq = self._frame_seq
                 self._sink.send_frame({**frame, "seq": seq})
         except Exception:  # noqa: BLE001 — a pump error must not crash the daemon
+            err_ended = True
             log.warning("remote-camera pump ended on error", exc_info=True)
+        finally:
+            should_cleanup = False
+            frames = 0
+            with self._lock:
+                if self._stream is stream:
+                    if err_ended:
+                        should_cleanup = self._active
+                        self._active = False
+                        self._stream = None
+                        self._pump = None
+                        frames = self._frame_seq
+            if should_cleanup:
+                try:
+                    stream.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._emit_audit(phase="stopped", frames=frames, reason="stream error")
+                log.info(
+                    "remote-camera session stopped (stream error) after %d frames",
+                    frames,
+                )
 
     def _stop(self, reason: str) -> None:
         was_active = self._active

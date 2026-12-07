@@ -37,12 +37,31 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
     cq = report.connection_quality
     nb = report.neighbors
 
+    if report.total_events == 0:
+        checks.append({
+            "name": "telemetry",
+            "status": "warn",
+            "summary": "insufficient telemetry in log for this scenario",
+        })
+        recommendations.append(
+            t("Capture a longer session with `diting stream --duration 5m --out cap.jsonl` and re-run troubleshoot.")
+        )
+        return {
+            "scenario": scenario,
+            "source": "log",
+            "verdict": _verdict_from_checks(checks),
+            "checks": checks,
+            "recommendations": recommendations,
+        }
+
     if scenario == "zoom":
         if report.loss_burst_count > 0:
+            from ..analysis.heuristics import _scaled_loss_pct
+            peak_pct = _scaled_loss_pct(report)
             checks.append({
                 "name": "packet_loss",
                 "status": "critical",
-                "summary": f"{report.loss_burst_count} loss bursts (peak {report.loss_burst_max_pct or '?'}%)",
+                "summary": f"{report.loss_burst_count} loss bursts (peak {peak_pct if peak_pct is not None else '?'}%)",
             })
             recommendations.append(
                 t("Packet loss causes voice/video freezes: check gateway vs WAN target to isolate Wi-Fi vs ISP.")
@@ -261,7 +280,7 @@ def diagnose_from_connection(scenario: str, conn: Connection | None) -> dict[str
             checks.append({"name": "phy_mode", "status": "warn", "summary": f"legacy PHY {conn.phy_mode}"})
             recommendations.append(t("Legacy PHY mode limits throughput; prefer an 802.11ac/ax/be AP when available."))
     elif scenario in ("zoom", "roam"):
-        if not recommendations:
+        if _verdict_from_checks(checks) == "ok" and not recommendations:
             recommendations.append(
                 t("Live radio link looks healthy; capture 5 min during an issue (`diting stream --duration 5m --out cap.jsonl`) and re-run with `--log cap.jsonl`.")
             )
@@ -360,7 +379,7 @@ def _run_troubleshoot(args: list[str]) -> None:
         sys.exit(2)
 
     if log_path is not None:
-        p = Path(log_path)
+        p = Path(log_path).expanduser()
         if not p.is_file():
             _emit_cli_error(
                 t("troubleshoot: log file not found: {path}", path=log_path),

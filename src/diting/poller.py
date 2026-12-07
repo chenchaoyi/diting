@@ -60,6 +60,8 @@ class RoamEvent:
     # Familiarity of the AP roamed TO (ap:<new_bssid>), stamped by the
     # EventLogger when a store is wired; serialised None-omitted.
     familiarity: str | None = None
+    # Security mode of the new AP after the roam (enables downgrade detection).
+    security: str | None = None
 
 
 Event = ConnectionUpdate | ScanUpdate | RoamEvent
@@ -111,7 +113,7 @@ class WiFiPoller:
     async def _connection_loop(self) -> None:
         while True:
             try:
-                conn = self._backend.get_connection()
+                conn = await run_daemon(self._backend.get_connection)
             except Exception:
                 conn = None
             put_bounded(self._queue, ConnectionUpdate(conn))
@@ -173,6 +175,7 @@ class WiFiPoller:
                     new_channel=conn.channel,
                     previous_ssid=self._last_ssid,
                     new_ssid=conn.ssid,
+                    security=conn.security,
                 ),
             )
         self._last_bssid = conn.bssid

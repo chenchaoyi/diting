@@ -92,6 +92,7 @@ class ThreatEngine:
         # follows_you: location epoch + the epochs each unfamiliar device spans.
         self._epoch = 0
         self._device_epochs: dict[str, set[int]] = {}
+        self._follows_alerted_count: dict[str, int] = {}
         self._last_fired: dict[tuple[str, str], datetime] = {}
 
     # ---------- ingest ----------
@@ -143,8 +144,8 @@ class ThreatEngine:
                 self._epoch += 1
         elif etype == "ble_device_seen":
             if payload.get("familiarity") in _UNFAMILIAR:
-                ident = payload.get("identifier")
-                if isinstance(ident, str):
+                ident = payload.get("stable_id") or payload.get("identifier")
+                if isinstance(ident, str) and ident:
                     self._track_device(ident)
 
     def _note_association(
@@ -194,8 +195,12 @@ class ThreatEngine:
         epochs = self._device_epochs.get(ident)
         if epochs is None:
             if len(self._device_epochs) >= _MAX_TRACKED_DEVICES:
-                # Bound the map — drop the oldest-inserted identifier.
-                self._device_epochs.pop(next(iter(self._device_epochs)), None)
+                # Bound the map — drop the oldest-inserted identifier and its
+                # cooldown/alert bookkeeping so memory stays bounded.
+                oldest = next(iter(self._device_epochs))
+                self._device_epochs.pop(oldest, None)
+                self._follows_alerted_count.pop(oldest, None)
+                self._last_fired.pop(("follows_you", oldest), None)
             epochs = self._device_epochs[ident] = set()
         epochs.add(self._epoch)
 
@@ -220,12 +225,29 @@ class ThreatEngine:
             }, "")
 
         # follows_you — an unfamiliar device across ≥N location epochs.
+        # Only alert when the device is observed in the CURRENT epoch AND has
+        # gained at least one new location since the last alert (stops perpetual
+        # 5-minute alert storms after a device leaves).
         for ident, epochs in self._device_epochs.items():
-            if len(epochs) >= self._follows_min_locations:
+            if (
+                self._epoch in epochs
+                and len(epochs) >= self._follows_min_locations
+                and len(epochs) > self._follows_alerted_count.get(ident, 0)
+            ):
+                before = len(out)
                 self._maybe(out, now, "follows_you", "critical", {
                     "identifier": ident,
                     "locations": len(epochs),
                 }, ident)
+                if len(out) > before:
+                    self._follows_alerted_count[ident] = len(epochs)
+
+        # Prune expired cooldown entries to keep `_last_fired` bounded.
+        if len(self._last_fired) > _MAX_TRACKED_DEVICES:
+            exp = now - timedelta(seconds=self._cooldown_s)
+            self._last_fired = {
+                k: ts for k, ts in self._last_fired.items() if ts > exp
+            }
 
         return out
 

@@ -422,7 +422,7 @@ async def probe_ssdp(
             except asyncio.TimeoutError:
                 break
             except OSError:
-                continue
+                break
             ip = addr[0]
             if ip in out or len(out) >= _SSDP_MAX_RESPONSES:
                 continue
@@ -583,8 +583,21 @@ def _fetch_upnp_location_sync(
             "Accept": "application/xml,text/xml,*/*",
         },
     )
+    import time as _time
+
+    deadline = _time.monotonic() + max(0.1, float(timeout_s))
+    chunks: list[bytes] = []
+    total = 0
     with _UPNP_OPENER.open(req, timeout=timeout_s) as resp:
-        return resp.read(max_bytes + 1)[:max_bytes]
+        while total < max_bytes:
+            if _time.monotonic() >= deadline:
+                raise TimeoutError("UPnP location read exceeded total deadline")
+            part = resp.read(min(1024, max_bytes - total))
+            if not part:
+                break
+            chunks.append(part)
+            total += len(part)
+    return b"".join(chunks)[:max_bytes]
 
 
 async def fetch_upnp_location(
@@ -604,18 +617,22 @@ async def fetch_upnp_location(
     if safe_url is None:
         return None, None
     try:
-        body = await run_daemon(
-            _fetch_upnp_location_sync,
-            safe_url,
-            timeout_s=timeout_s,
-            max_bytes=max_bytes,
-            expected_ip=expected_ip,
+        body = await asyncio.wait_for(
+            run_daemon(
+                _fetch_upnp_location_sync,
+                safe_url,
+                timeout_s=timeout_s,
+                max_bytes=max_bytes,
+                expected_ip=expected_ip,
+            ),
+            timeout=max(0.5, float(timeout_s) + 0.5),
         )
     except (
         urllib.error.URLError,
         ValueError,
         OSError,
         TimeoutError,
+        asyncio.TimeoutError,
     ):
         return None, None
     return parse_upnp_location_xml(body)

@@ -38,7 +38,16 @@ def _print_connection(c: Connection, inv: NetworkInventory) -> None:
         ("RSSI", _fmt(c.rssi_dbm, " dBm")),
         (t("Noise"), _fmt(c.noise_dbm, " dBm")),
         ("Tx Rate", _fmt(c.tx_rate_mbps, " Mbps")),
-        ("Max Link", _fmt(c.max_link_speed_mbps, " Mbps")),
+    ]
+    # Hide contradictory Max Link when CoreWLAN reports stale Max < Tx
+    # (mirrors ConnectionPanel's `_tx_max_row_value`; --json stays untouched).
+    if not (
+        c.tx_rate_mbps is not None
+        and c.max_link_speed_mbps is not None
+        and c.tx_rate_mbps > c.max_link_speed_mbps
+    ):
+        rows.append(("Max Link", _fmt(c.max_link_speed_mbps, " Mbps")))
+    rows.extend([
         (t("Channel"), _fmt(c.channel)),
         (t("Width"), _fmt(c.channel_width_mhz, " MHz")),
         (t("Band"), _fmt(c.channel_band)),
@@ -50,7 +59,7 @@ def _print_connection(c: Connection, inv: NetworkInventory) -> None:
         (t("This Mac"), _fmt(c.interface_mac)),
         ("IP", _fmt(c.ip_address)),
         (t("Router"), _fmt(c.router_ip)),
-    ]
+    ])
     # cell-aware width so a Chinese label like "本机 MAC" (8 cells)
     # lines up with an ASCII label like "Tx Rate" (7 cells) in the
     # same column instead of the byte-counting str.ljust default.

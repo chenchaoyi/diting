@@ -223,10 +223,13 @@ async def _macos_notify(*, title: str, message: str, timeout_s: float = 3.0) -> 
         return
     proc = None
     try:
-        proc = await asyncio.create_subprocess_exec(
+        argv = _helper._helper_argv(
             binary, "notify",
             "--title", title,
             "--body", message,
+        )
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )

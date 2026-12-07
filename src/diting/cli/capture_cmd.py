@@ -8,7 +8,8 @@ import time
 from pathlib import Path
 
 from ..i18n import t
-from .registry import _emit_cli_error, _pop_arg_value, _render_help
+from .registry import _emit_cli_error, _parse_duration_seconds, _pop_arg_value, _render_help
+from .sensors_cmd import _parse_sensors
 
 # ---------- capture sessions ----------
 
@@ -67,6 +68,37 @@ def _run_capture(argv: list[str]) -> None:
                 code=2,
             )
             sys.exit(2)
+        if sensors is not None:
+            try:
+                _parse_sensors(sensors)
+            except ValueError as exc:
+                _emit_cli_error(
+                    t("capture start: {msg}", msg=str(exc)),
+                    json_mode=json_mode,
+                    code=2,
+                )
+                sys.exit(2)
+        if duration is not None:
+            try:
+                dur_s = _parse_duration_seconds(duration)
+                if dur_s <= 0:
+                    raise ValueError("duration must be positive")
+            except ValueError as exc:
+                _emit_cli_error(
+                    t("capture start: invalid --duration: {msg}", msg=str(exc)),
+                    json_mode=json_mode,
+                    code=2,
+                )
+                sys.exit(2)
+        if out is not None:
+            out_parent = Path(out).expanduser().parent
+            if not out_parent.is_dir():
+                _emit_cli_error(
+                    t("capture start: output directory does not exist: {path}", path=str(out_parent)),
+                    json_mode=json_mode,
+                    code=2,
+                )
+                sys.exit(2)
         try:
             rec = store.start(
                 name=name,
@@ -229,22 +261,42 @@ def _run_capture(argv: list[str]) -> None:
 
 def _follow_capture(store, name: str) -> None:
     """Poll the session's capture file and print newly-appended lines until
-    interrupted (the `-f` follow path)."""
+    interrupted (the `-f` follow path). Recovers cleanly across log rotation
+    (truncation or inode replacement) and never splits multi-byte UTF-8."""
     rec = store.read_record(name)
     if rec is None:
         return
     path = Path(rec["capture_path"])
-    pos = path.stat().st_size if path.is_file() else 0
+    try:
+        st0 = path.stat()
+        pos = st0.st_size
+        inode: int | None = st0.st_ino
+    except OSError:
+        pos = 0
+        inode = None
     try:
         while True:
-            if path.is_file():
-                size = path.stat().st_size
-                if size > pos:
-                    with path.open() as fh:
-                        fh.seek(pos)
-                        chunk = fh.read()
-                        pos = fh.tell()
-                    for ln in chunk.splitlines():
+            try:
+                st = path.stat()
+            except OSError:
+                time.sleep(0.5)
+                continue
+            if inode is not None and st.st_ino != inode:
+                pos = 0
+                inode = st.st_ino
+            elif st.st_size < pos:
+                pos = 0
+            elif inode is None:
+                inode = st.st_ino
+            if st.st_size > pos:
+                with path.open("rb") as fh:
+                    fh.seek(pos)
+                    raw = fh.read()
+                last_nl = raw.rfind(b"\n")
+                if last_nl >= 0:
+                    complete = raw[: last_nl + 1]
+                    pos += len(complete)
+                    for ln in complete.decode("utf-8", errors="replace").splitlines():
                         if ln.strip():
                             print(ln, flush=True)
             time.sleep(0.5)

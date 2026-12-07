@@ -67,13 +67,16 @@ def encode_client_frame(
     return bytes(header) + masked
 
 
-async def read_frame(reader: asyncio.StreamReader) -> tuple[int, bytes] | None:
-    """Read one RFC 6455 frame; returns ``(opcode, payload)`` or None on EOF."""
+async def _read_frame_ex(
+    reader: asyncio.StreamReader,
+) -> tuple[bool, int, bytes] | None:
+    """Read one RFC 6455 frame; returns ``(fin, opcode, payload)`` or None on EOF."""
     try:
         hdr = await reader.readexactly(2)
     except (asyncio.IncompleteReadError, ConnectionError, OSError):
         return None
     b0, b1 = hdr[0], hdr[1]
+    fin = bool(b0 & 0x80)
     opcode = b0 & 0x0F
     masked = bool(b1 & 0x80)
     length = b1 & 0x7F
@@ -90,6 +93,15 @@ async def read_frame(reader: asyncio.StreamReader) -> tuple[int, bytes] | None:
         return None
     if mask_key is not None:
         data = bytes(b ^ mask_key[i & 3] for i, b in enumerate(data))
+    return fin, opcode, data
+
+
+async def read_frame(reader: asyncio.StreamReader) -> tuple[int, bytes] | None:
+    """Read one RFC 6455 frame; returns ``(opcode, payload)`` or None on EOF."""
+    res = await _read_frame_ex(reader)
+    if res is None:
+        return None
+    _fin, opcode, data = res
     return opcode, data
 
 
@@ -137,9 +149,16 @@ async def run_ws_session(
         await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
 
         status_line = await asyncio.wait_for(reader.readline(), timeout=connect_timeout)
-        if b" 101 " not in status_line:
-            summary = status_line.decode("latin-1", errors="replace").strip()
-            if b" 401 " in status_line or b" 403 " in status_line:
+        summary = status_line.decode("latin-1", errors="replace").strip()
+        parts = summary.split(None, 2)
+        status_code: int | None = None
+        if len(parts) >= 2:
+            try:
+                status_code = int(parts[1])
+            except ValueError:
+                status_code = None
+        if status_code != 101:
+            if status_code in (401, 403):
                 raise WSAuthError(f"WebSocket handshake unauthorized: {summary}")
             raise ConnectionError(f"WebSocket handshake rejected: {summary}")
         resp_headers: dict[str, str] = {}
@@ -153,13 +172,14 @@ async def run_ws_session(
         if resp_headers.get("sec-websocket-accept") != compute_accept_key(sec_key):
             raise ConnectionError("WebSocket handshake Sec-WebSocket-Accept mismatch")
 
-        read_task: asyncio.Task[tuple[int, bytes] | None] | None = None
+        read_task: asyncio.Task[tuple[bool, int, bytes] | None] | None = None
         awaiting_pong = False
         ping_deadline: float | None = None
+        frag_buf: bytearray | None = None
         try:
             while True:
                 if read_task is None:
-                    read_task = asyncio.create_task(read_frame(reader))
+                    read_task = asyncio.create_task(_read_frame_ex(reader))
                 if awaiting_pong and ping_deadline is not None:
                     wait_s = max(0.0, ping_deadline - time.monotonic())
                 else:
@@ -183,7 +203,7 @@ async def run_ws_session(
                 # Any frame received from the peer proves the TCP link is alive.
                 awaiting_pong = False
                 ping_deadline = None
-                opcode, payload = frame
+                fin, opcode, payload = frame
                 if opcode == OP_CLOSE:
                     writer.write(encode_client_frame(OP_CLOSE, b""))
                     try:
@@ -198,14 +218,32 @@ async def run_ws_session(
                 if opcode == OP_PONG:
                     continue
                 if opcode == OP_TEXT:
-                    try:
-                        msg = json.loads(payload.decode("utf-8"))
-                    except (UnicodeDecodeError, ValueError):
+                    if not fin:
+                        frag_buf = bytearray(payload)
                         continue
-                    if isinstance(msg, dict):
-                        if msg.get("type") == "pong":
-                            continue
-                        on_message(msg)
+                    frag_buf = None
+                    full_payload = payload
+                elif opcode == OP_CONT:
+                    if frag_buf is None:
+                        continue
+                    if len(frag_buf) + len(payload) > _MAX_FRAME_BYTES:
+                        frag_buf = None
+                        continue
+                    frag_buf.extend(payload)
+                    if not fin:
+                        continue
+                    full_payload = bytes(frag_buf)
+                    frag_buf = None
+                else:
+                    continue
+                try:
+                    msg = json.loads(full_payload.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    continue
+                if isinstance(msg, dict):
+                    if msg.get("type") == "pong":
+                        continue
+                    on_message(msg)
         finally:
             if read_task is not None and not read_task.done():
                 read_task.cancel()

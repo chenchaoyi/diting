@@ -1943,8 +1943,11 @@ class BLEPoller:
             if self._spawn_override is not None:
                 self._proc = await self._spawn_override()
             else:
+                from . import _helper
+
+                argv = _helper._helper_argv(self._helper_path, "ble-scan")
                 self._proc = await asyncio.create_subprocess_exec(
-                    self._helper_path, "ble-scan",
+                    *argv,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL,
                 )

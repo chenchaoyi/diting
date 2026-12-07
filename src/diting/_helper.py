@@ -213,10 +213,14 @@ def scan_with_error(
     if not isinstance(payload, dict):
         return [], {}, "diting-tianer scan returned unexpected JSON payload"
     iface_meta = _normalize_iface_meta(payload.get("interface"))
-    nets = payload.get("networks") or []
+    nets = payload.get("networks")
+    if not isinstance(nets, list):
+        nets = []
     ts = datetime.now().astimezone()
     out: list[ScanResult] = []
     for net in nets:
+        if not isinstance(net, dict):
+            continue
         bssid = net.get("bssid")
         if isinstance(bssid, str):
             bssid = normalize_bssid(bssid) or None
@@ -345,7 +349,7 @@ def camsnap(
     (timeout / bad output / other non-zero exit) so the session loop can stop
     on a hard failure but keep going on a transient.
     """
-    args = [binary, "camsnap"]
+    args = _helper_argv(binary, "camsnap")
     if width is not None:
         args += ["--width", str(width)]
     if height is not None:
@@ -361,6 +365,8 @@ def camsnap(
     try:
         payload = json.loads(proc.stdout)
     except json.JSONDecodeError:
+        return None, "error"
+    if not isinstance(payload, dict):
         return None, "error"
     b64 = payload.get("b64")
     w = payload.get("w")
@@ -391,6 +397,8 @@ class CamStream:
             try:
                 d = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(d, dict):
                 continue
             b64, w, h = d.get("b64"), d.get("w"), d.get("h")
             if isinstance(b64, str) and b64 and isinstance(w, int) and isinstance(h, int):
@@ -426,6 +434,14 @@ class CamStream:
                 self._proc.wait(timeout=1)
             except (subprocess.TimeoutExpired, OSError, ValueError):
                 pass
+        finally:
+            stdout = getattr(self._proc, "stdout", None)
+            close_fn = getattr(stdout, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except OSError:
+                    pass
 
 
 def camstream(
@@ -441,7 +457,7 @@ def camstream(
     and calls :meth:`CamStream.close` to stop. Launched in its own POSIX
     process group (``start_new_session=True``) so :meth:`CamStream.close`
     reaps any disclaimed helper grandchildren too."""
-    args = [binary, "camstream"]
+    args = _helper_argv(binary, "camstream")
     if interval is not None:
         args += ["--interval", str(interval)]
     if width is not None:
@@ -517,9 +533,12 @@ def _safe_bool(value) -> bool | None:
 
 
 def _or_none_zero(value):
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
-    v = int(value)
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        return None
     return v if v != 0 else None
 
 
@@ -544,7 +563,12 @@ def has_permission(binary: str) -> bool:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return False
-    return any(net.get("bssid") for net in (data.get("networks") or []))
+    if not isinstance(data, dict):
+        return False
+    nets = data.get("networks")
+    if not isinstance(nets, list):
+        return False
+    return any(isinstance(net, dict) and net.get("bssid") for net in nets)
 
 
 def has_bluetooth_permission(binary: str) -> bool:
@@ -671,7 +695,7 @@ def has_notification_permission(binary: str) -> bool:
     """
     try:
         proc = subprocess.run(
-            [binary, "notification-status"],
+            _helper_argv(binary, "notification-status"),
             capture_output=True, timeout=8, check=False,
         )
     except (subprocess.TimeoutExpired, OSError):
@@ -759,7 +783,7 @@ def associate(
     to ``error_code="unknown"`` so callers always get an
     `AssociateResult`.
     """
-    argv = [binary, "associate", "--ssid", ssid]
+    argv = _helper_argv(binary, "associate", "--ssid", ssid)
     if bssid:
         argv += ["--bssid", bssid]
     try:
