@@ -159,7 +159,9 @@ def familiarity_key(
         if service_data_id:
             return f"ble:sd:{service_data_id}"
         if name:
-            return f"ble:vn:{vendor_id}/{name}"
+            from .ble import is_ephemeral_token_name
+            if not is_ephemeral_token_name(name):
+                return f"ble:vn:{vendor_id}/{name}"
         if vendor_id != _COMPANY_APPLE and vendor:
             return f"ble:vg:{vendor}"
         return None

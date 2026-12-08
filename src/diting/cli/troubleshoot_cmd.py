@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -294,6 +295,60 @@ def diagnose_from_connection(scenario: str, conn: Connection | None) -> dict[str
     }
 
 
+_RE_TS_LOSS_PEAK = re.compile(r"^(\d+) loss bursts \(peak ([^)]+)%\)$")
+_RE_TS_LOSS = re.compile(r"^(\d+) loss bursts$")
+_RE_TS_LAT_MAX = re.compile(r"^(\d+) latency spikes \(max ([^)]+) ms\)$")
+_RE_TS_LAT = re.compile(r"^(\d+) latency spikes$")
+_RE_TS_DISASSOC = re.compile(r"^(\d+) disassociations$")
+_RE_TS_MED_SNR_LOW = re.compile(r"^median SNR (-?\d+) dB \(< 20 dB\)$")
+_RE_TS_MED_SNR = re.compile(r"^median SNR (-?\d+) dB$")
+_RE_TS_CONN_BAND = re.compile(r"^connected on (.+)$")
+_RE_TS_MED_RSSI = re.compile(r"^median RSSI (-?\d+) dBm$")
+_RE_TS_COCH_CH = re.compile(r"^(\d+) co-channel APs on ch (\S+)$")
+_RE_TS_COCH = re.compile(r"^(\d+) co-channel APs$")
+_RE_TS_BAND_SW = re.compile(r"^(\d+)/(\d+) roams were 2\.4/5 GHz band switches$")
+_RE_TS_INTER_AP = re.compile(r"^(\d+) inter-AP roams$")
+_RE_TS_ROAMS = re.compile(r"^(\d+) roams observed$")
+_RE_TS_MIN_RSSI = re.compile(r"^minimum RSSI dropped to (-?\d+) dBm$")
+_RE_TS_RSSI_LOW = re.compile(r"^RSSI (-?\d+) dBm \(< -75 dBm\)$")
+_RE_TS_SNR_LOW = re.compile(r"^SNR (-?\d+) dB \(< 18 dB\)$")
+_RE_TS_TX_LOW = re.compile(r"^Tx Rate ([0-9.]+) Mbps \(< 100\)$")
+_RE_TS_LEGACY_PHY = re.compile(r"^legacy PHY (.+)$")
+
+
+def _localize_check_summary(summary: str) -> str:
+    """Translate structured English troubleshoot check summaries for human
+    output while keeping JSON payloads stable English."""
+    translated = t(summary)
+    if translated != summary:
+        return translated
+    for rx, tmpl, names in (
+        (_RE_TS_LOSS_PEAK, "{n} loss bursts (peak {pct}%)", ("n", "pct")),
+        (_RE_TS_LOSS, "{n} loss bursts", ("n",)),
+        (_RE_TS_LAT_MAX, "{n} latency spikes (max {rtt} ms)", ("n", "rtt")),
+        (_RE_TS_LAT, "{n} latency spikes", ("n",)),
+        (_RE_TS_DISASSOC, "{n} disassociations", ("n",)),
+        (_RE_TS_MED_SNR_LOW, "median SNR {snr} dB (< 20 dB)", ("snr",)),
+        (_RE_TS_MED_SNR, "median SNR {snr} dB", ("snr",)),
+        (_RE_TS_CONN_BAND, "connected on {band}", ("band",)),
+        (_RE_TS_MED_RSSI, "median RSSI {rssi} dBm", ("rssi",)),
+        (_RE_TS_COCH_CH, "{n} co-channel APs on ch {ch}", ("n", "ch")),
+        (_RE_TS_COCH, "{n} co-channel APs", ("n",)),
+        (_RE_TS_BAND_SW, "{bs}/{total} roams were 2.4/5 GHz band switches", ("bs", "total")),
+        (_RE_TS_INTER_AP, "{n} inter-AP roams", ("n",)),
+        (_RE_TS_ROAMS, "{n} roams observed", ("n",)),
+        (_RE_TS_MIN_RSSI, "minimum RSSI dropped to {rssi} dBm", ("rssi",)),
+        (_RE_TS_RSSI_LOW, "RSSI {rssi} dBm (< -75 dBm)", ("rssi",)),
+        (_RE_TS_SNR_LOW, "SNR {snr} dB (< 18 dB)", ("snr",)),
+        (_RE_TS_TX_LOW, "Tx Rate {rate} Mbps (< 100)", ("rate",)),
+        (_RE_TS_LEGACY_PHY, "legacy PHY {phy}", ("phy",)),
+    ):
+        m = rx.match(summary)
+        if m:
+            return t(tmpl, **dict(zip(names, m.groups())))
+    return summary
+
+
 def _render_human(result: dict[str, Any]) -> str:
     verdict_badge = {
         "ok": t("OK"),
@@ -304,7 +359,7 @@ def _render_human(result: dict[str, Any]) -> str:
         t(
             "Troubleshoot [{scenario}] ({source}) — Verdict: {verdict}",
             scenario=result["scenario"],
-            source=result["source"],
+            source=t(result["source"]),
             verdict=verdict_badge,
         ),
         "",
@@ -312,7 +367,9 @@ def _render_human(result: dict[str, Any]) -> str:
     ]
     for chk in result["checks"]:
         mark = {"ok": "✓", "warn": "!", "critical": "✗"}.get(chk["status"], "·")
-        lines.append(f"  {mark} {chk['name']}: {chk['summary']}")
+        lines.append(
+            f"  {mark} {t(chk['name'])}: {_localize_check_summary(chk['summary'])}"
+        )
     if result["recommendations"]:
         lines.append("")
         lines.append(t("Recommendations:"))

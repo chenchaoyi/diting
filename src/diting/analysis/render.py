@@ -71,7 +71,17 @@ def _observability_lines(
             _row(line)
         loc = cov.permissions.get("location")
         if loc:
-            _row(("位置权限：" if zh else "location permission: ") + str(loc))
+            loc_str = str(loc)
+            if zh:
+                loc_str = {
+                    "granted": "已授权",
+                    "authorized": "已授权",
+                    "denied": "未授权",
+                    "restricted": "受限",
+                    "not_determined": "等待中",
+                    "unknown": "未知",
+                }.get(loc_str, loc_str)
+            _row(("位置权限：" if zh else "location permission: ") + loc_str)
 
     cq = report.connection_quality
     if cq is not None and cq.rssi_p50 is not None:

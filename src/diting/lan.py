@@ -1192,6 +1192,47 @@ class LANInventoryPoller:
                 ))
             self._state[mac_lc] = host_entry
 
+        # Reachable-gateway fallback: on corporate /17–/18 or VPN networks,
+        # `/usr/sbin/arp -an` can omit the default gateway even when our
+        # ICMP sweep reached it with a valid RTT. Surface it under a
+        # synthetic key (`gw:<ip>`) with `mac="—"` so the LAN view still
+        # shows the reachable gateway, and drop the synthetic row if ARP
+        # later learns the real MAC.
+        if router_ip and router_ip != conn.ip_address:
+            gw_synth_key = f"gw:{router_ip}"
+            arp_has_router = any(ip == router_ip for ip, _m, _i in deduped_by_mac.values())
+            if arp_has_router:
+                self._state.pop(gw_synth_key, None)
+            else:
+                gw_reachable, gw_rtt, gw_ttl = _unpack_sweep_entry(
+                    sweep_results.get(router_ip),
+                )
+                if gw_reachable:
+                    existing_gw = self._state.get(gw_synth_key)
+                    if gw_ttl is None and existing_gw is not None:
+                        gw_ttl = existing_gw.ttl
+                    observed_macs.add(gw_synth_key)
+                    gw_host = LANHost(
+                        mac="—",
+                        ip=router_ip,
+                        vendor=existing_gw.vendor if existing_gw else None,
+                        hostname=existing_gw.hostname if existing_gw else None,
+                        bonjour_name=None,
+                        bonjour_services=(),
+                        first_seen=existing_gw.first_seen if existing_gw else now,
+                        last_seen=now,
+                        is_gateway=True,
+                        is_self=False,
+                        is_randomised_mac=False,
+                        last_rtt_ms=gw_rtt,
+                        last_reachable_at=now,
+                        vendor_raw=existing_gw.vendor_raw if existing_gw else None,
+                        ttl=gw_ttl,
+                        ttl_class=ttl_class_for(gw_ttl),
+                        device_class="router",
+                    )
+                    self._state[gw_synth_key] = gw_host
+
         # Sweep over `_state` for hosts that have gone silent past
         # `_HOST_LEFT_TIMEOUT_S` AND are absent from the latest ARP
         # triples. Emit a single `LANHostLeftEvent` per departure and
@@ -1208,20 +1249,21 @@ class LANInventoryPoller:
             age_s = (now - age_anchor).total_seconds()
             if age_s < _HOST_LEFT_TIMEOUT_S:
                 continue
-            self._pending_transitions.append(LANHostLeftEvent(
-                timestamp=now,
-                mac=mac_lc,
-                ip=dev.ip,
-                vendor=dev.vendor,
-                hostname=dev.hostname,
-                bonjour_name=dev.bonjour_name,
-                is_randomised_mac=dev.is_randomised_mac,
-                seen_for_seconds=(dev.last_seen - dev.first_seen).total_seconds(),
-                last_reachable_ago_seconds=(
-                    (now - dev.last_reachable_at).total_seconds()
-                    if dev.last_reachable_at else None
-                ),
-            ))
+            if not dev.is_gateway:
+                self._pending_transitions.append(LANHostLeftEvent(
+                    timestamp=now,
+                    mac=mac_lc,
+                    ip=dev.ip,
+                    vendor=dev.vendor,
+                    hostname=dev.hostname,
+                    bonjour_name=dev.bonjour_name,
+                    is_randomised_mac=dev.is_randomised_mac,
+                    seen_for_seconds=(dev.last_seen - dev.first_seen).total_seconds(),
+                    last_reachable_ago_seconds=(
+                        (now - dev.last_reachable_at).total_seconds()
+                        if dev.last_reachable_at else None
+                    ),
+                ))
             self._state.pop(mac_lc, None)
 
     async def _run_active_probes(self, *, conn: Connection) -> None:

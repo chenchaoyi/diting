@@ -42,8 +42,53 @@ def _summarize_event(ev: dict[str, Any]) -> str:
         return f"target={ev.get('target', '?')} loss={ev.get('loss_pct', '?')}%"
     if kind == "rf_stir":
         return f"{ev.get('confidence', '?')} {ev.get('mode', '?')} sigma={ev.get('magnitude_db', '?')}dB"
+    if kind == "link_sample":
+        q = ev.get("quality") if isinstance(ev.get("quality"), dict) else {}
+        parts: list[str] = []
+        if q.get("rssi_dbm") is not None:
+            parts.append(f"RSSI {q['rssi_dbm']} dBm")
+        if q.get("snr_db") is not None:
+            parts.append(f"SNR {q['snr_db']} dB")
+        if q.get("channel") is not None:
+            parts.append(f"ch {q['channel']}")
+        if q.get("phy_mode"):
+            parts.append(str(q["phy_mode"]))
+        if q.get("tx_rate_mbps") is not None:
+            parts.append(f"{q['tx_rate_mbps']} Mbps")
+        if parts:
+            return " · ".join(parts)
+    if kind == "scan_summary":
+        n = ev.get("neighbor_count")
+        co = ev.get("co_channel_count")
+        ch = ev.get("current_channel")
+        parts = []
+        if n is not None:
+            parts.append(f"{n} APs")
+        if co is not None:
+            ch_part = f" (ch {ch})" if ch is not None else ""
+            parts.append(f"{co} co-channel{ch_part}")
+        if parts:
+            return " · ".join(parts)
     if kind in ("ble_device_seen", "ble_device_left"):
-        who = ev.get("name") or ev.get("device_type") or ev.get("device_class") or ev.get("vendor") or ev.get("identifier") or "?"
+        from ..ble import is_ephemeral_token_name
+
+        raw_name = ev.get("name")
+        if isinstance(raw_name, str) and is_ephemeral_token_name(raw_name):
+            who = (
+                ev.get("device_type")
+                or ev.get("device_class")
+                or ev.get("vendor")
+                or t("(rotating ID)")
+            )
+        else:
+            who = (
+                raw_name
+                or ev.get("device_type")
+                or ev.get("device_class")
+                or ev.get("vendor")
+                or ev.get("identifier")
+                or "?"
+            )
         extra = f" ({ev['seen_for_seconds']}s)" if "seen_for_seconds" in ev else ""
         return f"{who}{extra}"
     if kind in ("lan_host_seen", "lan_host_left", "lan_host_dhcp_rotation"):

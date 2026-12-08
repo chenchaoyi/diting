@@ -19,6 +19,7 @@ import asyncio
 import os
 import re
 import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -40,6 +41,7 @@ from ..ble import (
     BLEPoller,
     is_ephemeral_token_name,
     is_silent_device,
+    lookup_name_vendor,
     service_category,
 )
 from .._watchdog import SilenceClock, WatchdogConfig, maybe_notify
@@ -1859,13 +1861,26 @@ class EventsPanel(RichLog):
     def __init__(self, *args, **kwargs) -> None:
         # Cap retained lines so 24x7 TUI sessions do not grow RichLog
         # memory unboundedly.
-        kwargs.setdefault("max_lines", 1000)
+        max_lines = kwargs.setdefault("max_lines", 1000)
         super().__init__(*args, **kwargs)
+        self._entries: deque[tuple[float, int, Text]] = deque(maxlen=max_lines)
+        self._seq: int = 0
 
     def on_mount(self) -> None:
         self.border_title = t("Events")
         self._has_real_event = False
+        self._entries.clear()
         self.write(Text(t("(no events yet)"), style="dim italic"))
+
+    @staticmethod
+    def _event_epoch(event: object) -> float:
+        ts = getattr(event, "timestamp", None)
+        if isinstance(ts, datetime):
+            try:
+                return ts.timestamp()
+            except Exception:
+                return time.time()
+        return time.time()
 
     def append_event(self, event: object, inv: NetworkInventory) -> None:
         line = _event_format_line(event, inv)
@@ -1876,7 +1891,24 @@ class EventsPanel(RichLog):
             # so it doesn't sit above the live log forever.
             self.clear()
             self._has_real_event = True
-        self.write(line)
+        epoch = self._event_epoch(event)
+        self._seq += 1
+        entry = (epoch, self._seq, line)
+        if not self._entries or epoch >= self._entries[-1][0]:
+            self._entries.append(entry)
+            self.write(line)
+            return
+        # Backdated arrival (e.g. presence-gated BLEDeviceSeenEvent stamped
+        # with first_seen): insert in chronological order and repaint so the
+        # bottom strip never displays timestamps moving backwards.
+        ordered = sorted((*self._entries, entry), key=lambda item: (item[0], item[1]))
+        maxlen = self._entries.maxlen
+        if maxlen is not None and len(ordered) > maxlen:
+            ordered = ordered[-maxlen:]
+        self._entries = deque(ordered, maxlen=maxlen)
+        self.clear()
+        for _ep, _seq, row in self._entries:
+            self.write(row)
 
     # Back-compat shim so callers that still hand us roam events
     # straight from the WiFi poller (the docs/_capture_preview.py
@@ -2009,33 +2041,39 @@ class _CensusFold:
 def _fold_at_launch_census(
     grouped: list[tuple[object, int, "BLEDeviceSeenEvent | None"]],
 ) -> list[object]:
-    """Fold each contiguous run of at-launch `BLEDeviceSeenEvent` groups
-    in ``grouped`` into a single `_CensusFold`. Non-census triples pass
-    through unchanged. A lone at-launch device (total < 2) is NOT folded
-    — a one-device summary reads worse than the row itself. Render-only:
-    the input groups and the underlying ring / JSONL log are untouched.
-    """
-    out: list[object] = []
-    run: list[tuple[object, int, BLEDeviceSeenEvent | None]] = []
+    """Fold all at-launch `BLEDeviceSeenEvent` groups in ``grouped`` into a
+    single `_CensusFold`.
 
-    def flush() -> None:
-        if not run:
-            return
-        total = sum(c for _, c, _ in run)
-        if total >= 2:
-            out.append(_CensusFold(list(run), total))
-        else:
-            out.extend(run)
-        run.clear()
+    Because presence-gated `at_launch` events carry backdated `first_seen`
+    timestamps while connected peripherals and post-warmup arrivals carry
+    later/interleaved timestamps, `at_launch` groups can be separated by
+    non-census rows after chronological sorting. Consolidating them into
+    one fold anchored at the oldest census position prevents fragmented
+    duplicate `session start` rows. A lone at-launch device (total < 2)
+    passes through unchanged. Render-only: the underlying ring and JSONL
+    log are untouched.
+    """
+    census: list[tuple[object, int, BLEDeviceSeenEvent | None]] = []
+    last_census_out_idx: int | None = None
+    non_census: list[object] = []
 
     for rep, count, latest in grouped:
         if isinstance(rep, BLEDeviceSeenEvent) and rep.at_launch:
-            run.append((rep, count, latest))
+            census.append((rep, count, latest))
+            last_census_out_idx = len(non_census)
             continue
-        flush()
-        out.append((rep, count, latest))
-    flush()
-    return out
+        non_census.append((rep, count, latest))
+
+    if not census:
+        return non_census
+
+    total = sum(c for _, c, _ in census)
+    insert_at = last_census_out_idx if last_census_out_idx is not None else len(non_census)
+    if total >= 2:
+        non_census.insert(insert_at, _CensusFold(census, total))
+    else:
+        non_census[insert_at:insert_at] = census
+    return non_census
 
 
 def _format_census_summary(fold: _CensusFold, *, expanded: bool) -> Text:
@@ -3228,6 +3266,9 @@ _COL_BLE_ID = 10
 # here fall through to ``_fit_vendor`` which adds a trailing "…" so
 # truncation is at least signalled.
 _BLE_VENDOR_DISPLAY: dict[str, str] = {
+    # Unify Bluetooth SIG member-UUID spelling ("Apple Inc.") with the CID
+    # 0x004C spelling ("Apple, Inc.") so Apple never splits into two buckets.
+    "Apple Inc.": "Apple, Inc.",
     "Hewlett Packard Enterprise": "HP Enterprise",
     "Samsung Electronics Co. Ltd.": "Samsung Electronics",
     "TomTom International BV": "TomTom",
@@ -3299,11 +3340,11 @@ def _fit_vendor(name: str) -> str:
 
 # High-entropy local-name shapes that BLE devices publish in lieu of
 # a real device name: Apple Continuity Find-My / Handoff rotating IDs
-# (`NZ1NhvIw3H5T5cSy3kULrJ`), Huami / Amazfit serial codes
-# (`Z-GM0YXG6A`), and similar opaque strings. The predicate is
-# deliberately narrow — it must NOT match legitimate device names
-# like `iPhone`, `ccy's iPhone 15 Pro Max`, `HW Watch GT`, or `abc`.
+# (`NZ1NhvIw3H5T5cSy3kULrJ`) and pure 16+ hex tokens. Deliberately
+# excludes real vendor-prefixed hardware names like `BOE_d49e3b416bd9`
+# or `HUAWEI_Watch_GT4`.
 _ROTATING_ID_RE = re.compile(r"^[A-Za-z0-9+/=_\-]{16,}$")
+_VENDOR_SERIAL_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{1,15}_[0-9a-fA-F]{4,16}$")
 _REAL_NAME_PREFIXES: tuple[str, ...] = (
     "iphone", "ipad", "mac", "airpods", "homepod",
     "apple tv", "apple watch", "beats",
@@ -3326,6 +3367,10 @@ def _looks_like_rotating_id(name: str | None) -> bool:
         return False
     lo = name.lower()
     if any(lo.startswith(pfx) for pfx in _REAL_NAME_PREFIXES):
+        return False
+    if _VENDOR_SERIAL_NAME_RE.match(name) or len(name.split("_")) >= 3:
+        return False
+    if lookup_name_vendor(name) is not None:
         return False
     return bool(_ROTATING_ID_RE.match(name)) or is_ephemeral_token_name(name)
 
@@ -3888,7 +3933,7 @@ def _lan_diagnostic_lines(update) -> list[Text]:
     # Row 1: visible total + named + unknown-vendor counts.
     line = Text()
     line.append(t("LAN inventory  "), style="bold dim")
-    line.append(t("{n} hosts", n=n), style="white")
+    line.append(t("{n} host", n=n) if n == 1 else t("{n} hosts", n=n), style="white")
     if named:
         line.append("  ·  ", style="dim")
         line.append(t("{n} named (Bonjour)", n=named), style="dim")
@@ -4186,8 +4231,8 @@ class BLEDetailScreen(ModalScreen):
         elif d.vendor_id is not None and not d.vendor:
             vendor_str = f"cid {d.vendor_id} / 0x{d.vendor_id:04x}  ({t('vendor unknown')})"
         self._label(out, t("vendor"), vendor_str)
-        self._label(out, t("type"), d.type)
-        self._label(out, t("device class"), d.device_class)
+        self._label(out, t("type"), t(d.type) if d.type else None)
+        self._label(out, t("device class"), t(d.device_class) if d.device_class else None)
         self._label(out, t("identifier"), d.identifier)
         flags: list[str] = []
         if d.is_connected:
@@ -4319,10 +4364,10 @@ class BLEDetailScreen(ModalScreen):
                 cid_str += f"  ·  {d.vendor}"
             out.append("  " + cid_str + "\n", style="white")
         if d.type:
-            out.append("  " + t("decoded as") + f": {d.type}\n",
+            out.append("  " + t("decoded as") + f": {t(d.type)}\n",
                        style="cyan")
         if d.device_class:
-            out.append("  " + t("device class") + f": {d.device_class}\n",
+            out.append("  " + t("device class") + f": {t(d.device_class)}\n",
                        style="cyan")
         if d.manufacturer_hex:
             byte_count = len(d.manufacturer_hex) // 2
@@ -5659,11 +5704,18 @@ class LANDetailScreen(ModalScreen):
             # line so the user can reconcile odd normalisations.
             vendor_raw = getattr(h, "vendor_raw", None)
             if vendor_raw and vendor_raw != h.vendor:
-                cont = Text()
-                cont.append(pad_cells("", 14), style="bold dim")
-                cont.append("  ")
-                cont.append(vendor_raw, style="dim")
-                rows.append(cont)
+                stripped_raw = re.sub(
+                    r"(?:,?\s+(?:inc|llc|ltd|corp|corporation|co\.?,?\s*ltd|gmbh|s\.a\.|b\.v\.))+\.?$",
+                    "",
+                    vendor_raw.strip(),
+                    flags=re.IGNORECASE,
+                ).strip()
+                if stripped_raw.lower() != h.vendor.strip().lower():
+                    cont = Text()
+                    cont.append(pad_cells("", 14), style="bold dim")
+                    cont.append("  ")
+                    cont.append(vendor_raw, style="dim")
+                    rows.append(cont)
         elif h.is_randomised_mac:
             rows.append(_kv_line(t("Vendor"), t("(random MAC)")))
         else:

@@ -151,6 +151,7 @@ def _ble_device_to_dict(d, decode_all) -> dict:
         "rssi_dbm": d.rssi_dbm,
         "services": list(d.services),
         "type": d.type,
+        "device_class": d.device_class,
         "is_connected": d.is_connected,
         "first_seen": d.first_seen.isoformat() if d.first_seen else None,
         "last_seen": d.last_seen.isoformat() if d.last_seen else None,
