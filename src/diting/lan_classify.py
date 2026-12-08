@@ -87,6 +87,26 @@ def is_camera_vendor(vendor_text: str | None) -> bool:
         return False
     return _CAMERA_VENDOR_RE.search(vendor_text) is not None
 
+
+def is_random_mac(mac: str | None) -> bool:
+    """Return True iff ``mac`` is an IEEE 802.3 locally administered unicast MAC.
+
+    Bit 1 (``0x02``) of the first octet marks locally administered (randomized /
+    Private Wi-Fi Address) MACs, while bit 0 (``0x01``) marks multicast.
+    Accepts colon- or hyphen-separated MAC strings.
+    """
+    if not mac:
+        return False
+    cleaned = mac.strip().replace("-", ":")
+    parts = cleaned.split(":")
+    if len(parts) < 2 or not parts[0]:
+        return False
+    try:
+        first_octet = int(parts[0], 16)
+    except ValueError:
+        return False
+    return bool(first_octet & 0x02) and not bool(first_octet & 0x01)
+
 _SMART_HOME_VENDOR_NEEDLES: tuple[str, ...] = (
     "tuya",
     "xiaomi",

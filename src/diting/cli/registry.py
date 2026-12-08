@@ -135,7 +135,7 @@ def _usage() -> str:
         "                  (newest diting-*.jsonl in cwd when no PATH given)\n"
         "  replay        replay a recorded JSONL log chronologically  [--json]\n"
         "  troubleshoot  scenario-guided diagnostics (zoom / slow / roam)  [--json]\n"
-        "  checkup       room privacy & hidden-camera LAN/Wi-Fi checkup  [--json]\n"
+        "  checkup       room privacy, BLE tracker & gateway security audit  [--json]\n"
         "  companion     manage diting-mobile pairing (pair / status / unpair)\n"
         "  capture       manage a detached named long watch\n"
         "                  actions: start / list / status / stop / tail\n"
@@ -336,22 +336,26 @@ _COMMANDS: list[dict] = [
     },
     {
         "name": "checkup",
-        "summary": "run an explicit room privacy and hidden-camera LAN/Wi-Fi checkup",
+        "summary": "run an explicit room privacy, BLE tracker, and gateway security checkup",
         "output": "json-object",
         "flags": [
             {"name": "--no-ports", "type": "bool", "default": False, "repeatable": False,
-             "help": "skip bounded camera TCP port checks (554/8554/1935/8000/37777)"},
+             "help": "skip bounded camera TCP port & RTSP/HTTP banner checks"},
             {"name": "--no-wifi", "type": "bool", "default": False, "repeatable": False,
              "help": "skip nearby Wi-Fi spy-camera AP scan"},
+            {"name": "--no-ble", "type": "bool", "default": False, "repeatable": False,
+             "help": "skip nearby BLE personal tracker & spy-camera beacon scan"},
+            {"name": "--no-gateway", "type": "bool", "default": False, "repeatable": False,
+             "help": "skip router UPnP IGD, NAT-PMP, risky port, and DNS hijack audit"},
             {"name": "--duration", "type": "duration", "default": "20s", "repeatable": False,
              "help": "LAN sweep timeout (Ns/Nm or bare seconds)"},
             {"name": "--json", "type": "bool", "default": False, "repeatable": False,
-             "help": "emit structured {verdict,lan_findings,wifi_findings,onvif_devices,limitations} JSON"},
+             "help": "emit structured {verdict,lan_findings,wifi_findings,ble_findings,gateway_audit,onvif_devices,limitations} JSON"},
         ],
         "exit_codes": {"0": "checkup completed", "1": "all sensors unavailable", "2": "usage error"},
         "examples": ["diting checkup",
                      "diting checkup --json | jq .verdict",
-                     "diting checkup --no-ports --no-wifi --json"],
+                     "diting checkup --no-ports --no-wifi --no-ble --json"],
     },
     {
         "name": "companion",

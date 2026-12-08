@@ -45,7 +45,7 @@ from .events import (
     LANHostLeftEvent,
     LANHostSeenEvent,
 )
-from .lan_classify import classify as _classify_device
+from .lan_classify import classify as _classify_device, is_random_mac as _is_random_mac
 from .mdns import BonjourPoller
 from .models import Connection
 from .oui import load_ouis_layered, lookup_oui_vendor
@@ -224,16 +224,8 @@ def _ip_in_network(ip: str, network: ipaddress.IPv4Network) -> bool:
 
 
 def _is_randomised_mac(mac: str) -> bool:
-    """Return True when bit 0x02 of the first octet is set.
-
-    The IEEE "locally administered" bit — set means the MAC was
-    self-assigned (random MAC) rather than burned-in by the vendor.
-    """
-    try:
-        first_octet = int(mac.split(":", 1)[0], 16)
-    except (ValueError, IndexError):
-        return False
-    return bool(first_octet & 0x02)
+    """Return True when bit 0x02 (LAA) is set and bit 0x01 (multicast) is clear."""
+    return _is_random_mac(mac)
 
 
 # Tokens stripped from the trailing end of an IEEE registry string.

@@ -9,19 +9,24 @@ from datetime import datetime, timezone
 import pytest
 
 from diting import cli, i18n
+from diting.ble import BLEDevice
 from diting.camera_checkup import (
     CAMERA_TCP_PORTS,
     CheckupReport,
     OnvifCamera,
+    assess_ble_surveillance,
     assess_lan_host_camera,
     assess_wifi_ap_spycam,
     build_onvif_probe_packet,
+    parse_http_camera_banner,
     parse_onvif_probe_match,
+    parse_rtsp_options_banner,
     report_to_dict,
     run_room_checkup,
 )
+from diting.gateway_audit import GatewayAuditReport, UpnpPortMapping
 from diting.lan import LANHost
-from diting.lan_classify import classify
+from diting.lan_classify import classify, is_random_mac
 from diting.models import ScanResult
 
 _NOW = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
@@ -273,7 +278,9 @@ def test_run_room_checkup_aggregates_lan_onvif_and_wifi() -> None:
     payload = report_to_dict(report)
     assert payload["verdict"] == "findings"
     assert payload["limitations"]
-    assert CAMERA_TCP_PORTS == (554, 8554, 1935, 8000, 37777)
+    assert CAMERA_TCP_PORTS == (
+        554, 8554, 1935, 8000, 8080, 8899, 10554, 34567, 37777,
+    )
 
 
 def test_cli_checkup_json_and_help(monkeypatch, capsys) -> None:
@@ -338,3 +345,207 @@ def test_cli_checkup_human_output_and_usage_error(monkeypatch, capsys) -> None:
     with pytest.raises(SystemExit) as exc:
         cli.main()
     assert exc.value.code == 2
+
+
+# ---------- IEEE 802.3 LAA random MAC, RTSP/HTTP banners, BLE & gateway ----------
+
+
+def _ble(**overrides) -> BLEDevice:
+    base = dict(
+        identifier="11111111-2222-3333-4444-555555555555",
+        name=None,
+        vendor=None,
+        vendor_id=None,
+        services=(),
+        rssi_dbm=-58,
+        is_connectable=False,
+        first_seen=_NOW,
+        last_seen=_NOW,
+        ad_count=3,
+    )
+    base.update(overrides)
+    return BLEDevice(**base)
+
+
+def test_is_random_mac_ieee_802_3_laa_and_multicast_exclusion() -> None:
+    assert is_random_mac("da:a1:19:01:02:03") is True
+    assert is_random_mac("02-11-22-33-44-55") is True
+    assert is_random_mac("3c:22:fb:01:02:03") is False
+    # Multicast bit (0x01) set — NOT a unicast randomized device MAC
+    assert is_random_mac("03:11:22:33:44:55") is False
+    assert is_random_mac("ff:ff:ff:ff:ff:ff") is False
+    assert is_random_mac(None) is False
+    assert is_random_mac("bad-mac") is False
+
+
+def test_rtsp_options_and_http_camera_banner_parsers_and_promotion() -> None:
+    rtsp_raw = (
+        b"RTSP/1.0 200 OK\r\n"
+        b"CSeq: 1\r\n"
+        b"Public: OPTIONS, DESCRIBE, SETUP, PLAY\r\n\r\n"
+    )
+    rtsp_banner = parse_rtsp_options_banner(rtsp_raw)
+    assert rtsp_banner is not None
+    assert "RTSP/1.0 200 OK" in rtsp_banner
+    assert parse_rtsp_options_banner(b"HTTP/1.1 200 OK\r\n\r\n") is None
+
+    http_raw = (
+        b"HTTP/1.0 200 OK\r\n"
+        b"Server: GoAhead-Webs\r\n"
+        b"Content-Type: text/html\r\n\r\n"
+        b"<html><head><title>NETSurveillance WEB</title></head></html>"
+    )
+    http_banner = parse_http_camera_banner(http_raw)
+    assert http_banner == "title: NETSurveillance WEB"
+
+    auth_raw = (
+        b"HTTP/1.1 401 Unauthorized\r\n"
+        b'WWW-Authenticate: Digest realm="IP Camera"\r\n\r\n'
+    )
+    assert parse_http_camera_banner(auth_raw) == 'auth: Digest realm="IP Camera"'
+    assert parse_http_camera_banner(b"<html><title>Router Login</title></html>") is None
+
+    # Generic web ports alone (8080/8899) abstain without a camera banner
+    host = _host(vendor="Generic Co")
+    assert assess_lan_host_camera(host, open_ports=(8080, 8899)) is None
+
+    # Verified RTSP banner promotes single port 554 from medium -> high
+    promoted = assess_lan_host_camera(
+        host, open_ports=(554,), rtsp_banner=rtsp_banner
+    )
+    assert promoted is not None
+    assert promoted.confidence == "high"
+    assert any("RTSP OPTIONS confirmed" in r for r in promoted.reasons)
+
+    # Verified HTTP camera banner promotes port 8080 into a high finding
+    http_promoted = assess_lan_host_camera(
+        host, open_ports=(8080,), http_banner=http_banner
+    )
+    assert http_promoted is not None
+    assert http_promoted.confidence == "high"
+    assert any("HTTP camera banner" in r for r in http_promoted.reasons)
+
+
+def test_assess_ble_surveillance_detects_trackers_and_ble_spycams() -> None:
+    airtag = _ble(vendor="Apple, Inc.", vendor_id=0x004C, manufacturer_hex="4c00121910aabbcc")
+    f_airtag = assess_ble_surveillance(airtag)
+    assert f_airtag is not None
+    assert f_airtag.category == "tracker"
+    assert f_airtag.confidence == "high"
+
+    smarttag = _ble(services=("0000FD5A-0000-1000-8000-00805F9B34FB",))
+    f_st = assess_ble_surveillance(smarttag)
+    assert f_st is not None and f_st.category == "tracker"
+    assert any("FD5A" in r for r in f_st.reasons)
+
+    tile = _ble(service_data=(("FEED", "010203"),))
+    assert assess_ble_surveillance(tile) is not None
+
+    chipolo = _ble(services=("FE33",))
+    assert assess_ble_surveillance(chipolo) is not None
+
+    fmdn = _ble(services=("FE2C",))
+    assert assess_ble_surveillance(fmdn) is not None
+
+    ble_cam = _ble(name="V380_CAM_12", rssi_dbm=-52)
+    f_cam = assess_ble_surveillance(ble_cam)
+    assert f_cam is not None
+    assert f_cam.category == "camera"
+    assert f_cam.confidence == "high"
+
+    benign = _ble(name="Bose QC45", vendor="Bose", services=("FEBE",))
+    assert assess_ble_surveillance(benign) is None
+
+
+def test_run_room_checkup_with_ble_banners_and_gateway_audit_and_zh_cli(
+    monkeypatch, capsys
+) -> None:
+    hosts = [
+        _host(ip="192.168.1.1", mac="00:11:22:33:44:01", is_gateway=True),
+        _host(ip="192.168.1.77", mac="00:11:22:33:44:77", vendor="Generic"),
+    ]
+    ble_devs = [
+        _ble(identifier="airtag-1", vendor="Apple, Inc.", manufacturer_hex="4c00121910aa", rssi_dbm=-49),
+        _ble(identifier="speaker-1", name="HomePod", vendor="Apple, Inc.", rssi_dbm=-62),
+    ]
+
+    async def fake_ports(ip: str):
+        return (554, 8080) if ip == "192.168.1.77" else ()
+
+    async def fake_banners(ip: str, ports: tuple[int, ...]):
+        assert 554 in ports
+        return ("RTSP/1.0 200 OK (DESCRIBE, PLAY)", "title: NETSurveillance WEB")
+
+    async def fake_gw(gw_ip: str | None):
+        assert gw_ip == "192.168.1.1"
+        return GatewayAuditReport(
+            gateway_ip="192.168.1.1",
+            verdict="findings",
+            upnp_igd_found=True,
+            upnp_mappings=(
+                UpnpPortMapping(
+                    external_port=554,
+                    protocol="TCP",
+                    internal_client="192.168.1.77",
+                    internal_port=554,
+                    description="Cam",
+                    enabled=True,
+                ),
+            ),
+            nat_pmp_enabled=True,
+            open_ports=(23, 80),
+            risky_ports=(23,),
+            dns_latency_ms=15.0,
+            dns_nxdomain_hijacked=False,
+            findings=(
+                "risky gateway ports open: 23 (Telnet)",
+                "UPnP IGD has 1 active port-forwarding rule(s)",
+                "NAT-PMP enabled on gateway (UDP 5351)",
+            ),
+        )
+
+    report = asyncio.run(
+        run_room_checkup(
+            include_wifi=False,
+            include_ports=True,
+            include_ble=True,
+            include_gateway=True,
+            lan_hosts=hosts,
+            onvif_devices=[],
+            ble_devices=ble_devs,
+            port_prober=fake_ports,
+            banner_prober=fake_banners,
+            gateway_auditor=fake_gw,
+        )
+    )
+    assert report.verdict == "findings"
+    assert report.ble_devices_scanned == 2
+    assert len(report.ble_findings) == 1
+    assert report.lan_findings[0].confidence == "high"
+    assert report.gateway_audit is not None
+    assert report.gateway_audit.verdict == "findings"
+
+    payload = report_to_dict(report)
+    assert payload["ble_probed"] is True
+    assert payload["gateway_probed"] is True
+    assert len(payload["ble_findings"]) == 1
+    assert payload["gateway_audit"]["nat_pmp_enabled"] is True
+
+    # Verify CLI --no-ble / --no-gateway flag wiring and ZH rendering
+    i18n.set_lang("zh")
+
+    async def fake_cli_run(**kwargs):
+        assert kwargs["include_ble"] is False
+        assert kwargs["include_gateway"] is False
+        return report
+
+    monkeypatch.setattr("diting.cli.checkup_cmd.run_room_checkup", fake_cli_run)
+    monkeypatch.setattr(
+        "sys.argv", ["diting", "--lang", "zh", "checkup", "--no-ble", "--no-gateway"]
+    )
+    cli.main()
+    out = capsys.readouterr().out
+    assert "附近蓝牙追踪器与摄像头信标" in out
+    assert "路由器 / 网关安全体检" in out
+    assert "RTSP OPTIONS 协议确认" in out
+    assert "UPnP IGD 存在 1 条生效的端口映射规则" in out

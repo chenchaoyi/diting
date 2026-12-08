@@ -2125,8 +2125,19 @@ _ZH: dict[str, str] = {
         "房间防偷拍巡检 — 结论：{verdict}",
     "  LAN hosts scanned: {lan} · ONVIF responders: {onvif} · Wi-Fi APs scanned: {wifi}":
         "  已扫描局域网主机：{lan} · ONVIF 响应：{onvif} · 已扫描 Wi-Fi 热点：{wifi}",
+    "  LAN hosts scanned: {lan} · ONVIF responders: {onvif} · Wi-Fi APs scanned: {wifi} · BLE devices: {ble}":
+        "  已扫描局域网主机：{lan} · ONVIF 响应：{onvif} · 已扫描 Wi-Fi 热点：{wifi} · BLE 设备：{ble}",
     "LAN camera findings:": "局域网摄像头疑似项：",
     "Suspicious Wi-Fi APs:": "可疑 Wi-Fi 热点：",
+    "Nearby BLE trackers & camera beacons:": "附近蓝牙追踪器与摄像头信标：",
+    "Tracker": "追踪器",
+    "BLE Camera": "蓝牙摄像头",
+    "Router / gateway security ({ip}) — {status}:":
+        "路由器 / 网关安全体检（{ip}）— {status}：",
+    "  DNS latency: {ms} ms · NXDOMAIN hijack: {hijack}":
+        "  DNS 延迟：{ms} ms · NXDOMAIN 劫持：{hijack}",
+    "  No risky management ports, UPnP port mappings, NAT-PMP exposure, or DNS hijacking detected.":
+        "  未发现高危管理端口、UPnP 端口映射、NAT-PMP 暴露或 DNS 劫持。",
     "<hidden SSID>": "<隐藏 SSID>",
     "  No networked cameras or suspicious spy-camera APs detected.":
         "  未检测到联网摄像头或可疑偷拍热点。",
@@ -2159,6 +2170,44 @@ _ZH: dict[str, str] = {
         "Bonjour 摄像头 / 视频流服务",
     "camera ports open: {ports}":
         "开放摄像头端口：{ports}",
+    "RTSP OPTIONS confirmed ({banner})":
+        "RTSP OPTIONS 协议确认（{banner}）",
+    "HTTP camera banner ({banner})":
+        "HTTP 摄像头特征页（{banner}）",
+    "BLE tracker signature ({detail})":
+        "蓝牙追踪器特征（{detail}）",
+    "Apple Find My / AirTag offline beacon (0x004C type 0x12)":
+        "Apple Find My / AirTag 离线追踪信标（0x004C 类型 0x12）",
+    "Samsung SmartTag tracker service (FD5A)":
+        "Samsung SmartTag 追踪器服务（FD5A）",
+    "Tile tracker service (FEED)":
+        "Tile 追踪器服务（FEED）",
+    "Chipolo tracker service (FE33)":
+        "Chipolo 追踪器服务（FE33）",
+    "Google Find My Device service (FE2C)":
+        "Google Find My Device 追踪器服务（FE2C）",
+    "Apple Find My service (FD44)":
+        "Apple Find My 追踪器服务（FD44）",
+    "BLE name matches spy-camera pattern ({name})":
+        "蓝牙名称命中偷拍摄像头特征（{name}）",
+    "BLE scan unavailable: diting-tianer helper not found":
+        "BLE 扫描不可用：未找到 diting-tianer helper",
+    "BLE scan unavailable: Bluetooth permission denied":
+        "BLE 扫描不可用：未授予蓝牙权限",
+    "BLE scan unavailable: {reason}":
+        "BLE 扫描不可用：{reason}",
+    "Gateway audit unavailable: {reason}":
+        "网关安全体检不可用：{reason}",
+    "risky gateway ports open: {ports}":
+        "网关开放高危端口：{ports}",
+    "UPnP IGD has {n} active port-forwarding rule(s)":
+        "UPnP IGD 存在 {n} 条生效的端口映射规则",
+    "UPnP IGD enabled on router (0 active port mappings)":
+        "路由器已开启 UPnP IGD（当前 0 条活跃端口映射）",
+    "NAT-PMP enabled on gateway (UDP 5351)":
+        "网关已开启 NAT-PMP（UDP 5351）",
+    "DNS NXDOMAIN hijacking detected ({ips})":
+        "检测到 DNS NXDOMAIN 劫持（{ips}）",
     "Location Services": "定位服务",
     "Bluetooth": "蓝牙",
     "Notifications": "通知",

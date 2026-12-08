@@ -623,8 +623,8 @@ uv run diting update --check             # is a newer release available?
 uv run diting update                     # self-update to the latest release
 uv run diting replay cap.jsonl --no-delay  # replay a recorded JSONL log chronologically
 uv run diting troubleshoot zoom --log cap.jsonl  # scenario-guided Wi-Fi diagnosis (zoom / slow / roam)
-uv run diting checkup                    # explicit room privacy & hidden-camera LAN/Wi-Fi checkup
-uv run diting checkup --json             # structured JSON checkup verdict + ONVIF/port/AP evidence
+uv run diting checkup                    # explicit room privacy, BLE tracker & router security audit
+uv run diting checkup --json             # structured JSON verdict + ONVIF/RTSP/HTTP/BLE/UPnP/NAT-PMP/DNS evidence
 uv run diting calibrate                  # 5 min "empty room" RSSI baseline → ./diting-baseline.json
 uv run diting companion pair             # pair a phone — renders a QR for diting-mobile
 uv run diting companion status           # show pairing + relay queue state
