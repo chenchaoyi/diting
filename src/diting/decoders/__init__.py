@@ -85,6 +85,9 @@ from . import mibeacon as _mibeacon  # noqa: E402, F401
 from . import fast_pair as _fast_pair  # noqa: E402, F401
 from . import bthome as _bthome  # noqa: E402, F401
 from . import matter as _matter  # noqa: E402, F401
+from . import aruba as _aruba  # noqa: E402, F401
+from . import huawei as _huawei  # noqa: E402, F401
+from . import samsung as _samsung  # noqa: E402, F401
 # Registered last: a generic recogniser that fills `mfg.*` for any vendor
 # WITHOUT a dedicated decoder above (it skips their company-ids).
 from . import manufacturer as _manufacturer  # noqa: E402, F401

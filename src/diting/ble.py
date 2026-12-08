@@ -515,7 +515,7 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     # are distinctive enough that false positives are unlikely.
     (r"\bMagic Keyboard\b", "Apple, Inc."),
     (r"\bMagic Mouse\b", "Apple, Inc."),
-    (r"\bMagic Trackpad\b", "Apple, Inc."),
+    (r"\bMagic Trackpad\b|\bTrackpad\b", "Apple, Inc."),
     (r"\bAirPods\b", "Apple, Inc."),
     (r"\bApple Watch\b", "Apple, Inc."),
     (r"\bApple TV\b", "Apple, Inc."),
@@ -574,6 +574,8 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     (r"^BTHome\b", "BTHome"),
     (r"^Shelly\b", "Shelly"),
     (r"^BOE_", "BOE"),
+    (r"^Bowie\b", "Baseus"),
+    (r"^EDIFIER\b", "Edifier"),
     (r"^S[0-9a-f]{16}[CR]$", "Tesla"),
     (r"^SIBYL\b", "SIBYL"),
     (r"^WUQI", "Wuqi"),
@@ -585,6 +587,8 @@ _NAME_DEVICE_CLASSES: tuple[tuple[str, str], ...] = (
     (r"\bTrackpad\b", "Trackpad"),
     (r"\bMagic Mouse\b", "Mouse"),
     (r"\b(?:HUAWEI|HONOR|Mi(?: Smart)?)\s+Band\b", "Fitness Band"),
+    (r"\bMacBook\b|\bMBP\d*\b|的Mac\b|\biMac\b", "Mac"),
+    (r"^Bowie\b|^EDIFIER\b|\bBuds\b|\bAirPods\b", "Audio"),
     (r"^Printer[_\d]", "Printer"),
 )
 
@@ -620,7 +624,20 @@ def is_ephemeral_token_name(name: str | None) -> bool:
     has_upper = any("A" <= c <= "Z" for c in s)
     has_lower = any("a" <= c <= "z" for c in s)
     has_digit = any("0" <= c <= "9" for c in s)
-    if not (has_upper and has_lower and has_digit):
+    if not (has_upper and has_lower):
+        return False
+    if not has_digit:
+        # Purely alphabetic 20–32 char rotating Base64 tokens (e.g.
+        # "NGMeaxtVLKxpmRUpUWHEVroTw") occasionally contain zero digits, but
+        # exhibit frequent upper<->lower case transitions (>= 6 switches),
+        # whereas normal CamelCase names like "ConferenceRoomSpeaker" have few.
+        if len(s) >= 20 and s.isalpha():
+            transitions = sum(
+                1
+                for a, b in zip(s, s[1:])
+                if ("A" <= a <= "Z") != ("A" <= b <= "Z")
+            )
+            return transitions >= 6
         return False
     # Short (12–15 char) tokens require Base64 punctuation (+, /, =) so normal
     # CamelCase product names like "KeychronK3Pro" are never misclassified.
@@ -911,6 +928,7 @@ _APPLE_CONTINUITY_TYPE: dict[int, str] = {
     0x0E: "Tethering source",
     0x0F: "Nearby Action",
     0x16: "Apple Proximity",
+    0x1C: "Apple Continuity",
 }
 
 
@@ -1042,6 +1060,20 @@ def detect_advertisement(obj: dict[str, Any]) -> tuple[str | None, str | None]:
                 return label, None
         if company_id == _COMPANY_SAMSUNG and "FD5A" in services:
             return "SmartTag", None
+        if company_id == _COMPANY_SAMSUNG and len(mfg_bytes) >= 3 and mfg_bytes[2] == 0x42:
+            return "Samsung Continuity", None
+        if company_id == 0x011B:  # Hewlett Packard Enterprise (Aruba)
+            if len(mfg_bytes) >= 3 and mfg_bytes[2] == 0x08:
+                return "Aruba AP beacon", "Access Point"
+            return "Aruba beacon", "Access Point"
+        if company_id == 0x0087:  # Garmin International, Inc.
+            return "Garmin wearable", "Wearable"
+        if company_id == 0x012D:  # Sony Corporation
+            return "Sony audio", "Audio"
+        if company_id == 0x065A:  # Marshall Group AB
+            return "Marshall audio", "Audio"
+        if company_id == 0x079A:  # GuangDong Oppo Mobile Telecommunications Corp.
+            return "OPPO Nearby", None
 
     # 2. Service-UUID & service-data detections.
     if "FEAA" in services:
@@ -1050,11 +1082,39 @@ def detect_advertisement(obj: dict[str, Any]) -> tuple[str | None, str | None]:
         return "Tile", None
     if "FD5A" in services:
         return "Find My target", None
+    if "FDEE" in services:
+        return "Huawei Nearby", None
     if "FE95" in services:
         from .decoders.mibeacon import mibeacon_model_from_service_data
 
         model = mibeacon_model_from_service_data(obj.get("service_data"))
         return (model or "Xiaomi MiBeacon"), None
+    if "FCC0" in services:
+        from .decoders.xiaomi import xiaomi_fcc0_device_name
+
+        raw_sd = obj.get("service_data")
+        sd_pairs = (
+            tuple((str(k), str(v)) for k, v in raw_sd.items())
+            if isinstance(raw_sd, dict)
+            else ()
+        )
+        return (xiaomi_fcc0_device_name(sd_pairs) or "Xiaomi HyperOS"), None
+    if "FDAA" in services or "FD2D" in services:
+        return "Xiaomi HyperOS", None
+    if (
+        "5A310100000000000000000000000000" in services
+        or "5A310200000000000000000000000000" in services
+        or "5A310300000000000000000000000000" in services
+    ):
+        return "Amazfit / Zepp", "Wearable"
+    if "FEBE" in services or "FDD2" in services:
+        return "Bose audio", "Audio"
+    if "FCCD" in services:
+        return "Marshall audio", "Audio"
+    if "FD2A" in services or "96CC203E506846AD9F56F11C86A42E4C" in services:
+        return "Sony audio", "Audio"
+    if "FDCE" in services:
+        return "Sennheiser audio", "Audio"
     if "FE2C" in services:
         from .decoders.fast_pair import fast_pair_model_from_service_data
 
