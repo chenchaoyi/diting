@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 
 from ..i18n import t
-from .registry import _render_help
+from .registry import _emit_cli_error, _render_help
 
 def _run_companion(argv: list[str]) -> None:
     """`diting companion {pair|status|unpair}` — manage mobile pairing.
@@ -16,18 +17,25 @@ def _run_companion(argv: list[str]) -> None:
     if "-h" in argv or "--help" in argv:
         print(_render_help("companion"), end="")
         return
-    action = argv[0] if argv else "status"
-    rest = argv[1:]
+    if not argv or argv[0] == "--json":
+        action = "status"
+        rest = list(argv)
+    else:
+        action = argv[0]
+        rest = argv[1:]
     if action == "pair":
         _companion_pair(rest)
     elif action == "status":
-        if rest:
-            print(
-                t("companion: unknown option {opt!r}", opt=rest[0]) + "\n",
-                file=sys.stderr,
+        json_mode = "--json" in rest
+        unknown = [a for a in rest if a != "--json"]
+        if unknown:
+            _emit_cli_error(
+                t("companion: unknown option {opt!r}", opt=unknown[0]),
+                json_mode=json_mode,
+                code=2,
             )
             sys.exit(2)
-        _companion_status()
+        _companion_status(json_mode=json_mode)
     elif action == "unpair":
         if rest:
             print(
@@ -114,10 +122,27 @@ def _companion_pair(argv: list[str]) -> None:
     print(t("Saved to {path} (git-ignored — keep it secret).", path=path))
 
 
-def _companion_status() -> None:
+def _companion_status(*, json_mode: bool = False) -> None:
     from ..companion import state as cstate
 
     st = cstate.load_state()
+    if json_mode:
+        if st is None:
+            print(json.dumps({"paired": False}, ensure_ascii=False))
+        else:
+            print(
+                json.dumps(
+                    {
+                        "paired": True,
+                        "channel": st.channel,
+                        "relay_url": st.relay_url,
+                        "last_seq": st.last_seq,
+                        "camera_enabled": bool(st.camera_enabled),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        return
     if st is None:
         print(t("Not paired. Run `diting companion pair` to begin."))
         return

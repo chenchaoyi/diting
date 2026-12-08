@@ -575,10 +575,33 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     (r"^Shelly\b", "Shelly"),
     (r"^BOE_", "BOE"),
     (r"^S[0-9a-f]{16}[CR]$", "Tesla"),
+    (r"^SIBYL\b", "SIBYL"),
+    (r"^WUQI", "Wuqi"),
 )
 
 
+_NAME_DEVICE_CLASSES: tuple[tuple[str, str], ...] = (
+    (r"\bMagic Keyboard\b|\bKeyboard\b", "Keyboard"),
+    (r"\bTrackpad\b", "Trackpad"),
+    (r"\bMagic Mouse\b", "Mouse"),
+    (r"\b(?:HUAWEI|HONOR|Mi(?: Smart)?)\s+Band\b", "Fitness Band"),
+    (r"^Printer[_\d]", "Printer"),
+)
+
+
+def _infer_device_class_from_name(name: str | None) -> str | None:
+    if not name:
+        return None
+    for pattern, cls in _NAME_DEVICE_CLASSES:
+        if re.search(pattern, name, re.IGNORECASE):
+            return cls
+    return None
+
+
 _EPHEMERAL_TOKEN_RE = re.compile(r"^[A-Za-z0-9+/=_-]{12,32}$")
+
+
+_VENDOR_SERIAL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{1,15}_[0-9a-fA-F]{4,16}$")
 
 
 def is_ephemeral_token_name(name: str | None) -> bool:
@@ -589,6 +612,8 @@ def is_ephemeral_token_name(name: str | None) -> bool:
         return False
     s = name.strip()
     if not _EPHEMERAL_TOKEN_RE.match(s):
+        return False
+    if _VENDOR_SERIAL_RE.match(s) or len(s.split("_")) >= 3:
         return False
     if lookup_name_vendor(s) is not None:
         return False
@@ -1212,6 +1237,8 @@ def _build_device(
         detect_type = prior.type
     if detect_dc is None and prior is not None:
         detect_dc = prior.device_class
+    if detect_dc is None and name:
+        detect_dc = _infer_device_class_from_name(name)
 
     # Schema-4 raw passthrough fields. Same flicker-protection as the
     # other optional fields: a scan-response packet that omits these
@@ -1339,6 +1366,10 @@ def _build_connected_device(
         now = datetime.now(timezone.utc)
     first_seen = prior.first_seen if prior is not None else now
 
+    inferred_dc = (
+        prior.device_class if prior is not None and prior.device_class
+        else _infer_device_class_from_name(name)
+    )
     return BLEDevice(
         identifier=identifier,
         name=name,
@@ -1351,6 +1382,7 @@ def _build_connected_device(
         last_seen=now,
         ad_count=0,
         is_connected=True,
+        device_class=inferred_dc,
     )
 
 
