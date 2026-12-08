@@ -28,7 +28,7 @@ from . import register
 # Company-ids handled by a dedicated decoder in this package. Skipping
 # them keeps the generic recogniser from emitting redundant `mfg.*` rows
 # next to the protocol-specific fields (apple.* / ms.* / xiaomi.* / ruuvi.*).
-_DEDICATED_CIDS = frozenset({0x004C, 0x0006, 0x038F, 0x0499})
+_DEDICATED_CIDS = frozenset({0x004C, 0x0006, 0x0075, 0x011B, 0x038F, 0x0499})
 
 
 @register

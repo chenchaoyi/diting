@@ -394,10 +394,11 @@
       },
       "expected": {
         "decoded": {
-          "mfg.cid": "0x0075",
-          "mfg.body_hex": "42040101",
-          "mfg.body_len": 4,
-          "mfg.vendor": "Samsung Electronics Co. Ltd."
+          "samsung.cid": "0x0075",
+          "samsung.frame_type_hex": "0x42",
+          "samsung.frame": "continuity",
+          "samsung.body_hex": "040101",
+          "samsung.body_len": 3
         },
         "type": "SmartTag",
         "device_class": null
@@ -619,6 +620,262 @@
       "expected": {
         "decoded": {},
         "type": "HID peripheral",
+        "device_class": null
+      }
+    },
+    {
+      "id": "apple_airpods_pro_3",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 76,
+        "manufacturer_hex": "4c00071901272020874903000000000000000000000000000000000000",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "apple_proximity.model_id": "0x2720",
+          "apple_proximity.model": "AirPods Pro 3",
+          "apple_proximity.battery_left_pct": 80,
+          "apple_proximity.battery_right_pct": 70,
+          "apple_proximity.battery_case_pct": 90,
+          "apple_proximity.charging_case": true,
+          "apple_proximity.lid_open_count": 3
+        },
+        "type": "AirPods Pro 3",
+        "device_class": null
+      }
+    },
+    {
+      "id": "apple_continuity_0x1c",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 76,
+        "manufacturer_hex": "4c001c09293bab9ad43c3f3676",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {},
+        "type": "Apple Continuity",
+        "device_class": null
+      }
+    },
+    {
+      "id": "aruba_ap_beacon",
+      "input": {
+        "name": null,
+        "vendor": "Hewlett Packard Enterprise",
+        "vendor_id": 283,
+        "manufacturer_hex": "1b0108e52ffd034c201841868301000089440000ff",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "aruba.cid": "0x011b",
+          "aruba.subtype": "0x08",
+          "aruba.frame": "aruba_ap_beacon",
+          "aruba.body_hex": "e52ffd034c201841868301000089440000ff",
+          "aruba.body_len": 18
+        },
+        "type": "Aruba AP beacon",
+        "device_class": "Access Point"
+      }
+    },
+    {
+      "id": "huawei_fdee_nearby",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [],
+        "service_data": [
+          [
+            "FDEE",
+            "010203df0c0100016705034bab6464f2900880"
+          ]
+        ]
+      },
+      "expected": {
+        "decoded": {
+          "huawei.service_uuid": "FDEE",
+          "huawei.payload_hex": "010203df0c0100016705034bab6464f2900880",
+          "huawei.payload_len": 19,
+          "huawei.header_hex": "010203"
+        },
+        "type": "Huawei Nearby",
+        "device_class": null
+      }
+    },
+    {
+      "id": "samsung_continuity_0x42",
+      "input": {
+        "name": null,
+        "vendor": "Samsung Electronics Co. Ltd.",
+        "vendor_id": 117,
+        "manufacturer_hex": "7500420401206f190f0002013f",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "samsung.cid": "0x0075",
+          "samsung.frame_type_hex": "0x42",
+          "samsung.frame": "continuity",
+          "samsung.body_hex": "0401206f190f0002013f",
+          "samsung.body_len": 10
+        },
+        "type": "Samsung Continuity",
+        "device_class": null
+      }
+    },
+    {
+      "id": "huami_amazfit_wearable",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [
+          "180A",
+          "5A310100-0000-0000-0000-000000000000"
+        ],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {},
+        "type": "Amazfit / Zepp",
+        "device_class": "Wearable"
+      }
+    },
+    {
+      "id": "xiaomi_hyperos_fd2d",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": null,
+        "manufacturer_hex": null,
+        "service_uuids": [],
+        "service_data": [
+          [
+            "FD2D",
+            "010141003f0734b97747b9375f5fffc8"
+          ]
+        ]
+      },
+      "expected": {
+        "decoded": {},
+        "type": "Xiaomi HyperOS",
+        "device_class": null
+      }
+    },
+    {
+      "id": "bose_audio_febe",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 158,
+        "manufacturer_hex": "9e000043067ccba536affc",
+        "service_uuids": [
+          "FEBE"
+        ],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "mfg.cid": "0x009e",
+          "mfg.body_hex": "0043067ccba536affc",
+          "mfg.body_len": 9
+        },
+        "type": "Bose audio",
+        "device_class": "Audio"
+      }
+    },
+    {
+      "id": "marshall_audio_fccd",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 1626,
+        "manufacturer_hex": "5a061500505e5ccf73c200",
+        "service_uuids": [
+          "FCCD"
+        ],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "mfg.cid": "0x065a",
+          "mfg.body_hex": "1500505e5ccf73c200",
+          "mfg.body_len": 9
+        },
+        "type": "Marshall audio",
+        "device_class": "Audio"
+      }
+    },
+    {
+      "id": "sony_audio_fd2a",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 301,
+        "manufacturer_hex": "2d01130001a65b0f0012",
+        "service_uuids": [
+          "FD2A"
+        ],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "mfg.cid": "0x012d",
+          "mfg.body_hex": "130001a65b0f0012",
+          "mfg.body_len": 8
+        },
+        "type": "Sony audio",
+        "device_class": "Audio"
+      }
+    },
+    {
+      "id": "garmin_wearable",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 135,
+        "manufacturer_hex": "87001223",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "mfg.cid": "0x0087",
+          "mfg.body_hex": "1223",
+          "mfg.body_len": 2
+        },
+        "type": "Garmin wearable",
+        "device_class": "Wearable"
+      }
+    },
+    {
+      "id": "oppo_nearby",
+      "input": {
+        "name": null,
+        "vendor": null,
+        "vendor_id": 1946,
+        "manufacturer_hex": "9a07af302b1488004c264000000000a59641164d08",
+        "service_uuids": [],
+        "service_data": []
+      },
+      "expected": {
+        "decoded": {
+          "mfg.cid": "0x079a",
+          "mfg.body_hex": "af302b1488004c264000000000a59641164d08",
+          "mfg.body_len": 19
+        },
+        "type": "OPPO Nearby",
         "device_class": null
       }
     }

@@ -2178,6 +2178,8 @@ _ZH: dict[str, str] = {
     "Trackpad": "触控板",
     "Mouse": "鼠标",
     "Fitness Band": "手环",
+    "Wearable": "穿戴设备",
+    "Access Point": "无线 AP",
     "denied": "未授权",
     "not_determined": "等待中",
     "log": "离线日志",

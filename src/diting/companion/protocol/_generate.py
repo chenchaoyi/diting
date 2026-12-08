@@ -418,6 +418,68 @@ def _ble_decoder_fixtures() -> dict[str, Any]:
             "id": "gatt_hid_peripheral",
             "service_uuids": ["1812"],
         },
+        {
+            "id": "apple_airpods_pro_3",
+            "vendor_id": 0x004C,
+            "manufacturer_hex": "4c00071901272020874903000000000000000000000000000000000000",
+        },
+        {
+            "id": "apple_continuity_0x1c",
+            "vendor_id": 0x004C,
+            "manufacturer_hex": "4c001c09293bab9ad43c3f3676",
+        },
+        {
+            "id": "aruba_ap_beacon",
+            "vendor_id": 0x011B,
+            "vendor": "Hewlett Packard Enterprise",
+            "manufacturer_hex": "1b0108e52ffd034c201841868301000089440000ff",
+        },
+        {
+            "id": "huawei_fdee_nearby",
+            "service_data": [["FDEE", "010203df0c0100016705034bab6464f2900880"]],
+        },
+        {
+            "id": "samsung_continuity_0x42",
+            "vendor_id": 0x0075,
+            "vendor": "Samsung Electronics Co. Ltd.",
+            "manufacturer_hex": "7500420401206f190f0002013f",
+        },
+        {
+            "id": "huami_amazfit_wearable",
+            "service_uuids": ["180A", "5A310100-0000-0000-0000-000000000000"],
+        },
+        {
+            "id": "xiaomi_hyperos_fd2d",
+            "service_data": [["FD2D", "010141003f0734b97747b9375f5fffc8"]],
+        },
+        {
+            "id": "bose_audio_febe",
+            "vendor_id": 0x009E,
+            "service_uuids": ["FEBE"],
+            "manufacturer_hex": "9e000043067ccba536affc",
+        },
+        {
+            "id": "marshall_audio_fccd",
+            "vendor_id": 0x065A,
+            "service_uuids": ["FCCD"],
+            "manufacturer_hex": "5a061500505e5ccf73c200",
+        },
+        {
+            "id": "sony_audio_fd2a",
+            "vendor_id": 0x012D,
+            "service_uuids": ["FD2A"],
+            "manufacturer_hex": "2d01130001a65b0f0012",
+        },
+        {
+            "id": "garmin_wearable",
+            "vendor_id": 0x0087,
+            "manufacturer_hex": "87001223",
+        },
+        {
+            "id": "oppo_nearby",
+            "vendor_id": 0x079A,
+            "manufacturer_hex": "9a07af302b1488004c264000000000a59641164d08",
+        },
     ]
 
     vectors: list[dict[str, Any]] = []

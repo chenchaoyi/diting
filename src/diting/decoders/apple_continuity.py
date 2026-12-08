@@ -49,6 +49,7 @@ APPLE_PROXIMITY_MODELS: dict[int, str] = {
     0x0E20: "AirPods Pro",
     0x1420: "AirPods Pro 2",
     0x2420: "AirPods Pro 2 (USB-C)",
+    0x2720: "AirPods Pro 3",
     0x0A20: "AirPods Max",
     0x1F20: "AirPods Max (USB-C)",
     0x0320: "Powerbeats3",

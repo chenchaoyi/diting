@@ -282,6 +282,8 @@ def test_diting_app_quits_promptly_when_relay_flush_is_blackholed(
 
     monkeypatch.setattr("diting.companion.runtime.build_sink", lambda: _BlackholedSink())
     monkeypatch.setattr("diting.companion.runtime.make_camera_driver", lambda *a, **kw: None)
+    monkeypatch.setattr(DitingApp, "_ensure_mdns_poller", lambda self: None)
+    monkeypatch.setattr(DitingApp, "_ensure_lan_inventory_poller", lambda self: None)
 
     async def _run_app_and_quit() -> float:
         app = DitingApp(
@@ -290,6 +292,7 @@ def test_diting_app_quits_promptly_when_relay_flush_is_blackholed(
             enable_latency=False,
             enable_environment=False,
             ble_helper_path="",
+            lan_active_probe=False,
         )
         async with app.run_test() as pilot:
             flush_task = asyncio.create_task(app._companion_flush())
