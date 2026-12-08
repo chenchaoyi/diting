@@ -35,6 +35,12 @@ from datetime import datetime, timezone
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from .ble import BLEDevice
+from .gateway_audit import (
+    GatewayAuditReport,
+    gateway_audit_to_dict,
+    run_gateway_audit,
+)
 from .lan import LANHost
 from .lan_classify import is_camera_vendor
 from .models import ScanResult
@@ -46,14 +52,24 @@ ONVIF_PORT = 3702
 #   554   — RTSP
 #   8554  — alternate RTSP
 #   1935  — RTMP
-#   8000  — Hikvision / generic IP camera SDK/HTTP
+#   8000  — Hikvision / generic IP camera SDK/HTTP (corroborated-only)
+#   8080  — alternate HTTP / ONVIF web admin (corroborated-only)
+#   8899  — ONVIF / white-label IPC management (corroborated-only)
+#   10554 — alternate RTSP stream
+#   34567 — Xiongmai / white-label IPC media port
 #   37777 — Dahua / Xiongmai DVR/IPC media port
-CAMERA_TCP_PORTS: tuple[int, ...] = (554, 8554, 1935, 8000, 37777)
-_STREAM_TCP_PORTS: frozenset[int] = frozenset({554, 8554, 1935})
+CAMERA_TCP_PORTS: tuple[int, ...] = (
+    554, 8554, 1935, 8000, 8080, 8899, 10554, 34567, 37777,
+)
+_STREAM_TCP_PORTS: frozenset[int] = frozenset({554, 8554, 1935, 10554})
 # Ports that are strongly camera-specific even without a vendor/banner clue.
-# Port 8000 is shared by generic HTTP dev/admin servers, so it only counts when
-# corroborated by another camera port or camera vendor/banner/ONVIF clue.
-_STRONG_CAMERA_PORTS: frozenset[int] = frozenset({554, 8554, 1935, 37777})
+# Generic web/admin ports (8000, 8080, 8899) only count when corroborated by a
+# verified HTTP/RTSP camera banner, ONVIF, strong camera port, or camera vendor.
+_STRONG_CAMERA_PORTS: frozenset[int] = frozenset(
+    {554, 8554, 1935, 10554, 34567, 37777}
+)
+_RTSP_BANNER_PORTS: tuple[int, ...] = (554, 8554, 10554)
+_HTTP_BANNER_PORTS: tuple[int, ...] = (80, 8000, 8080, 8899)
 _ONVIF_MAX_XML_BYTES = 65536
 _ONVIF_EVIDENCE_NEEDLES: tuple[str, ...] = (
     "networkvideotransmitter",
@@ -65,7 +81,54 @@ _PORT_LABELS: dict[int, str] = {
     8554: "RTSP-alt",
     1935: "RTMP",
     8000: "Camera-SDK/HTTP",
+    8080: "HTTP-alt",
+    8899: "ONVIF-alt",
+    10554: "RTSP-alt",
+    34567: "Xiongmai-IPC",
     37777: "DVR/IPC",
+}
+
+_HTTP_CAMERA_BANNER_NEEDLES: tuple[str, ...] = (
+    "ip camera",
+    "ipcamera",
+    "ipcam",
+    "ip-cam",
+    "netcam",
+    "netsurveillance",
+    "webcam",
+    "hikvision",
+    "dahua",
+    "reolink",
+    "ezviz",
+    "foscam",
+    "amcrest",
+    "axis",
+    "onvif",
+    "v380",
+    "tapo",
+    "wyze",
+    "dvr",
+    "nvr",
+    "cctv",
+    "goahead-webs",
+    "app-webs",
+    "dnvrs-webs",
+)
+_RE_HTML_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_RE_HTTP_SERVER = re.compile(r"^server:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+_RE_HTTP_AUTH = re.compile(
+    r"^www-authenticate:\s*(.+)$", re.IGNORECASE | re.MULTILINE
+)
+_RE_BLE_SPYCAM_NAME = re.compile(
+    r"^(?:IPC[-_]|MV\d{5,}|V380|YCC365|HDWiFiCam|LOOKCAM|HIDVCAM|BVCAM|MYCAM)",
+    re.IGNORECASE,
+)
+_TRACKER_SERVICE_UUIDS: dict[str, tuple[str, str]] = {
+    "FD5A": ("Samsung SmartTag", "Samsung SmartTag tracker service (FD5A)"),
+    "FEED": ("Tile tracker", "Tile tracker service (FEED)"),
+    "FE33": ("Chipolo tracker", "Chipolo tracker service (FE33)"),
+    "FE2C": ("Google Find My tracker", "Google Find My Device service (FE2C)"),
+    "FD44": ("Apple Find My tracker", "Apple Find My service (FD44)"),
 }
 
 _PORT_CONCURRENCY = 24
@@ -169,6 +232,19 @@ class WifiCameraFinding:
 
 
 @dataclass(frozen=True, slots=True)
+class BleSurveillanceFinding:
+    """Nearby BLE personal tracker (AirTag/SmartTag/Tile) or BLE spy-cam beacon."""
+
+    identifier: str
+    category: str  # "tracker" | "camera"
+    label: str
+    vendor: str | None
+    rssi_dbm: int | None
+    confidence: str  # "high" | "medium"
+    reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class CheckupReport:
     """Complete result of one explicit ``diting checkup`` sweep."""
 
@@ -183,6 +259,11 @@ class CheckupReport:
     wifi_probed: bool
     errors: tuple[str, ...] = ()
     limitations: tuple[str, ...] = PHYSICAL_LIMITATIONS
+    ble_devices_scanned: int = 0
+    ble_findings: tuple[BleSurveillanceFinding, ...] = ()
+    ble_probed: bool = False
+    gateway_audit: GatewayAuditReport | None = None
+    gateway_probed: bool = False
 
 
 # ---------- ONVIF WS-Discovery (pure wire helpers + async probe) ----------
@@ -398,6 +479,174 @@ async def probe_camera_ports(
     return tuple(open_ports)
 
 
+# ---------- read-only RTSP / HTTP camera banner verification ----------
+
+
+def parse_rtsp_options_banner(raw: bytes | str) -> str | None:
+    """Parse an ``OPTIONS * RTSP/1.0`` response into a concise banner string.
+
+    Returns ``None`` when the response is not an RTSP reply. Never raises.
+    """
+    if not raw:
+        return None
+    text = (
+        raw.decode("utf-8", errors="replace")
+        if isinstance(raw, (bytes, bytearray))
+        else str(raw)
+    )
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    status = lines[0]
+    if not status.upper().startswith("RTSP/"):
+        return None
+    server = ""
+    public = ""
+    for line in lines[1:]:
+        low = line.lower()
+        if low.startswith("server:"):
+            server = line.split(":", 1)[1].strip()
+        elif low.startswith("public:"):
+            public = line.split(":", 1)[1].strip()
+    detail = server or public
+    if detail:
+        detail = detail[:48].strip()
+        return f"{status} ({detail})"
+    return status[:64]
+
+
+def parse_http_camera_banner(raw: bytes | str) -> str | None:
+    """Extract a camera-identifying HTTP ``<title>``, ``WWW-Authenticate``, or
+    ``Server`` banner from a bounded read-only HTTP response.
+
+    Returns ``None`` when no camera signature is present. Never raises.
+    """
+    if not raw:
+        return None
+    text = (
+        raw.decode("utf-8", errors="replace")
+        if isinstance(raw, (bytes, bytearray))
+        else str(raw)
+    )[:8192]
+    candidates: list[tuple[str, str]] = []
+    m_title = _RE_HTML_TITLE.search(text)
+    if m_title:
+        title = " ".join(m_title.group(1).split())
+        if title:
+            candidates.append(("title", title))
+    m_auth = _RE_HTTP_AUTH.search(text)
+    if m_auth:
+        auth = m_auth.group(1).strip()
+        if auth:
+            candidates.append(("auth", auth))
+    m_srv = _RE_HTTP_SERVER.search(text)
+    if m_srv:
+        srv = m_srv.group(1).strip()
+        if srv:
+            candidates.append(("server", srv))
+
+    for kind, value in candidates:
+        low = value.lower()
+        if any(needle in low for needle in _HTTP_CAMERA_BANNER_NEEDLES):
+            snippet = value[:64].strip()
+            return f"{kind}: {snippet}"
+    return None
+
+
+async def probe_rtsp_options(
+    ip: str,
+    port: int = 554,
+    timeout_s: float = 0.8,
+) -> str | None:
+    """Send a single read-only ``OPTIONS * RTSP/1.0`` request. Fail-soft."""
+    if not ip or port <= 0:
+        return None
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(ip, port),
+            timeout=timeout_s,
+        )
+    except (OSError, asyncio.TimeoutError):
+        return None
+    try:
+        req = (
+            b"OPTIONS * RTSP/1.0\r\n"
+            b"CSeq: 1\r\n"
+            b"User-Agent: diting-checkup\r\n\r\n"
+        )
+        writer.write(req)
+        await asyncio.wait_for(writer.drain(), timeout=timeout_s)
+        raw = await asyncio.wait_for(reader.read(1024), timeout=timeout_s)
+    except (OSError, asyncio.TimeoutError):
+        return None
+    finally:
+        try:
+            writer.close()
+            await asyncio.wait_for(writer.wait_closed(), timeout=0.1)
+        except Exception:  # noqa: BLE001
+            pass
+    return parse_rtsp_options_banner(raw)
+
+
+async def probe_http_camera_banner(
+    ip: str,
+    port: int = 80,
+    timeout_s: float = 0.8,
+) -> str | None:
+    """Send a bounded read-only ``GET / HTTP/1.0`` and check for camera banners."""
+    if not ip or port <= 0:
+        return None
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(ip, port),
+            timeout=timeout_s,
+        )
+    except (OSError, asyncio.TimeoutError):
+        return None
+    try:
+        req = (
+            f"GET / HTTP/1.0\r\n"
+            f"Host: {ip}\r\n"
+            f"User-Agent: diting-checkup\r\n"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii", errors="replace")
+        writer.write(req)
+        await asyncio.wait_for(writer.drain(), timeout=timeout_s)
+        raw = await asyncio.wait_for(reader.read(4096), timeout=timeout_s)
+    except (OSError, asyncio.TimeoutError):
+        return None
+    finally:
+        try:
+            writer.close()
+            await asyncio.wait_for(writer.wait_closed(), timeout=0.1)
+        except Exception:  # noqa: BLE001
+            pass
+    return parse_http_camera_banner(raw)
+
+
+async def probe_host_banners(
+    ip: str,
+    open_ports: tuple[int, ...],
+    timeout_s: float = 0.8,
+) -> tuple[str | None, str | None]:
+    """Run read-only RTSP/HTTP banner verification on already-open ports."""
+    rtsp_banner: str | None = None
+    http_banner: str | None = None
+    for port in _RTSP_BANNER_PORTS:
+        if port in open_ports:
+            rtsp_banner = await probe_rtsp_options(ip, port=port, timeout_s=timeout_s)
+            if rtsp_banner:
+                break
+    for port in _HTTP_BANNER_PORTS:
+        if port in open_ports:
+            http_banner = await probe_http_camera_banner(
+                ip, port=port, timeout_s=timeout_s
+            )
+            if http_banner:
+                break
+    return rtsp_banner, http_banner
+
+
 # ---------- LAN & Wi-Fi camera assessment (pure scoring) ----------
 
 
@@ -423,6 +672,8 @@ def assess_lan_host_camera(
     *,
     open_ports: tuple[int, ...] = (),
     onvif: OnvifCamera | None = None,
+    rtsp_banner: str | None = None,
+    http_banner: str | None = None,
 ) -> CameraFinding | None:
     """Evaluate a single ``LANHost`` for IP-camera indicators.
 
@@ -441,6 +692,14 @@ def assess_lan_host_camera(
             reasons.append(f"ONVIF WS-Discovery ({detail})")
         else:
             reasons.append("ONVIF WS-Discovery (NetworkVideoTransmitter)")
+
+    if rtsp_banner:
+        has_vendor_or_banner = True
+        reasons.append(f"RTSP OPTIONS confirmed ({rtsp_banner})")
+
+    if http_banner:
+        has_vendor_or_banner = True
+        reasons.append(f"HTTP camera banner ({http_banner})")
 
     if open_ports:
         strong_ports = tuple(p for p in open_ports if p in _STRONG_CAMERA_PORTS)
@@ -475,9 +734,9 @@ def assess_lan_host_camera(
         has_vendor_or_banner = True
         reasons.append("Bonjour camera/stream service")
 
-    # Generic port 8000 alone (common HTTP dev/admin port) does not trigger a
-    # finding unless corroborated by a strong camera port, ONVIF, or camera
-    # vendor/UPnP/Bonjour/hostname evidence.
+    # Generic web/admin ports (8000, 8080, 8899) alone do not trigger a
+    # finding unless corroborated by a strong camera port, verified RTSP/HTTP
+    # camera banner, ONVIF, or camera vendor/UPnP/Bonjour/hostname evidence.
     if open_ports and (strong_ports or onvif is not None or has_vendor_or_banner):
         reasons.append(f"camera ports open: {_format_port_list(open_ports)}")
 
@@ -487,6 +746,8 @@ def assess_lan_host_camera(
     stream_ports_open = [p for p in open_ports if p in _STREAM_TCP_PORTS]
     if (
         onvif is not None
+        or rtsp_banner is not None
+        or http_banner is not None
         or (open_ports and has_vendor_or_banner)
         or len(stream_ports_open) >= 2
     ):
@@ -562,6 +823,87 @@ def assess_wifi_ap_spycam(ap: ScanResult) -> WifiCameraFinding | None:
     )
 
 
+def _normalize_ble_uuid16(raw_uuid: str) -> str:
+    """Normalize a 16-bit or 128-bit Bluetooth base UUID to uppercase 4-hex."""
+    u = raw_uuid.strip().upper()
+    if len(u) == 4:
+        return u
+    if len(u) == 36 and u.startswith("0000") and u.endswith("-0000-1000-8000-00805F9B34FB"):
+        return u[4:8]
+    return u
+
+
+def assess_ble_surveillance(device: BLEDevice) -> BleSurveillanceFinding | None:
+    """Evaluate a single ``BLEDevice`` for personal trackers or BLE spy-cams.
+
+    Detects Apple AirTag / Find My (`0x004C` type `0x12`, `FD44`), Samsung
+    SmartTag (`FD5A`), Tile (`FEED`), Chipolo (`FE33`), Google Find My Device
+    Network (`FE2C`), helper-classified trackers, and BLE spy-cam setup names.
+    """
+    reasons: list[str] = []
+    category: str | None = None
+    confidence: str | None = None
+    inferred_label: str | None = None
+
+    dev_type = (device.type or "").strip()
+    dev_type_low = dev_type.lower()
+    if dev_type_low and any(
+        tok in dev_type_low
+        for tok in ("airtag", "find my", "smarttag", "tile", "chipolo", "fmdn", "tracker")
+    ):
+        category = "tracker"
+        confidence = "high"
+        inferred_label = dev_type
+        reasons.append(f"BLE tracker signature ({dev_type})")
+
+    mhex = (device.manufacturer_hex or "").replace(" ", "").lower()
+    if mhex.startswith("4c0012"):
+        category = "tracker"
+        confidence = "high"
+        inferred_label = inferred_label or "Apple AirTag / Find My"
+        reasons.append("Apple Find My / AirTag offline beacon (0x004C type 0x12)")
+
+    all_uuids: list[str] = list(device.services or ()) + [
+        u for u, _ in (device.service_data or ())
+    ]
+    for raw_u in all_uuids:
+        short = _normalize_ble_uuid16(raw_u)
+        if short in _TRACKER_SERVICE_UUIDS:
+            t_label, t_reason = _TRACKER_SERVICE_UUIDS[short]
+            category = "tracker"
+            confidence = "high"
+            inferred_label = inferred_label or t_label
+            if t_reason not in reasons:
+                reasons.append(t_reason)
+
+    name = (device.name or "").strip()
+    if name and _RE_BLE_SPYCAM_NAME.match(name):
+        if category is None:
+            category = "camera"
+            confidence = (
+                "high"
+                if device.rssi_dbm is not None and device.rssi_dbm >= -60
+                else "medium"
+            )
+            inferred_label = name
+        reasons.append(f"BLE name matches spy-camera pattern ({name})")
+
+    if not reasons or category is None or confidence is None:
+        return None
+
+    deduped = tuple(dict.fromkeys(reasons))
+    label = name or inferred_label or device.vendor or "Unknown tracker"
+    return BleSurveillanceFinding(
+        identifier=device.identifier,
+        category=category,
+        label=label,
+        vendor=device.vendor,
+        rssi_dbm=device.rssi_dbm,
+        confidence=confidence,
+        reasons=deduped,
+    )
+
+
 # ---------- end-to-end runner + serializer ----------
 
 
@@ -632,24 +974,71 @@ def _collect_wifi_aps() -> tuple[list[ScanResult], str | None]:
     return results, None
 
 
+async def _collect_ble_devices(
+    duration_s: float = 4.0,
+) -> tuple[list[BLEDevice], str | None]:
+    """Run one bounded BLE advertisement collection via ``diting-tianer``."""
+    from . import _helper
+    from .ble import BLEPoller
+
+    binary = _helper.find_helper()
+    if binary is None:
+        return [], "BLE scan unavailable: diting-tianer helper not found"
+
+    poller = BLEPoller(binary, presence_gate_s=0.0)
+    latest_devices: list[BLEDevice] = []
+    perm = "unknown"
+
+    async def _consume() -> None:
+        nonlocal perm
+        async for update in poller.events():
+            perm = update.permission_state
+            latest_devices[:] = list(update.devices) + list(update.connected)
+
+    task = asyncio.create_task(_consume(), name="checkup-ble")
+    try:
+        await asyncio.wait_for(task, timeout=max(1.0, min(duration_s, 5.0)))
+    except asyncio.TimeoutError:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        return [], f"BLE scan unavailable: {exc}"
+    finally:
+        try:
+            poller.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+    if perm == "denied":
+        return [], "BLE scan unavailable: Bluetooth permission denied"
+    return latest_devices, None
+
+
 async def run_room_checkup(
     *,
     include_wifi: bool = True,
     include_ports: bool = True,
+    include_ble: bool = False,
+    include_gateway: bool = False,
     timeout_s: float = _DEFAULT_ONVIF_TIMEOUT_S,
     lan_duration_s: float = 20.0,
+    ble_duration_s: float = 4.0,
     lan_hosts: list[LANHost] | None = None,
     wifi_aps: list[ScanResult] | None = None,
     onvif_devices: list[OnvifCamera] | None = None,
+    ble_devices: list[BLEDevice] | None = None,
     port_prober=None,
+    banner_prober=None,
+    gateway_auditor=None,
 ) -> CheckupReport:
     """Execute one explicit room privacy / hidden-camera checkup.
 
-    Optional ``lan_hosts``, ``wifi_aps``, ``onvif_devices``, and ``port_prober``
-    arguments allow deterministic offline testing without touching real sockets
-    or CoreWLAN.
+    Optional ``lan_hosts``, ``wifi_aps``, ``onvif_devices``, ``ble_devices``,
+    ``port_prober``, ``banner_prober``, and ``gateway_auditor`` arguments allow
+    deterministic offline testing without touching real sockets or CoreWLAN.
     """
     errors: list[str] = []
+    run_ble = include_ble or ble_devices is not None
+    run_gateway = include_gateway or gateway_auditor is not None
 
     async def _get_lan() -> tuple[list[LANHost], str | None]:
         if lan_hosts is not None:
@@ -668,27 +1057,54 @@ async def run_room_checkup(
             return list(wifi_aps), None
         return await asyncio.to_thread(_collect_wifi_aps)
 
-    (hosts, lan_err), onvif_list, (wifi_list, wifi_err) = await asyncio.gather(
-        _get_lan(),
-        _get_onvif(),
-        _get_wifi(),
+    async def _get_ble() -> tuple[list[BLEDevice], str | None]:
+        if not run_ble:
+            return [], None
+        if ble_devices is not None:
+            return list(ble_devices), None
+        return await _collect_ble_devices(ble_duration_s)
+
+    (hosts, lan_err), onvif_list, (wifi_list, wifi_err), (ble_list, ble_err) = (
+        await asyncio.gather(
+            _get_lan(),
+            _get_onvif(),
+            _get_wifi(),
+            _get_ble(),
+        )
     )
     if lan_err:
         errors.append(lan_err)
     if wifi_err:
         errors.append(wifi_err)
+    if ble_err:
+        errors.append(ble_err)
     onvif_by_ip = {c.ip: c for c in onvif_list}
 
     # Probe camera TCP ports only when explicitly enabled, bounded concurrency.
     open_ports_by_ip: dict[str, tuple[int, ...]] = {}
+    banners_by_ip: dict[str, tuple[str | None, str | None]] = {}
     if include_ports and hosts:
         sem = asyncio.Semaphore(_PORT_CONCURRENCY)
         prober = port_prober or probe_camera_ports
+        # Avoid live banner sockets during unit tests that inject a custom
+        # port_prober without a banner_prober.
+        b_prober = (
+            banner_prober
+            if banner_prober is not None
+            else (None if port_prober is not None else probe_host_banners)
+        )
 
-        async def _probe_host(ip: str) -> tuple[str, tuple[int, ...]]:
+        async def _probe_host(
+            ip: str,
+        ) -> tuple[str, tuple[int, ...], tuple[str | None, str | None]]:
             async with sem:
-                ports = await prober(ip)
-                return ip, tuple(ports)
+                ports = tuple(await prober(ip))
+                banners: tuple[str | None, str | None] = (None, None)
+                if ports and b_prober is not None:
+                    res = await b_prober(ip, ports)
+                    if isinstance(res, tuple) and len(res) == 2:
+                        banners = (res[0], res[1])
+                return ip, ports, banners
 
         targets = [
             h.ip
@@ -702,18 +1118,23 @@ async def run_room_checkup(
             )
             for item in probed:
                 if isinstance(item, tuple):
-                    ip, ports = item
+                    ip, ports, banners = item
                     if ports:
                         open_ports_by_ip[ip] = ports
+                    if banners[0] or banners[1]:
+                        banners_by_ip[ip] = banners
 
     lan_findings: list[CameraFinding] = []
     seen_ips: set[str] = set()
     for host in hosts:
         seen_ips.add(host.ip)
+        rtsp_b, http_b = banners_by_ip.get(host.ip, (None, None))
         finding = assess_lan_host_camera(
             host,
             open_ports=open_ports_by_ip.get(host.ip, ()),
             onvif=onvif_by_ip.get(host.ip),
+            rtsp_banner=rtsp_b,
+            http_banner=http_b,
         )
         if finding is not None:
             lan_findings.append(finding)
@@ -777,7 +1198,45 @@ async def run_room_checkup(
             )
         )
 
-    verdict = "findings" if (lan_findings or wifi_findings) else "clear"
+    ble_findings: list[BleSurveillanceFinding] = []
+    if run_ble:
+        for dev in ble_list:
+            bf = assess_ble_surveillance(dev)
+            if bf is not None:
+                ble_findings.append(bf)
+        ble_findings.sort(
+            key=lambda f: (
+                _rank_confidence(f.confidence),
+                -(f.rssi_dbm if f.rssi_dbm is not None else -120),
+            )
+        )
+
+    gateway_audit: GatewayAuditReport | None = None
+    if run_gateway:
+        gw_ip = next((h.ip for h in hosts if h.is_gateway and h.ip), None)
+        if gw_ip is None and lan_hosts is None:
+            try:
+                from .cli import _backend
+
+                conn = _backend.get_wifi_backend()().get_connection()
+                if conn is not None and conn.router_ip:
+                    gw_ip = conn.router_ip
+            except Exception:  # noqa: BLE001
+                gw_ip = None
+        auditor = gateway_auditor or run_gateway_audit
+        try:
+            gateway_audit = await auditor(gw_ip)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"Gateway audit unavailable: {exc}")
+
+    gw_has_findings = (
+        gateway_audit is not None and gateway_audit.verdict == "findings"
+    )
+    verdict = (
+        "findings"
+        if (lan_findings or wifi_findings or ble_findings or gw_has_findings)
+        else "clear"
+    )
     return CheckupReport(
         timestamp=datetime.now(timezone.utc),
         verdict=verdict,
@@ -790,6 +1249,11 @@ async def run_room_checkup(
         wifi_probed=include_wifi,
         errors=tuple(errors),
         limitations=PHYSICAL_LIMITATIONS,
+        ble_devices_scanned=len(ble_list),
+        ble_findings=tuple(ble_findings),
+        ble_probed=run_ble,
+        gateway_audit=gateway_audit,
+        gateway_probed=run_gateway,
     )
 
 
@@ -802,8 +1266,11 @@ def report_to_dict(report: CheckupReport) -> dict[str, Any]:
         "verdict": report.verdict,
         "lan_hosts_scanned": report.lan_hosts_scanned,
         "wifi_aps_scanned": report.wifi_aps_scanned,
+        "ble_devices_scanned": report.ble_devices_scanned,
         "ports_probed": report.ports_probed,
         "wifi_probed": report.wifi_probed,
+        "ble_probed": report.ble_probed,
+        "gateway_probed": report.gateway_probed,
         "onvif_devices": [
             {
                 "ip": c.ip,
@@ -849,6 +1316,19 @@ def report_to_dict(report: CheckupReport) -> dict[str, Any]:
             }
             for f in report.wifi_findings
         ],
+        "ble_findings": [
+            {
+                "identifier": f.identifier,
+                "category": f.category,
+                "label": f.label,
+                "vendor": f.vendor,
+                "rssi_dbm": f.rssi_dbm,
+                "confidence": f.confidence,
+                "reasons": list(f.reasons),
+            }
+            for f in report.ble_findings
+        ],
+        "gateway_audit": gateway_audit_to_dict(report.gateway_audit),
         "errors": list(report.errors),
         "limitations": list(report.limitations),
     }
