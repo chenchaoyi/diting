@@ -118,6 +118,7 @@ class RelayClient:
         self._flush_lock = threading.Lock()
         self._queue: deque[tuple[dict[str, Any], str | None, str | None]] = deque()
         self._silent_ids: set[int] = set()
+        self._critical_ids: set[int] = set()
         self._dropped = 0
         self._consecutive_failures = 0
         self._auth_rejected = False
@@ -182,14 +183,18 @@ class RelayClient:
         category: str | None = None,
         summary: str | None = None,
         silent: bool = False,
+        critical: bool = False,
     ) -> None:
         with self._lock:
             if len(self._queue) >= self._max:
                 evicted = self._queue.popleft()  # drop oldest — bounded, never silent
                 self._silent_ids.discard(id(evicted[0]))
+                self._critical_ids.discard(id(evicted[0]))
                 self._dropped += 1
             if silent:
                 self._silent_ids.add(id(envelope))
+            elif critical:
+                self._critical_ids.add(id(envelope))
             self._queue.append((envelope, category, summary))
 
     def delete_channel(self) -> bool:
@@ -267,6 +272,7 @@ class RelayClient:
         category: str | None,
         summary: str | None,
         silent: bool = False,
+        critical: bool = False,
     ) -> int:
         headers = {
             "authorization": f"Bearer {self._token}",
@@ -280,12 +286,14 @@ class RelayClient:
         # The cleartext summary rides as a `push` sibling of the envelope;
         # the relay strips it before storing and shows it on the doorbell.
         payload: dict[str, Any] = envelope
-        if not silent and (summary or category):
-            push: dict[str, str] = {}
+        if not silent and (summary or category or critical):
+            push: dict[str, Any] = {}
             if summary:
                 push["body"] = summary
             if category:
                 push["category"] = category
+            if critical:
+                push["critical"] = True
             payload = {**envelope, "push": push}
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         return self._transport(self._url(), headers, body)
@@ -339,13 +347,17 @@ class RelayClient:
                     break
                 head = self._queue[0]
                 is_silent = id(head[0]) in self._silent_ids
+                is_critical = id(head[0]) in self._critical_ids
             envelope, category, summary = head
-            status = self._post(envelope, category, summary, is_silent)
+            status = self._post(
+                envelope, category, summary, is_silent, is_critical
+            )
             if 200 <= status < 300:
                 with self._lock:
                     if self._queue and self._queue[0] is head:
                         self._queue.popleft()
                     self._silent_ids.discard(id(envelope))
+                    self._critical_ids.discard(id(envelope))
                     self._auth_rejected = False
                 sent += 1
             elif 400 <= status < 500 and status not in _RETRYABLE_CLIENT_ERRORS:
@@ -360,6 +372,7 @@ class RelayClient:
                     if self._queue and self._queue[0] is head:
                         self._queue.popleft()
                     self._silent_ids.discard(id(envelope))
+                    self._critical_ids.discard(id(envelope))
                     self._dropped += 1
             else:
                 if status in (401, 403):

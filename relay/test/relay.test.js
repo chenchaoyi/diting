@@ -585,7 +585,11 @@ describe("multi-device APNs, NSE mutable-content & silent header", () => {
       const req = new Request(`https://relay.test/v1/channel/${CH}`, {
         method: "POST",
         headers: { ...AUTH, "x-diting-category": "insight" },
-        body: JSON.stringify({ ...envelope(1), v: 2 }),
+        body: JSON.stringify({
+          ...envelope(1),
+          v: 2,
+          push: { category: "insight", critical: true },
+        }),
       });
       expect((await worker.fetch(req, pushEnv, ctx)).status).toBe(200);
       await waitOnExecutionContext(ctx);
@@ -597,6 +601,18 @@ describe("multi-device APNs, NSE mutable-content & silent header", () => {
         expect(item.body.seq).toBe(1);
         expect(item.body.ch).toBe(CH);
       }
+
+      // Non-critical insight must stay "active", not break Focus/Sleep as time-sensitive.
+      const ctx2 = createExecutionContext();
+      const req2 = new Request(`https://relay.test/v1/channel/${CH}`, {
+        method: "POST",
+        headers: { ...AUTH, "x-diting-category": "insight" },
+        body: JSON.stringify({ ...envelope(2), v: 2, push: { category: "insight" } }),
+      });
+      expect((await worker.fetch(req2, pushEnv, ctx2)).status).toBe(200);
+      await waitOnExecutionContext(ctx2);
+      expect(delivered).toHaveLength(3);
+      expect(delivered[2].body.aps["interruption-level"]).toBe("active");
 
       const remaining = await env.DB.prepare("SELECT token FROM push_devices WHERE channel=?")
         .bind(CH)
