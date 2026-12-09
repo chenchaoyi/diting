@@ -64,7 +64,7 @@ export function buildPushPayload(channel, category, detail, opts = {}) {
   if (category) data.c = category;
   if (Number.isInteger(opts.seq) && opts.seq >= 1) data.seq = opts.seq;
   const body = detail || (category ? `New ${category} activity` : "New activity");
-  const timeSensitive = Boolean(opts.critical) || category === "insight";
+  const timeSensitive = Boolean(opts.critical);
   return {
     aps: {
       alert: { title: "diting", body },

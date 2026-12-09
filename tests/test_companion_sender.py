@@ -750,3 +750,31 @@ def test_fetch_presence_none_on_bad_json():
         get_transport=lambda url, headers: b'{"ttl_s": 90}',
     )
     assert missing.fetch_presence() is None
+
+
+def test_sink_sets_push_critical_only_for_critical_insights():
+    posted: list[dict] = []
+
+    def tx(url, headers, body):
+        posted.append(json.loads(body.decode("utf-8")))
+        return 200
+
+    state = PairingState.generate("https://r.example")
+    client = RelayClient("https://r.example", state.channel, "tok", transport=tx)
+    sink = CompanionSink(state, client, PushPolicy(), monotonic=lambda: 100.0)
+
+    assert sink.offer({
+        "type": "insight",
+        "code": "evil_twin",
+        "severity": "critical",
+        "detail": {"ssid": "Home", "new_vendor": "Unknown"},
+    })
+    assert sink.offer({
+        "type": "insight",
+        "code": "band_steering",
+        "severity": "info",
+        "detail": {"roams": 3},
+    })
+    assert client.flush().sent == 2
+    assert posted[0]["push"].get("critical") is True
+    assert "critical" not in posted[1]["push"]

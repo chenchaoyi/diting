@@ -177,12 +177,17 @@ class CompanionSink:
         if silent:
             category = None
             summary = None
+            critical = False
         else:
             category = coarse_category(payload.get("type", ""))
             summary = (
                 push_summary(payload)
                 if self._effective_push_privacy() == PUSH_PRIVACY_SUMMARY
                 else None
+            )
+            critical = (
+                payload.get("type") == "insight"
+                and payload.get("severity") == "critical"
             )
         # Hold _lock across next_seq() + seal_event() + enqueue() so concurrent
         # callers (event loop + camera audit thread) enqueue strictly in
@@ -203,6 +208,7 @@ class CompanionSink:
                 category=category,
                 summary=summary,
                 silent=silent,
+                critical=critical,
             )
 
     def set_familiarity(self, store: Any) -> None:
