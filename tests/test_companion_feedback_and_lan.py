@@ -130,6 +130,20 @@ def test_apply_feedback_command_trusts_and_mutes(tmp_path):
     assert store.is_muted("alert:latency_spike", now=t0 + timedelta(hours=1))
     assert not store.is_muted("alert:latency_spike", now=t0 + timedelta(hours=3))
 
+    # Sending alert.mute with duration_s <= 0 clears an active mute immediately.
+    assert runtime.apply_feedback_command(
+        {"cmd": "alert.mute", "args": {"code": "latency_spike", "duration_s": 0}},
+        familiarity=store,
+        now=t0 + timedelta(minutes=10),
+    )
+    assert not store.is_muted("alert:latency_spike", now=t0 + timedelta(minutes=15))
+    # Clearing a non-muted rule is a safe no-op returning False.
+    assert not runtime.apply_feedback_command(
+        {"cmd": "alert.mute", "args": {"code": "latency_spike", "duration_s": 0}},
+        familiarity=store,
+        now=t0 + timedelta(minutes=20),
+    )
+
 
 def test_driver_dispatches_feedback_commands_with_replay_guard(tmp_path):
     st = PairingState.generate("https://r.example")

@@ -398,6 +398,23 @@ class FamiliarityStore:
                 rec.muted_until = until
                 rec.last_seen = ts
 
+    def unmute(self, key_or_code: str) -> bool:
+        """Clear any active mute window for ``key_or_code``.
+
+        Returns True if an active mute was cleared.
+        """
+        if not key_or_code:
+            return False
+        with self._lock:
+            rec = self._records.get(key_or_code)
+            if rec is None or not rec.muted_until:
+                return False
+            if rec.kind == "mute" and not rec.trusted and rec.total_sightings == 0:
+                del self._records[key_or_code]
+            else:
+                rec.muted_until = None
+            return True
+
     def is_muted(
         self,
         key_or_code: str | None,

@@ -16,3 +16,10 @@ Defines desktop-to-mobile companion sync push hints and APNs priority semantics 
 #### Scenario: Non-critical insight stays active
 - **WHEN** `CompanionSink` forwards an `insight` with `severity: "info"` (e.g. `band_steering`)
 - **THEN** `push.critical` is omitted and the APNs payload sets `interruption-level: "active"`
+
+### Requirement: Companion `alert.mute` with non-positive duration SHALL unmute active rules
+`apply_feedback_command()` SHALL clear any active mute for `alert:<code>` (and bare `<code>`) via `FamiliarityStore.unmute()` and flush state to disk when receiving an `alert.mute` command with `duration_s <= 0`.
+
+#### Scenario: Mobile unmutes a previously muted alert code
+- **WHEN** `apply_feedback_command()` receives `{"cmd": "alert.mute", "args": {"code": "latency_spike", "duration_s": 0}}` while `alert:latency_spike` is muted
+- **THEN** `FamiliarityStore.is_muted("alert:latency_spike")` immediately returns `False` and `apply_feedback_command()` returns `True`
