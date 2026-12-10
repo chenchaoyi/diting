@@ -231,13 +231,20 @@ def apply_feedback_command(
         code = args.get("code") or args.get("target")
         if not isinstance(code, str) or not code.strip():
             return False
+        clean_code = code.strip()
         raw_dur = args.get("duration_s", _DEFAULT_MUTE_S)
         try:
             dur = float(raw_dur)
         except (TypeError, ValueError):
             dur = _DEFAULT_MUTE_S
+        if dur <= 0:
+            changed_prefixed = familiarity.unmute(f"alert:{clean_code}")
+            changed_bare = familiarity.unmute(clean_code)
+            if changed_prefixed or changed_bare:
+                familiarity.flush(now)
+            return changed_prefixed or changed_bare
         dur = max(_MIN_MUTE_S, min(_MAX_MUTE_S, dur))
-        familiarity.mute(f"alert:{code.strip()}", duration_s=dur, now=now)
+        familiarity.mute(f"alert:{clean_code}", duration_s=dur, now=now)
         familiarity.flush(now)
         return True
     return False
