@@ -399,10 +399,10 @@ trap cleanup EXIT
 # the one macOS itself uses to pick the TCC prompt's lproj. Falling
 # open to `en` keeps the install path safe when `defaults` errors.
 detect_locale() {
-  local pref
+  local pref=""
   pref="$(defaults read -g AppleLanguages 2>/dev/null \
     | tr -d '(),"' \
-    | awk 'NF { print $1; exit }')"
+    | awk 'NF { print $1; exit }')" || true
   case "$pref" in
     zh*) echo "zh" ;;
     *)   echo "en" ;;

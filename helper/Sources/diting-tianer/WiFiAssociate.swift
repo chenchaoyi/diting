@@ -189,11 +189,11 @@ private func runAssociateOuter(args: [String]) -> Never {
             }
             let code = (obj["code"] as? String) ?? "unknown"
             switch code {
-            case "cancelled":
-                exit(5)
-            case "auth_failed":
-                exit(6)
             case "enterprise_unsupported":
+                exit(5)
+            case "cancelled":
+                exit(6)
+            case "auth_failed":
                 exit(7)
             case "ssid_not_found":
                 exit(8)

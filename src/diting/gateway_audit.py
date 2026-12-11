@@ -128,6 +128,12 @@ def is_lan_http_url(url: str) -> bool:
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
     try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is not None and not (1 <= port <= 65535):
+        return False
+    try:
         addr = ipaddress.ip_address(parsed.hostname)
     except ValueError:
         return False

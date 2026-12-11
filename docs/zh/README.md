@@ -107,10 +107,11 @@ Apple 的面板不会告诉你你连在哪台 AP；谛听会，而且按 `c` 一
   off-hours 活动，以及跨信号共现（丢包集中在到达繁忙的时段 →
   空口争用）—— 外加按小时 / 热力图 / 网络 / 每日趋势 / 主要贡献
   来源等图表。
-- **用 agent 或脚本驱动它。** `once`、`watch`、`analyze` 都接受
-  `--json`，输出干净的机器可读结果（即使 `--lang zh`，键也保持
-  稳定英文）；CLI 绝不打印 traceback，且退出码有明确约定。见
-  [给 agent / 脚本调用](#给-agent--脚本调用)。
+- **用 agent 或脚本驱动它。** `status`、`scan`、`analyze`、`replay`、
+  `troubleshoot`、`checkup`、`companion`、`setup`、`update`、`capabilities`
+  都接受 `--json`，输出干净的机器可读结果（即使 `--lang zh`，键也保持
+  稳定英文），`stream` 则输出规范 JSONL；CLI 绝不打印 traceback，且退出码
+  有明确约定。见 [给 agent / 脚本调用](#给-agent--脚本调用)。
 - **把数据交给 AI 聊天做更深的解读。**
   `diting analyze --for-llm` 写出**一个**自包含的 `.md`（分析师
   提示词 + 完整报告）并**复制到剪贴板** —— 打开任意 AI 聊天
@@ -383,7 +384,7 @@ uv run diting
 窗口，就能看到单会话报告看不出的模式：
 
 ```bash
-diting analyze 'diting-*.jsonl' --since 30d
+diting analyze diting-*.jsonl --since 30d
 ```
 
 …在每个会话块之后，只要这是一次长时段抓取（一份过夜的长日志
@@ -425,7 +426,7 @@ diting analyze 'diting-*.jsonl' --since 30d
 ### 把数据交给 AI 聊天做更深解读
 
 ```bash
-diting analyze 'diting-*.jsonl' --since 30d --for-llm
+diting analyze diting-*.jsonl --since 30d --for-llm
 ```
 
 写出**一个**自包含文件 —— `./diting-analysis-for-llm-<时间戳>.md`
@@ -463,7 +464,7 @@ diting analyze diting-20260608.jsonl --for-llm --raw
 要粘进公网 LLM 时加 `--anonymize`：
 
 ```bash
-diting analyze 'diting-*.jsonl' --since 30d --for-llm --anonymize
+diting analyze diting-*.jsonl --since 30d --for-llm --anonymize
 ```
 
 SSID / BSSID / RFC1918 IP / 主机名 / BLE 标识 / LAN MAC 全部
@@ -572,10 +573,11 @@ channel + 密钥并打印二维码；在 app 里扫一下即可。之后只要 `
 解密。
 
 - **默认加密。** 完整事件用 libsodium secretbox 封装，密钥只在二维码里
-  传递；中继（一个 Cloudflare Worker）只存转这份密文。为了让通知一眼可用，
-  推送还会附带一行明文摘要（如「蓝牙在附近：Magic Keyboard」）—— 在 Mac
-  上生成、手机展示，传输途中中继与 Apple 可见。它只点出 app 本就会显示的同
-  类低敏信息；结构化事件仍封在加密信封里。
+  传递；中继（一个 Cloudflare Worker）只存转这份密文。默认隐私模式
+  （`DITING_COMPANION_PUSH_PRIVACY=opaque`）下，APNs 通知仅携带不含具体
+  内容的粗粒度类别，由手机本地的 Notification Service Extension 解密展示
+  详情。仅当你显式设置 `DITING_COMPANION_PUSH_PRIVACY=summary` 时，推送才会
+  附带一行明文摘要（传输途中中继与 Apple 可见）；结构化事件始终封在加密信封里。
 - **默认关闭。** 配对前不会有任何数据离开 Mac。`diting companion
   unpair` 停止转发；`DITING_COMPANION=0`（或 `--no-companion` 标志，例如自测时
   不想骚扰手机）可在不解除配对的情况下禁用转发。配对后 TUI 标题栏会显示

@@ -136,16 +136,17 @@ def _usage() -> str:
         "  replay        replay a recorded JSONL log chronologically  [--json]\n"
         "  troubleshoot  scenario-guided diagnostics (zoom / slow / roam)  [--json]\n"
         "  checkup       room privacy, BLE tracker & gateway security audit  [--json]\n"
-        "  companion     manage diting-mobile pairing (pair / status / unpair)\n"
-        "  capture       manage a detached named long watch\n"
+        "  companion     manage diting-mobile pairing (pair / status / unpair / camera)  [--json]\n"
+        "  capture       manage a detached named long watch  [--json]\n"
         "                  actions: start / list / status / stop / tail\n"
         "  setup         drive + verify the macOS TCC permission grants  [--json]\n"
         "  update        check for / install the latest release  [--check --json]\n"
         "  capabilities  machine-readable manifest of the CLI surface  [--json]\n"
         "\n"
-        "Automation: status / scan / analyze / setup / update / capabilities\n"
-        "accept --json for machine-readable output (JSON keys are stable English;\n"
-        "chrome goes to stderr); stream / capture emit canonical JSONL. Run\n"
+        "Automation: status / scan / analyze / replay / troubleshoot / checkup /\n"
+        "companion / capture / setup / update / capabilities accept --json for\n"
+        "machine-readable output (JSON keys are stable English; chrome goes to\n"
+        "stderr); stream / capture emit canonical JSONL. Run\n"
         "`diting capabilities --json` to discover the full surface. Exit codes:\n"
         "0 ok · 1 runtime error (incl. status when not associated) · 2 usage error.\n"
         "Deprecated aliases: once → status · watch → stream · monitor → stream\n"
@@ -274,7 +275,7 @@ _COMMANDS: list[dict] = [
             {"name": "--duration", "type": "seconds", "default": "300", "repeatable": False,
              "help": "sampling window in seconds (minimum 10)"},
         ],
-        "exit_codes": {"0": "baseline saved or cancelled", "2": "usage error"},
+        "exit_codes": {"0": "baseline saved", "2": "usage error", "130": "cancelled (Ctrl+C)"},
         "examples": ["diting calibrate --duration 120"],
     },
     {
@@ -359,14 +360,16 @@ _COMMANDS: list[dict] = [
     },
     {
         "name": "companion",
-        "summary": "manage diting-mobile pairing (pair / status / unpair)",
+        "summary": "manage diting-mobile pairing (pair / status / unpair / camera)",
         "output": "text",
         "flags": [
             {"name": "--relay", "type": "string", "default": None, "repeatable": False,
              "help": "relay URL for `companion pair` (env: DITING_COMPANION_RELAY)"},
+            {"name": "--json", "type": "bool", "default": False, "repeatable": False,
+             "help": "emit structured JSON for `companion status` / `companion camera`"},
         ],
-        "exit_codes": {"0": "ok", "2": "unknown action"},
-        "examples": ["diting companion pair", "diting companion status"],
+        "exit_codes": {"0": "ok", "1": "runtime / relay / helper error", "2": "unknown action"},
+        "examples": ["diting companion pair", "diting companion status --json"],
     },
     {
         "name": "capture",

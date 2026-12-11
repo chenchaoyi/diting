@@ -509,3 +509,10 @@ When active discovery is armed on `LANInventoryPoller`, the poller SHALL launch 
 #### Scenario: SSDP overlaps with ICMP sweep and named hosts skip reverse DNS
 - **WHEN** `LANInventoryPoller` executes an active-probe sweep containing a host already named via Bonjour
 - **THEN** SSDP M-SEARCH begins before the ICMP ping sweep finishes and reverse DNS is only queried for unnamed hosts
+
+### Requirement: LAN Inventory Poller SSDP Timeout Forwarding
+`LANInventoryPoller` SHALL invoke `lan_probes.probe_ssdp(listen_s=self._ssdp_timeout_s)` whenever a custom SSDP listen window is configured so SSDP/UPnP discovery stays active for short checkup runs.
+
+#### Scenario: Custom SSDP listen duration during room checkup
+- **WHEN** `LANInventoryPoller` runs with `ssdp_timeout_s=1.5`
+- **THEN** `lan_probes.probe_ssdp` is called with `listen_s=1.5` without raising `TypeError`

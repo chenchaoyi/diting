@@ -6990,6 +6990,11 @@ class DitingApp(App):
             sink = _companion_runtime.build_sink()
         except Exception:
             sink = None
+        self._apply_companion_sink(sink)
+
+    def _apply_companion_sink(self, sink) -> None:
+        """Attach ``sink`` (or detach when ``None``) and sync timers, logger
+        observer, camera driver, and subtitle."""
         old_sink = self._companion_sink
         self._companion_sink = sink
         if old_sink is not None and old_sink is not sink:
@@ -7042,7 +7047,8 @@ class DitingApp(App):
         elif self._camera_timer is not None:
             self._camera_timer.stop()
             self._camera_timer = None
-        self.sub_title = self._build_subtitle()
+        if self.is_mounted:
+            self.sub_title = self._build_subtitle()
 
     def _is_companion_revoked(self, sink) -> bool:
         if getattr(sink, "is_unpaired", None) and sink.is_unpaired():

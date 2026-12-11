@@ -39,8 +39,8 @@ def test_lan_sweep_overlaps_ssdp_and_skips_rdns_for_named_hosts(monkeypatch):
         events.append("sweep_end")
         return {"192.168.1.1": (True, 1.2, 64), "192.168.1.10": (True, 2.0, 64)}
 
-    async def fake_ssdp(*, timeout_s=3.0):
-        events.append(f"ssdp_start:{timeout_s}")
+    async def fake_ssdp(*, listen_s=3.0):
+        events.append(f"ssdp_start:{listen_s}")
         await asyncio.sleep(0.02)
         events.append("ssdp_end")
         return {}

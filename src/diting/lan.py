@@ -888,7 +888,7 @@ class LANInventoryPoller:
                 try:
                     if self._ssdp_timeout_s == 3.0:
                         return await _lp.probe_ssdp()
-                    return await _lp.probe_ssdp(timeout_s=self._ssdp_timeout_s)
+                    return await _lp.probe_ssdp(listen_s=self._ssdp_timeout_s)
                 except Exception:
                     return {}
 
@@ -1354,7 +1354,7 @@ class LANInventoryPoller:
                 elif self._ssdp_timeout_s == 3.0:
                     results = await _lp.probe_ssdp()
                 else:
-                    results = await _lp.probe_ssdp(timeout_s=self._ssdp_timeout_s)
+                    results = await _lp.probe_ssdp(listen_s=self._ssdp_timeout_s)
             except Exception:
                 return {}
             if not self._upnp_fetch_enabled:
