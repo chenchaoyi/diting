@@ -53,6 +53,27 @@ def decoded_keys() -> set[str]:
     return set(_REGISTRY)
 
 
+def decode_txt_with_keys(txt: dict[str, str]) -> tuple[list[tuple[str, str]], set[str]]:
+    """Decode every recognised TXT key in ``txt`` and also return the exact
+    set of raw TXT keys that produced a decoded entry (keys whose decoder
+    abstained are excluded so callers can still render them in the raw table)."""
+    out: list[tuple[str, str]] = []
+    consumed: set[str] = set()
+    for key, decoder in _REGISTRY.items():
+        raw = txt.get(key)
+        if raw is None:
+            continue
+        try:
+            result = decoder(raw)
+        except Exception:
+            continue
+        if result is None:
+            continue
+        out.append(result)
+        consumed.add(key)
+    return out, consumed
+
+
 def decode_txt(txt: dict[str, str]) -> list[tuple[str, str]]:
     """Decode every recognised TXT key in ``txt``.
 
@@ -61,22 +82,7 @@ def decode_txt(txt: dict[str, str]) -> list[tuple[str, str]]:
     deterministic across runs. Keys absent from the registry are
     skipped (the modal renders them in the raw table instead).
     """
-    out: list[tuple[str, str]] = []
-    for key, decoder in _REGISTRY.items():
-        raw = txt.get(key)
-        if raw is None:
-            continue
-        try:
-            result = decoder(raw)
-        except Exception:
-            # Decoder safety net. Decoders SHOULD abstain on bad
-            # input rather than raise; this is the last line of
-            # defence so a broken decoder can never break the
-            # modal render.
-            continue
-        if result is None:
-            continue
-        out.append(result)
+    out, _consumed = decode_txt_with_keys(txt)
     return out
 
 

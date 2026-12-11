@@ -187,6 +187,7 @@ class EventLogger:
         # to-BSSID changes go through emit_roam instead.
         self._last_assoc_bssid: str | None | object = _UNSET
         self._io_failed: bool = False
+        self._closed: bool = False
         # Session-meta is written exactly once, on first call. The
         # idempotency flag lets callers ask for it unconditionally
         # without double-writing if the codepath fires twice.
@@ -294,7 +295,7 @@ class EventLogger:
         intentionally narrow: hostname is in (anonymizable downstream);
         BSSID is NOT (could doxx physical location).
         """
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         if self._session_meta_written:
             return
@@ -346,7 +347,7 @@ class EventLogger:
         logger free of inventory/network dependencies). Included
         verbatim in the associated-state payload when supplied.
         """
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         if now is None:
             now = datetime.now(timezone.utc)
@@ -418,7 +419,7 @@ class EventLogger:
         that already produce the event dataclass and want their
         own state-machine; the connection-update path above is
         what wifi consumers should normally use."""
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         self._emit({
             "ts": _iso(event.timestamp),
@@ -464,7 +465,7 @@ class EventLogger:
                 "ap",
                 event.timestamp,
             )
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
@@ -503,7 +504,7 @@ class EventLogger:
         self._emit(payload)
 
     def emit_rf_stir(self, event: RFStirEvent) -> None:
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
@@ -523,7 +524,7 @@ class EventLogger:
         self._emit(payload)
 
     def emit_latency_spike(self, event: LatencySpikeEvent) -> None:
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         self._emit({
             "ts": _iso(event.timestamp),
@@ -535,7 +536,7 @@ class EventLogger:
         })
 
     def emit_loss_burst(self, event: LossBurstEvent) -> None:
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         self._emit({
             "ts": _iso(event.timestamp),
@@ -552,7 +553,7 @@ class EventLogger:
         so downstream readers can split per-network statistics
         cleanly.
         """
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
@@ -593,7 +594,7 @@ class EventLogger:
         fam = event.familiarity
         if fam is None:
             fam = self._classify_seen(key, "ble", event.timestamp)
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
@@ -632,7 +633,7 @@ class EventLogger:
             vendor=event.vendor,
         )
         self._observe_left(key, event.seen_for_seconds)
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
@@ -670,7 +671,7 @@ class EventLogger:
                 "bonjour",
                 event.timestamp,
             )
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
@@ -696,7 +697,7 @@ class EventLogger:
             ),
             event.seen_for_seconds,
         )
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
@@ -718,7 +719,7 @@ class EventLogger:
         fam = event.familiarity
         if fam is None:
             fam = self._classify_seen(key, "lan", event.timestamp)
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
@@ -743,7 +744,7 @@ class EventLogger:
     def emit_lan_host_left(self, event: LANHostLeftEvent) -> None:
         key = familiarity_key("lan", mac=event.mac)
         self._observe_left(key, event.seen_for_seconds)
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
@@ -771,7 +772,7 @@ class EventLogger:
     def emit_lan_host_dhcp_rotation(
         self, event: LANHostDHCPRotationEvent,
     ) -> None:
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         key = familiarity_key("lan", mac=event.mac)
         payload: dict[str, Any] = {
@@ -799,7 +800,7 @@ class EventLogger:
         LAN active-probe in public scene. See proposal D3 / D12 in
         `openspec/changes/expand-lan-identification/design.md`.
         """
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
@@ -820,7 +821,7 @@ class EventLogger:
         ``{"type":"insight","code":…,"severity":…,"detail":{…}}``. The key is
         omitted when ``detail`` is empty. Salience is stamped from severity by
         ``_emit`` like any event."""
-        if self._sink is None and not self._observers:
+        if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
@@ -898,10 +899,18 @@ class EventLogger:
 
     # ---------- lifecycle ----------
 
+    def _can_write_file(self) -> bool:
+        """True if this logger has an open sink OR owns a file path that can
+        be lazily reopened after a transient rotation error."""
+        return self._sink is not None or (
+            not self._closed and self._path is not None and self._owns_sink
+        )
+
     def close(self) -> None:
         """Flush and close a file sink. Stdout / no-op are left
         alone. Idempotent — safe to call from multiple teardown
         paths in the TUI."""
+        self._closed = True
         sink = self._sink
         if sink is not None and self._owns_sink:
             try:
@@ -929,7 +938,7 @@ class EventLogger:
                 observer(dict(payload))
             except Exception:  # an observer must never break logging
                 pass
-        if self._sink is not None:
+        if self._can_write_file():
             self._write(payload)
 
     def _emit_local(self, payload: dict[str, Any]) -> None:
@@ -937,7 +946,7 @@ class EventLogger:
         fan-out (companion / insight taps) and salience stamping. For event
         types that exist only in the local log (`link_sample`, `scan_summary`)
         and must never reach the versioned companion wire."""
-        if self._sink is not None:
+        if self._can_write_file():
             self._write(payload)
 
     def emit_link_sample(
@@ -950,7 +959,7 @@ class EventLogger:
         """Throttled periodic quality sample while associated (capture-sampling).
         Local-only. Drops calls that arrive before `interval_s` elapses, so a
         per-poll caller yields at most one sample per cadence window."""
-        if self._sink is None:
+        if not self._can_write_file():
             return
         if conn is None or conn.bssid is None:
             return
@@ -982,7 +991,7 @@ class EventLogger:
         """Throttled per-scan neighborhood summary (capture-sampling).
         Local-only. `co_channel_count` is null when not associated / channel
         unknown."""
-        if self._sink is None:
+        if not self._can_write_file():
             return
         if now is None:
             now = datetime.now(timezone.utc)
@@ -1041,7 +1050,7 @@ class EventLogger:
     def _write(self, payload: dict[str, Any]) -> None:
         sink = self._sink
         if sink is None:
-            if self._path is not None and self._owns_sink:
+            if not self._closed and self._path is not None and self._owns_sink:
                 try:
                     sink = open_private_append(self._path, mode=0o600)
                     self._sink = sink

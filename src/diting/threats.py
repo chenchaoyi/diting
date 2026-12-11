@@ -92,6 +92,7 @@ class ThreatEngine:
         # follows_you: location epoch + the epochs each unfamiliar device spans.
         self._epoch = 0
         self._device_epochs: dict[str, set[int]] = {}
+        self._device_meta: dict[str, dict[str, str]] = {}
         self._follows_alerted_count: dict[str, int] = {}
         self._last_fired: dict[tuple[str, str], datetime] = {}
 
@@ -146,7 +147,7 @@ class ThreatEngine:
             if payload.get("familiarity") in _UNFAMILIAR:
                 ident = payload.get("stable_id") or payload.get("identifier")
                 if isinstance(ident, str) and ident:
-                    self._track_device(ident)
+                    self._track_device(ident, payload)
 
     def _note_association(
         self, ssid: Any, bssid: Any, vendor: Any,
@@ -196,7 +197,9 @@ class ThreatEngine:
         if baseline is None or rank > baseline[0]:
             self._ssid_security[ssid] = (rank, str(security))
 
-    def _track_device(self, ident: str) -> None:
+    def _track_device(
+        self, ident: str, payload: dict[str, Any] | None = None,
+    ) -> None:
         epochs = self._device_epochs.pop(ident, None)
         if epochs is None:
             if len(self._device_epochs) >= _MAX_TRACKED_DEVICES:
@@ -204,12 +207,19 @@ class ThreatEngine:
                 # its cooldown/alert bookkeeping so memory stays bounded.
                 oldest = next(iter(self._device_epochs))
                 self._device_epochs.pop(oldest, None)
+                self._device_meta.pop(oldest, None)
                 self._follows_alerted_count.pop(oldest, None)
                 self._last_fired.pop(("follows_you", oldest), None)
             epochs = set()
         epochs.add(self._epoch)
         # Re-insert at tail so active devices are LRU-refreshed.
         self._device_epochs[ident] = epochs
+        if payload:
+            meta = self._device_meta.setdefault(ident, {})
+            for field in ("name", "vendor", "device_type"):
+                val = payload.get(field)
+                if isinstance(val, str) and val.strip():
+                    meta[field] = val.strip()
 
     # ---------- evaluate ----------
 
@@ -242,10 +252,16 @@ class ThreatEngine:
                 and len(epochs) > self._follows_alerted_count.get(ident, 0)
             ):
                 before = len(out)
-                self._maybe(out, now, "follows_you", "critical", {
+                detail: dict[str, Any] = {
                     "identifier": ident,
                     "locations": len(epochs),
-                }, ident)
+                }
+                meta = self._device_meta.get(ident)
+                if meta:
+                    for field in ("name", "vendor", "device_type"):
+                        if field in meta:
+                            detail[field] = meta[field]
+                self._maybe(out, now, "follows_you", "critical", detail, ident)
                 if len(out) > before:
                     self._follows_alerted_count[ident] = len(epochs)
 

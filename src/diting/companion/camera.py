@@ -126,6 +126,7 @@ class CameraSessionDriver:
         self._last_seen: datetime | None = None
         self._seen_ids: dict[str, datetime] = {}
         self._frame_seq = 0
+        self._active_args: dict[str, Any] = {}
         self._stream: _Stream | None = None
         self._pump: threading.Thread | None = None
 
@@ -210,13 +211,16 @@ class CameraSessionDriver:
         if name == "camera.start":
             if self._camera_allowed is not None and not self._camera_allowed():
                 return
+            start_args = _clamp_start_args(cmd.get("args"))
             pump_alive = self._pump is not None and self._pump.is_alive()
-            if self._active and pump_alive:
+            if self._active and pump_alive and start_args == self._active_args:
                 self._last_seen = now
             else:
                 if self._active:
-                    self._stop("stream ended")
-                self._start(now, _clamp_start_args(cmd.get("args")))
+                    self._stop(
+                        "preset changed" if pump_alive else "stream ended"
+                    )
+                self._start(now, start_args)
         elif name == "camera.keepalive":
             if self._active:
                 self._last_seen = now
@@ -235,6 +239,7 @@ class CameraSessionDriver:
         self._active = True
         self._last_seen = now
         self._frame_seq = 0
+        self._active_args = dict(start_args)
         self._stream = stream
         self._pump = threading.Thread(
             target=self._run_pump, args=(stream,), name="camera-pump", daemon=True

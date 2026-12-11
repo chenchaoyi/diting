@@ -305,3 +305,10 @@ When a `FamiliarityStore` is attached, BLE and LAN events whose entity yields a 
 #### Scenario: Rotating BLE UUIDs share one opaque `stable_id`
 - **WHEN** the same physical BLE device is logged under two different rotating UUIDs with a wired `FamiliarityStore`
 - **THEN** both `ble_device_seen` JSONL lines carry the identical `sid:ble:<hex>` `stable_id` without exposing the raw manufacturer payload
+
+### Requirement: EventLogger recovers file writes after a transient rotation error
+If `EventLogger` closes its file sink during rotation and reopening the rotated path raises a transient `OSError`, subsequent emitted events SHALL attempt lazy reopen of the owned file path (until `close()` is explicitly called) rather than permanently disabling disk logging for the remainder of the session.
+
+#### Scenario: Transient rotation failure recovers on next write
+- **WHEN** log rotation fails once to reopen the log file with `OSError` and a subsequent event is emitted once the filesystem error clears
+- **THEN** `EventLogger` reopens the file and persists the subsequent event

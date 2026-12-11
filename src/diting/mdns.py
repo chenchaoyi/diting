@@ -454,11 +454,23 @@ class BonjourPoller:
             return
         self._zc = zc
         listener = _Listener(self)
-        self._browser = ServiceBrowser(
-            self._zc,
+        browser = ServiceBrowser(
+            zc,
             list(_SERVICE_CATEGORIES.keys()),
             listener=listener,
         )
+        if self._stopped:
+            try:
+                browser.cancel()
+            except Exception:
+                pass
+            try:
+                zc.close()
+            except Exception:
+                pass
+            self._zc = None
+            return
+        self._browser = browser
 
     def _on_callback(
         self, zc: Zeroconf, type_: str, name: str, op: str,
@@ -521,6 +533,10 @@ class BonjourPoller:
         port = info.port
         category = service_category(type_)
         existing = self._state.get(key)
+        # Active keepalive probes must never resurrect a service that was
+        # removed or TTL-expired while async_request was in flight.
+        if op == "probe" and existing is None:
+            return
         # Build a candidate so vendor resolution sees the latest data.
         candidate = BonjourDevice(
             service_type=type_,
@@ -577,7 +593,7 @@ class BonjourPoller:
             if len(self._probe_tasks) >= 32:
                 break
             task = self._loop.create_task(
-                self._apply_callback("update", type_, name),
+                self._apply_callback("probe", type_, name),
                 name=f"mdns-active-probe-{name[:32]}",
             )
             self._probe_tasks.add(task)
@@ -625,11 +641,11 @@ class BonjourPoller:
         for key in stale:
             evicted = self._state.pop(key, None)
             if evicted is not None:
-                type_, name = key
+                type_, _raw_name = key
                 self._pending_transitions.append(BonjourServiceLeftEvent(
                     timestamp=now,
                     service_type=type_,
-                    name=name,
+                    name=evicted.name,
                     host=_strip_local_dot(evicted.host),
                     category=evicted.category,
                     vendor=evicted.vendor,

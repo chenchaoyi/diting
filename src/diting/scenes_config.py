@@ -103,14 +103,14 @@ def load_scenes_registry(path: Path | None = None) -> SceneRegistry:
     → stderr warning + skip just that entry. NEVER raises.
     """
     p = path or resolve_scenes_path()
-    if not p.exists():
+    if not p.is_file():
         return SceneRegistry()
     try:
-        with p.open() as f:
+        with p.open(encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
         print(
-            f"warning: {p}: scenes.yaml is not parseable YAML ({exc}); "
+            f"warning: {p}: scenes.yaml is not readable/parseable YAML ({exc}); "
             f"ignoring file",
             file=sys.stderr,
         )

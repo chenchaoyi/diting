@@ -1058,9 +1058,9 @@ def _baseline_table(rows: list[APBaseline]) -> Text:
         base = g["baseline_sigma"]
         stirring = (
             cur is not None
-            and cur >= 5.0
+            and cur >= DEFAULT_SPIKE_MIN_DB
             and base is not None
-            and cur > base * 3.0
+            and cur > base * DEFAULT_SPIKE_RATIO
         )
         status = t("stirring") if stirring else t("stable")
         status_style = "yellow" if stirring else "green"
@@ -1654,7 +1654,7 @@ class BonjourPanel(BaseListPanel):
 # the same indent as old rows so the columns stay aligned.
 _COL_LAN_CHIP = 7   # "[new]  " or 7 spaces; ZH is 5 cells, padded.
 _COL_LAN_STAR = 2   # "★ " for self/gateway, "  " otherwise.
-_COL_LAN_CLASS = 8
+_COL_LAN_CLASS = 10
 _COL_LAN_VENDOR = 18
 _COL_LAN_NAME = 22
 _COL_LAN_IP = 15
@@ -2281,7 +2281,7 @@ def _format_bonjour_service_seen_event(event: BonjourServiceSeenEvent) -> Text:
     line.append(f"{_ev_ts(event)}  ", style="dim")
     line.append(t("[BJ]") + "  ", style="bold green")
     line.append(t("service seen: "), style="white")
-    cat = event.category or t("(unknown)")
+    cat = t(event.category) if event.category else t("(unknown)")
     host = event.host or t("(anonymous)")
     line.append(f"{cat}  ·  {host}", style="white")
     return line
@@ -2292,7 +2292,7 @@ def _format_bonjour_service_left_event(event: BonjourServiceLeftEvent) -> Text:
     line.append(f"{_ev_ts(event)}  ", style="dim")
     line.append(t("[BJ]") + "  ", style="green")
     line.append(t("service left: "), style="white")
-    cat = event.category or t("(unknown)")
+    cat = t(event.category) if event.category else t("(unknown)")
     host = event.host or t("(anonymous)")
     duration = _format_duration_short(event.seen_for_seconds)
     line.append(f"{cat}  ·  {host}  ·  {duration}", style="dim")
@@ -4239,7 +4239,7 @@ class BLEDetailScreen(ModalScreen):
 
     def _label(self, out: Text, name: str, value: str | None,
                *, label_w: int = 14, dim_when_empty: bool = True) -> None:
-        out.append("  " + pad_cells(name, label_w), style="dim")
+        out.append("  " + pad_cells(name, label_w) + "  ", style="dim")
         if value is None or value == "":
             out.append(t("—") + "\n", style="dim italic")
         elif dim_when_empty and value in {t("(unknown)"), t("(anonymous)"), "—"}:
@@ -4368,7 +4368,8 @@ class BLEDetailScreen(ModalScreen):
         self._heading(out, t("Services") + f"  ({len(d.services)})")
         for s in d.services:
             short = s.split("-")[0].upper() if "-" in s else s.upper()
-            cat = service_category(s) or "?"
+            raw_cat = service_category(s)
+            cat = t(raw_cat) if raw_cat else "?"
             out.append(f"  {pad_cells(short, 10)}  {cat}\n", style="white")
 
     def _section_extra_uuids(self, out: Text) -> None:
@@ -4441,7 +4442,8 @@ class BLEDetailScreen(ModalScreen):
         self._heading(out, t("Service data") + f"  ({len(d.service_data)})")
         for uuid, hex_blob in d.service_data:
             short = uuid.split("-")[0].upper() if "-" in uuid else uuid.upper()
-            cat = service_category(uuid) or t("(uncategorised)")
+            raw_cat = service_category(uuid)
+            cat = t(raw_cat) if raw_cat else t("(uncategorised)")
             byte_count = len(hex_blob) // 2
             out.append(
                 f"  {short}  ·  {cat}  ·  {byte_count} {t('bytes')}\n",
@@ -4800,7 +4802,7 @@ class WifiDetailScreen(ModalScreen):
 
     def _label(self, out: Text, name: str, value: str | None,
                *, label_w: int = 16) -> None:
-        out.append("  " + pad_cells(name, label_w), style="dim")
+        out.append("  " + pad_cells(name, label_w) + "  ", style="dim")
         if value is None or value == "":
             out.append(t("—") + "\n", style="dim italic")
         elif value in {t("(unknown)"), t("(hidden)"), "—"}:
@@ -4877,7 +4879,7 @@ class WifiDetailScreen(ModalScreen):
         self._heading(out, t("Radio"))
         self._label(out, t("channel"),
                     str(r.channel) if r.channel is not None else None)
-        band = band_label(r.channel)
+        band = _band_bucket(r)
         self._label(out, t("band"), band)
         self._label(out, t("channel width"),
                     f"{r.channel_width_mhz} MHz"
@@ -4946,7 +4948,7 @@ class WifiDetailScreen(ModalScreen):
         lo, hi = min(rssis), max(rssis)
         self._label(
             out, t("history"),
-            f"{sparkline}  {lo}..{hi} dBm  ({len(samples)} samples)",
+            f"{sparkline}  {lo}..{hi} dBm  ({t('{n} samples', n=len(samples))})",
         )
         # σ baseline + label: reuse the env monitor's per-AP baseline
         # so the modal agrees with the diagnostics panel.
@@ -4993,7 +4995,7 @@ class WifiDetailScreen(ModalScreen):
     def _section_siblings(self, out: Text) -> None:
         self._heading(out, t("Same physical AP"))
         for r in self._siblings():
-            band = band_label(r.channel) or "?"
+            band = _band_bucket(r) or "?"
             rssi = f"{r.rssi_dbm} dBm" if r.rssi_dbm is not None else "—"
             self._label(
                 out,
@@ -5025,7 +5027,7 @@ class WifiDetailScreen(ModalScreen):
     def _section_roam_history(self, out: Text) -> None:
         self._heading(out, t("Roam history"))
         for ev in self._roam_history_events():
-            ts = ev.timestamp.strftime("%H:%M:%S")
+            ts = _ev_ts(ev)
             tag = (
                 t("[same-AP]")
                 if self._inv.is_same_ap(ev.previous_bssid, ev.new_bssid)
@@ -5061,7 +5063,7 @@ class WifiDetailScreen(ModalScreen):
             return
         candidate, delta_db = rec
         self._heading(out, t("Recommendation"))
-        band = band_label(candidate.channel) or "?"
+        band = _band_bucket(candidate) or "?"
         self._label(
             out, t("better candidate"),
             t(
@@ -5237,7 +5239,7 @@ class BonjourDetailScreen(ModalScreen):
 
     def _label(self, out: Text, name: str, value: str | None,
                *, label_w: int = 16) -> None:
-        out.append("  " + pad_cells(name, label_w), style="dim")
+        out.append("  " + pad_cells(name, label_w) + "  ", style="dim")
         if value is None or value == "":
             out.append(t("—") + "\n", style="dim italic")
         else:
@@ -5512,13 +5514,12 @@ class BonjourDetailScreen(ModalScreen):
         # deviceid / …) come out first as named friendly fields. The
         # decoded set lives in `mdns_txt_decoders.py`; each decoder
         # abstains rather than raises on malformed input.
-        from ..mdns_txt_decoders import decode_txt, decoded_keys
-        decoded = decode_txt(d.txt)
+        from ..mdns_txt_decoders import decode_txt_with_keys
+        decoded, skip = decode_txt_with_keys(d.txt)
         if decoded:
             for label, value in decoded:
                 self._label(out, label, value, label_w=20)
             out.append("\n")
-        skip = decoded_keys() if decoded else set()
         # Raw — every TXT key the decoder set didn't claim, sorted
         # alphabetically. Decoded keys are deliberately omitted here
         # so the user doesn't see the same data twice.
@@ -6274,6 +6275,7 @@ class CompanionScreen(ModalScreen):
         self._presence: dict[str, Any] | None = None
         self._presence_errored = False
         self._presence_inflight = False
+        self._presence_gen = 0
         self._presence_timer = None
         self._camera_busy = False
         self._camera_status = ""  # transient result line after a toggle
@@ -6334,19 +6336,23 @@ class CompanionScreen(ModalScreen):
         if os.environ.get("DITING_COMPANION") == "0":
             return
         self._presence_inflight = True
+        poll_gen = self._presence_gen
         try:
             st = cstate.load_state()
             if st is None:
-                self._presence = None
-                self._presence_errored = False
-                if self.is_mounted:
-                    self._render_presence()
+                if poll_gen == self._presence_gen:
+                    self._presence = None
+                    self._presence_errored = False
+                    if self.is_mounted:
+                        self._render_presence()
                 return
             try:
                 client = RelayClient(st.relay_url, st.channel, st.relay_token())
                 result = await run_daemon(client.fetch_presence)
             except Exception:
                 result = None
+            if poll_gen != self._presence_gen:
+                return
             if result is None:
                 self._presence_errored = True
             else:
@@ -6400,7 +6406,16 @@ class CompanionScreen(ModalScreen):
         from ..companion import DEFAULT_RELAY_URL
         from ..companion import runtime as cruntime
         from ..companion import state as cstate
+        from ..companion.protocol.errors import ProtocolError
 
+        relay = os.environ.get("DITING_COMPANION_RELAY") or DEFAULT_RELAY_URL
+        try:
+            fresh = cstate.PairingState.generate(relay)
+            fresh.qr_uri()  # validate relay URL before deleting old channel
+        except (ProtocolError, ValueError) as exc:
+            self._camera_status = str(exc)
+            self._refresh()
+            return
         existing = cstate.load_state()
         if existing is not None:
             self.app.run_worker(
@@ -6408,11 +6423,11 @@ class CompanionScreen(ModalScreen):
                 exclusive=False,
                 name="companion-delete-channel",
             )
-        relay = os.environ.get("DITING_COMPANION_RELAY") or DEFAULT_RELAY_URL
-        cstate.PairingState.generate(relay).save()
+        fresh.save()
         self.app._reload_companion()  # type: ignore[attr-defined]
-        # New channel → the old count is meaningless; reset to "checking…"
-        # and let the next poll resolve against the new channel.
+        # New channel → invalidate any in-flight presence poll for the old
+        # channel, reset to "checking…", and let the next poll resolve it.
+        self._presence_gen += 1
         self._presence = None
         self._presence_errored = False
         self._refresh()
@@ -7415,16 +7430,20 @@ class DitingApp(App):
                 async for sample in poller.events():
                     if self._paused:
                         continue
-                    # Detect a gateway change between samples. If
-                    # the live connection now reports a different
-                    # router_ip, stop this poller, fall through to
-                    # the outer loop, and let it build a fresh one.
+                    # Detect a Wi-Fi disconnect OR gateway change between
+                    # samples. Stopping on disconnect avoids an endless
+                    # stream of false 100% [LOSS] alerts against the old
+                    # router IP while offline.
                     live_gw = (
                         self._latest_connection.router_ip
                         if self._latest_connection is not None else None
                     )
-                    if live_gw and live_gw != current_gw:
+                    if not live_gw or live_gw != current_gw:
                         poller.stop()
+                        if not live_gw:
+                            self._latency_gw_agg = None
+                            self._latency_wan_agg = None
+                            self._refresh_environment_panel()
                         break
                     if self._latest_connection is not None:
                         if self._latest_connection.ssid is not None:
