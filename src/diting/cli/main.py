@@ -61,10 +61,7 @@ def _dispatch_status(rest: list[str], _scene_cli: str | None) -> None:
 
 
 def _dispatch_scan(rest: list[str], _scene_cli: str | None) -> None:
-    try:
-        asyncio.run(_sensors_cmd._run_scan(rest))
-    except KeyboardInterrupt:
-        pass
+    asyncio.run(_sensors_cmd._run_scan(rest))
 
 
 def _dispatch_stream(
@@ -81,19 +78,16 @@ def _dispatch_stream(
         lan_active_probe,
         lan_upnp_fetch,
     ) = _resolve_scene_and_lan(scene_cli)
-    try:
-        asyncio.run(_sensors_cmd._run_stream(
-            rest,
-            scene_source=scene_source,
-            ble_presence_gate_s=_args._resolve_ble_presence_gate(
-                ble_gate_cli, scene_default=scene_gate_default,
-            ),
-            lan_active_probe=lan_active_probe,
-            lan_upnp_fetch=lan_upnp_fetch,
-            notify_default=notify_cli,
-        ))
-    except KeyboardInterrupt:
-        pass
+    asyncio.run(_sensors_cmd._run_stream(
+        rest,
+        scene_source=scene_source,
+        ble_presence_gate_s=_args._resolve_ble_presence_gate(
+            ble_gate_cli, scene_default=scene_gate_default,
+        ),
+        lan_active_probe=lan_active_probe,
+        lan_upnp_fetch=lan_upnp_fetch,
+        notify_default=notify_cli,
+    ))
 
 
 def _dispatch_calibrate(rest: list[str], _scene_cli: str | None) -> None:
@@ -101,6 +95,7 @@ def _dispatch_calibrate(rest: list[str], _scene_cli: str | None) -> None:
         asyncio.run(_sensors_cmd._run_calibrate(rest))
     except KeyboardInterrupt:
         print(t("Calibration cancelled."))
+        sys.exit(130)
 
 
 def _dispatch_analyze(rest: list[str], _scene_cli: str | None) -> None:

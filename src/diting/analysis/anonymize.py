@@ -121,6 +121,8 @@ class Anonymizer:
         """
         if value is None or value == "":
             return value
+        if not isinstance(value, str):
+            return None
         if kind == "ip" and not _is_sensitive_ip(value):
             return value
         if kind not in self._maps:
@@ -223,7 +225,7 @@ _SCRUB_FIELDS: dict[str, tuple[str, ...]] = {
         "gateway_ip", "router_ip", "new_router_ip", "previous_router_ip",
     ),
     "host": ("host", "hostname", "bonjour_name"),
-    "ble": ("identifier", "stable_id"),
+    "ble": ("identifier", "stable_id", "service_data_id", "manufacturer_hex"),
     "mac": ("mac",),
     "location": ("location", "previous_location", "new_location"),
     "name": ("name", "nbns_name", "upnp_friendly_name"),

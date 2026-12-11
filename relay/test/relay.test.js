@@ -833,6 +833,10 @@ describe("Round 3 relay hardening", () => {
       .bind(CH)
       .first();
     expect(left.n).toBe(0);
+    const chRow = await env.DB.prepare("SELECT apns_token FROM channels WHERE channel=?")
+      .bind(CH)
+      .first();
+    expect(chRow.apns_token).toBeNull();
   });
 
   it("truncates oversized APNs push detail cleanly", async () => {
@@ -841,5 +845,28 @@ describe("Round 3 relay hardening", () => {
     const payload = buildPushPayload(CH, "insight", longDetail);
     expect(payload.aps.alert.body.length).toBeLessThanOrEqual(256);
     expect(payload.aps.alert.body.endsWith("…")).toBe(true);
+  });
+});
+
+describe("Round 5 relay hardening", () => {
+  it("returns 403 on GET after DELETE unpair (revoked_channels tombstone)", async () => {
+    expect((await call("POST", `/v1/channel/${CH}`, { body: envelope(1), headers: AUTH })).status).toBe(200);
+    expect((await call("DELETE", `/v1/channel/${CH}`, { headers: AUTH })).status).toBe(200);
+    const res = await call("GET", `/v1/channel/${CH}?since=0`, { headers: AUTH });
+    expect(res.status).toBe(403);
+  });
+
+  it("rejects unauthenticated POST with 401 before JSON parsing, rejects trailing segments, and clamps negative since", async () => {
+    const unauth = await call("POST", `/v1/channel/${CH}`, { body: "not-json" });
+    expect(unauth.status).toBe(401);
+
+    const extra = await call("GET", `/v1/channel/${CH}/presence/extra`, { headers: AUTH });
+    expect(extra.status).toBe(404);
+
+    expect((await call("POST", `/v1/channel/${CH}`, { body: envelope(1), headers: AUTH })).status).toBe(200);
+    const pullRes = await call("GET", `/v1/channel/${CH}?since=-10`, { headers: AUTH });
+    expect(pullRes.status).toBe(200);
+    const pullBody = await pullRes.json();
+    expect(pullBody.cursor).toBe(1);
   });
 });

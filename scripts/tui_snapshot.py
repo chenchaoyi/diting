@@ -455,24 +455,16 @@ def _inspect_redacted_scan(_app: "Any", text: str) -> list[Finding]:
 
 
 def _inspect_ble_event_vendor_overflow(app: "Any", *_args) -> list[Finding]:
-    """BLE event rows resolve the vendor through the display-alias map
-    but, unlike the BLE list's ``_fit_vendor``, apply NO length cap.
-    An unaliased long-tail IEEE registrant string (e.g. 'GuangDong
-    Oppo Mobile Telecommunications Corp., Ltd.') therefore renders at
-    full length in the events strip / modal. In the zh UI the effect
-    is amplified — a 50-char English vendor in an otherwise-Chinese
-    event log reads as noise. Surfaced from a 2026-06-08 zh audit."""
-    from diting.tui import _BLE_VENDOR_DISPLAY
+    """Flag unaliased BLE vendor strings that remain longer than 24 cells
+    even after `_short_vendor`, so they can be given a compact display alias
+    instead of truncating with an ellipsis in the events strip."""
+    from diting.tui.app import _short_vendor
     devices = list(getattr(app, "_latest_ble", []) or [])
-    # The BLE list caps the vendor cell near this width via _fit_vendor;
-    # the event line has no equivalent bound.
     thresh = 24
     offenders = sorted(
         {
             d.vendor for d in devices
-            if d.vendor
-            and d.vendor not in _BLE_VENDOR_DISPLAY
-            and len(d.vendor) > thresh
+            if d.vendor and len(_short_vendor(d.vendor)) > thresh
         },
         key=len,
         reverse=True,
@@ -484,14 +476,11 @@ def _inspect_ble_event_vendor_overflow(app: "Any", *_args) -> list[Finding]:
         severity="note",
         message=(
             f"{len(offenders)} BLE vendor(s) exceed {thresh} chars with no "
-            f"display alias — longest {len(longest)}: '{longest}'. Event "
-            f"rows render these at full length (the BLE list caps them via "
-            f"_fit_vendor)."
+            f"display alias — longest {len(longest)}: '{longest}'."
         ),
         suggestion=(
             "Add the long-tail vendors to _BLE_VENDOR_DISPLAY in "
-            "src/diting/tui.py, and/or cap the event vendor slot in "
-            "_ble_event_vendor_label with fit_cells the way _fit_vendor does."
+            "src/diting/tui/app.py."
         ),
     )]
 

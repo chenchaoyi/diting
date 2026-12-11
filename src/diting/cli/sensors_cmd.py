@@ -333,6 +333,13 @@ async def _run_scan(args: list[str]) -> None:
                 code=2,
             )
             sys.exit(2)
+        if duration_s <= 0:
+            _emit_cli_error(
+                t("diting scan: invalid --duration value: {exc}", exc="must be positive"),
+                json_mode=json_mode,
+                code=2,
+            )
+            sys.exit(2)
     if rest:
         _emit_cli_error(
             t("diting {cmd}: unknown option {opt!r}", cmd="scan", opt=rest[0]),
@@ -502,6 +509,10 @@ async def _run_stream(
             print(t("diting stream: invalid --duration value: {exc}", exc=str(exc)),
                   file=sys.stderr)
             sys.exit(2)
+        if duration_s <= 0:
+            print(t("diting stream: invalid --duration value: {exc}", exc="must be positive"),
+                  file=sys.stderr)
+            sys.exit(2)
 
     sensors_present, sensors_raw = _pop_arg_value(rest, "--sensors")
     if sensors_present and not sensors_raw:
@@ -638,10 +649,20 @@ async def _run_calibrate(args: list[str]) -> None:
             print(t("diting {cmd}: {flag} requires a value", cmd="calibrate", flag="--duration"), file=sys.stderr)
             sys.exit(2)
         try:
-            duration_s = max(10, int(raw))
+            parsed_duration = int(raw)
         except ValueError:
-            print(f"--duration expects an integer (got {raw!r})", file=sys.stderr)
+            print(
+                t("diting calibrate: --duration expects an integer (got {raw!r})", raw=raw),
+                file=sys.stderr,
+            )
             sys.exit(2)
+        if parsed_duration <= 0:
+            print(
+                t("diting calibrate: --duration must be a positive integer (got {raw!r})", raw=raw),
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        duration_s = max(10, parsed_duration)
     if rest:
         print(t("diting {cmd}: unknown option {opt!r}", cmd="calibrate", opt=rest[0]), file=sys.stderr)
         sys.exit(2)
@@ -678,7 +699,7 @@ async def _run_calibrate(args: list[str]) -> None:
                     ), flush=True)
     except (KeyboardInterrupt, asyncio.CancelledError):
         print(t("Calibration cancelled."))
-        return
+        sys.exit(130)
 
     if not samples:
         print(t("No samples captured — leave the radio on a single network and retry."))

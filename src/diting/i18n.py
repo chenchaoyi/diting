@@ -2309,4 +2309,6 @@ _ZH: dict[str, str] = {
     "Apple Find My tracker": "Apple 查找追踪器",
     "Google Find My Device tracker": "Google 查找追踪器",
     "Apple Find My / AirTag": "Apple 查找 / AirTag",
+    "diting calibrate: --duration expects an integer (got {raw!r})": "diting calibrate: --duration 需要整数（收到 {raw!r}）",
+    "diting calibrate: --duration must be a positive integer (got {raw!r})": "diting calibrate: --duration 需要正整数（收到 {raw!r}）",
 }

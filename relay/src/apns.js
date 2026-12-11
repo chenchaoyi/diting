@@ -4,7 +4,7 @@
 // IP) ever appears — the consumer pulls + decrypts and assembles the
 // real notification text locally.
 
-let _cachedJwt = null; // { token, iat }
+let _cachedJwt = null; // { token, iat, keyId }
 
 function b64url(bytes) {
   let s = "";
@@ -30,7 +30,13 @@ function pemToDer(pem) {
 // Sign (and cache ~50 min) the APNs provider JWT (ES256 / P-256).
 async function providerJwt(env) {
   const now = Math.floor(Date.now() / 1000);
-  if (_cachedJwt && now - _cachedJwt.iat < 3000) return _cachedJwt.token;
+  if (
+    _cachedJwt &&
+    _cachedJwt.keyId === env.APNS_KEY_ID &&
+    now - _cachedJwt.iat < 3000
+  ) {
+    return _cachedJwt.token;
+  }
   const header = b64urlStr(JSON.stringify({ alg: "ES256", kid: env.APNS_KEY_ID }));
   const claims = b64urlStr(JSON.stringify({ iss: env.APNS_TEAM_ID, iat: now }));
   const signingInput = `${header}.${claims}`;
@@ -48,7 +54,7 @@ async function providerJwt(env) {
     new TextEncoder().encode(signingInput),
   );
   const jwt = `${signingInput}.${b64url(new Uint8Array(sig))}`;
-  _cachedJwt = { token: jwt, iat: now };
+  _cachedJwt = { token: jwt, iat: now, keyId: env.APNS_KEY_ID };
   return jwt;
 }
 
@@ -122,6 +128,9 @@ export async function sendPush(env, deviceToken, sandbox, payload, opts = {}) {
       try {
         reason = (await res.json()).reason ?? "";
       } catch (_) {}
+      if (res.status === 403) {
+        _cachedJwt = null;
+      }
       console.log(`apns push -> ${res.status} ${reason}`);
     } else {
       await res.body?.cancel?.().catch(() => {});

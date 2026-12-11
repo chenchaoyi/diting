@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 import threading
@@ -166,7 +167,7 @@ def familiarity_key(
             return f"ble:vg:{vendor}"
         return None
     if kind == "ap":
-        return f"ap:{bssid}" if bssid else None
+        return f"ap:{bssid.lower()}" if bssid else None
     if kind == "lan":
         return f"lan:{mac.lower()}" if mac else None
     if kind == "bonjour":
@@ -202,17 +203,28 @@ class _Record:
 
     @classmethod
     def from_json(cls, o: dict[str, Any]) -> "_Record":
+        raw_days = o.get("days")
+        days = (
+            {d for d in raw_days if isinstance(d, str)}
+            if isinstance(raw_days, list)
+            else set()
+        )
+        raw_dwell = o.get("dwell_ewma_s")
+        dwell_val: float | None = None
+        if raw_dwell is not None and not isinstance(raw_dwell, bool):
+            try:
+                parsed_dwell = float(raw_dwell)
+                if math.isfinite(parsed_dwell) and parsed_dwell >= 0:
+                    dwell_val = parsed_dwell
+            except (TypeError, ValueError):
+                dwell_val = None
         return cls(
             kind=str(o["kind"]),
             first_seen_ever=str(o["first_seen_ever"]),
             last_seen=str(o["last_seen"]),
             total_sightings=int(o.get("total_sightings", 0)),
-            days=set(o.get("days", []) or []),
-            dwell_ewma_s=(
-                float(o["dwell_ewma_s"])
-                if o.get("dwell_ewma_s") is not None
-                else None
-            ),
+            days=days,
+            dwell_ewma_s=dwell_val,
             trusted=bool(o.get("trusted", False)),
             muted_until=(
                 str(o["muted_until"])
@@ -250,7 +262,7 @@ def _aware(dt: datetime) -> datetime:
 def _parse(ts: str) -> datetime | None:
     try:
         return _aware(datetime.fromisoformat(ts))
-    except ValueError:
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -286,6 +298,8 @@ class FamiliarityStore:
         if not isinstance(raw, dict):
             return
         for key, obj in raw.items():
+            if not isinstance(obj, dict):
+                continue
             try:
                 self._records[key] = _Record.from_json(obj)
             except (KeyError, TypeError, ValueError):
@@ -320,7 +334,13 @@ class FamiliarityStore:
 
     def observe_left(self, key: str | None, dwell_s: float) -> None:
         """Fold an observed dwell (seen→left span) into the entity's EWMA."""
-        if key is None or dwell_s < 0:
+        if (
+            key is None
+            or isinstance(dwell_s, bool)
+            or not isinstance(dwell_s, (int, float))
+            or not math.isfinite(dwell_s)
+            or dwell_s < 0
+        ):
             return
         with self._lock:
             rec = self._records.get(key)

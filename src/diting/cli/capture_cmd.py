@@ -309,6 +309,6 @@ def _follow_capture(store, name: str) -> None:
                             print(ln, flush=True)
             time.sleep(0.5)
     except KeyboardInterrupt:
-        pass
+        sys.exit(130)
 
 
