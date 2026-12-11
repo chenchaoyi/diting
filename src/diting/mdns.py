@@ -181,7 +181,7 @@ def _name_pattern_vendor(host: str | None) -> str | None:
     for pattern, vendor in _NAME_PATTERN_VENDORS:
         if vendor is None:
             continue
-        if re.match(pattern, bare):
+        if re.search(pattern, bare, re.IGNORECASE):
             return vendor
     return None
 

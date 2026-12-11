@@ -21,7 +21,7 @@ def _copy_to_clipboard(text: str) -> bool:
     try:
         proc = subprocess.run(
             ["pbcopy"], input=text.encode("utf-8"),
-            check=True, capture_output=True,
+            check=True, capture_output=True, timeout=5,
         )
         return proc.returncode == 0
     except (OSError, subprocess.SubprocessError):

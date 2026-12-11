@@ -45,7 +45,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
             "summary": "insufficient telemetry in log for this scenario",
         })
         recommendations.append(
-            t("Capture a longer session with `diting stream --duration 5m --out cap.jsonl` and re-run troubleshoot.")
+            "Capture a longer session with `diting stream --duration 5m --out cap.jsonl` and re-run troubleshoot."
         )
         return {
             "scenario": scenario,
@@ -65,7 +65,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
                 "summary": f"{report.loss_burst_count} loss bursts (peak {peak_pct if peak_pct is not None else '?'}%)",
             })
             recommendations.append(
-                t("Packet loss causes voice/video freezes: check gateway vs WAN target to isolate Wi-Fi vs ISP.")
+                "Packet loss causes voice/video freezes: check gateway vs WAN target to isolate Wi-Fi vs ISP."
             )
         else:
             checks.append({"name": "packet_loss", "status": "ok", "summary": "0 loss bursts"})
@@ -77,7 +77,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
                 "summary": f"{report.latency_spike_count} latency spikes (max {report.latency_spike_max_rtt or '?'} ms)",
             })
             recommendations.append(
-                t("Frequent RTT spikes degrade real-time calls: move to 5/6 GHz or reduce background airtime load.")
+                "Frequent RTT spikes degrade real-time calls: move to 5/6 GHz or reduce background airtime load."
             )
         else:
             checks.append({
@@ -93,7 +93,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
                 "summary": f"{report.disassociates} disassociations",
             })
             recommendations.append(
-                t("Link drops will disconnect calls immediately: inspect AP signal edge and roam settings.")
+                "Link drops will disconnect calls immediately: inspect AP signal edge and roam settings."
             )
         else:
             checks.append({"name": "disassociations", "status": "ok", "summary": "0 disassociations"})
@@ -102,7 +102,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
             if cq.snr_p50 < 20:
                 checks.append({"name": "snr", "status": "warn", "summary": f"median SNR {cq.snr_p50} dB (< 20 dB)"})
                 recommendations.append(
-                    t("Low SNR (< 20 dB): move closer to the AP or eliminate physical obstructions.")
+                    "Low SNR (< 20 dB): move closer to the AP or eliminate physical obstructions."
                 )
             else:
                 checks.append({"name": "snr", "status": "ok", "summary": f"median SNR {cq.snr_p50} dB"})
@@ -112,7 +112,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
             if cq.channel_band == "2.4 GHz":
                 checks.append({"name": "band", "status": "warn", "summary": "connected on 2.4 GHz"})
                 recommendations.append(
-                    t("2.4 GHz is narrow and crowded: switch to a 5 GHz or 6 GHz SSID/band for higher throughput.")
+                    "2.4 GHz is narrow and crowded: switch to a 5 GHz or 6 GHz SSID/band for higher throughput."
                 )
             elif cq.channel_band:
                 checks.append({"name": "band", "status": "ok", "summary": f"connected on {cq.channel_band}"})
@@ -122,7 +122,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
                 checks.append({"name": "snr", "status": status, "summary": f"median SNR {cq.snr_p50} dB"})
                 if status != "ok":
                     recommendations.append(
-                        t("Weak signal forces lower MCS rates: reposition closer to the AP or add a mesh node.")
+                        "Weak signal forces lower MCS rates: reposition closer to the AP or add a mesh node."
                     )
 
             if cq.rssi_p50 is not None:
@@ -137,7 +137,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
                     "summary": f"{nb.co_channel_count} co-channel APs on ch {nb.current_channel}",
                 })
                 recommendations.append(
-                    t("Heavy co-channel contention: move your AP to a cleaner channel (e.g. DFS or less-used 5 GHz channel).")
+                    "Heavy co-channel contention: move your AP to a cleaner channel (e.g. DFS or less-used 5 GHz channel)."
                 )
             else:
                 checks.append({
@@ -153,7 +153,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
                 "summary": f"{report.loss_burst_count} loss bursts",
             })
             recommendations.append(
-                t("TCP retransmissions from packet loss collapse throughput: resolve gateway/WAN loss first.")
+                "TCP retransmissions from packet loss collapse throughput: resolve gateway/WAN loss first."
             )
 
     elif scenario == "roam":
@@ -164,7 +164,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
                 "summary": f"{report.disassociates} disassociations",
             })
             recommendations.append(
-                t("Repeated disassociations during handoff: enable 802.11k/v/r on your APs or check sticky-client thresholds.")
+                "Repeated disassociations during handoff: enable 802.11k/v/r on your APs or check sticky-client thresholds."
             )
         else:
             checks.append({"name": "disassociations", "status": "ok", "summary": f"{report.disassociates} disassociations"})
@@ -178,7 +178,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
                     "summary": f"{report.band_switches}/{report.roams} roams were 2.4/5 GHz band switches",
                 })
                 recommendations.append(
-                    t("Excessive band-steering ping-pong: split 2.4/5 GHz SSIDs or relax AP band-steering aggressiveness.")
+                    "Excessive band-steering ping-pong: split 2.4/5 GHz SSIDs or relax AP band-steering aggressiveness."
                 )
             else:
                 checks.append({
@@ -187,7 +187,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
                     "summary": f"{report.inter_ap_roams} inter-AP roams",
                 })
                 recommendations.append(
-                    t("Frequent inter-AP ping-pong: lower overlapping AP TX power so cell boundaries are crisp.")
+                    "Frequent inter-AP ping-pong: lower overlapping AP TX power so cell boundaries are crisp."
                 )
         else:
             checks.append({"name": "roam_rate", "status": "ok", "summary": f"{report.roams} roams observed"})
@@ -199,7 +199,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
                 "summary": f"minimum RSSI dropped to {cq.rssi_min} dBm",
             })
             recommendations.append(
-                t("Client held onto a weak AP (< -78 dBm): raise minimum basic rate or add coverage in this room.")
+                "Client held onto a weak AP (< -78 dBm): raise minimum basic rate or add coverage in this room."
             )
 
     if not checks:
@@ -209,7 +209,7 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
             "summary": "insufficient telemetry in log for this scenario",
         })
         recommendations.append(
-            t("Capture a longer session with `diting stream --duration 5m --out cap.jsonl` and re-run troubleshoot.")
+            "Capture a longer session with `diting stream --duration 5m --out cap.jsonl` and re-run troubleshoot."
         )
 
     return {
@@ -232,7 +232,7 @@ def diagnose_from_connection(scenario: str, conn: Connection | None) -> dict[str
             "source": "live",
             "verdict": "critical",
             "checks": [{"name": "association", "status": "critical", "summary": "not associated to any Wi-Fi network"}],
-            "recommendations": [t("Connect to a Wi-Fi network first, or pass `--log <file.jsonl>` to diagnose offline.")],
+            "recommendations": ["Connect to a Wi-Fi network first, or pass `--log <file.jsonl>` to diagnose offline."],
         }
 
     snr = (
@@ -244,7 +244,7 @@ def diagnose_from_connection(scenario: str, conn: Connection | None) -> dict[str
     if conn.rssi_dbm is not None:
         if conn.rssi_dbm < -75:
             checks.append({"name": "rssi", "status": "critical", "summary": f"RSSI {conn.rssi_dbm} dBm (< -75 dBm)"})
-            recommendations.append(t("Very weak RSSI: move closer to the AP or switch to a stronger nearby BSSID."))
+            recommendations.append("Very weak RSSI: move closer to the AP or switch to a stronger nearby BSSID.")
         elif conn.rssi_dbm < -68:
             checks.append({"name": "rssi", "status": "warn", "summary": f"RSSI {conn.rssi_dbm} dBm"})
         else:
@@ -253,7 +253,7 @@ def diagnose_from_connection(scenario: str, conn: Connection | None) -> dict[str
     if snr is not None:
         if snr < 18:
             checks.append({"name": "snr", "status": "critical", "summary": f"SNR {snr} dB (< 18 dB)"})
-            recommendations.append(t("Low SNR (< 20 dB): move closer to the AP or eliminate physical obstructions."))
+            recommendations.append("Low SNR (< 20 dB): move closer to the AP or eliminate physical obstructions.")
         elif snr < 25:
             checks.append({"name": "snr", "status": "warn", "summary": f"SNR {snr} dB"})
         else:
@@ -272,18 +272,18 @@ def diagnose_from_connection(scenario: str, conn: Connection | None) -> dict[str
             if conn.tx_rate_mbps < 100:
                 checks.append({"name": "tx_rate", "status": "warn", "summary": f"Tx Rate {conn.tx_rate_mbps} Mbps (< 100)"})
                 recommendations.append(
-                    t("Low negotiated PHY rate: check channel width (40/80 MHz) and signal quality.")
+                    "Low negotiated PHY rate: check channel width (40/80 MHz) and signal quality."
                 )
             else:
                 checks.append({"name": "tx_rate", "status": "ok", "summary": f"Tx Rate {conn.tx_rate_mbps} Mbps"})
 
         if conn.phy_mode and ("802.11n" in conn.phy_mode or "802.11g" in conn.phy_mode):
             checks.append({"name": "phy_mode", "status": "warn", "summary": f"legacy PHY {conn.phy_mode}"})
-            recommendations.append(t("Legacy PHY mode limits throughput; prefer an 802.11ac/ax/be AP when available."))
+            recommendations.append("Legacy PHY mode limits throughput; prefer an 802.11ac/ax/be AP when available.")
     elif scenario in ("zoom", "roam"):
         if _verdict_from_checks(checks) == "ok" and not recommendations:
             recommendations.append(
-                t("Live radio link looks healthy; capture 5 min during an issue (`diting stream --duration 5m --out cap.jsonl`) and re-run with `--log cap.jsonl`.")
+                "Live radio link looks healthy; capture 5 min during an issue (`diting stream --duration 5m --out cap.jsonl`) and re-run with `--log cap.jsonl`."
             )
 
     return {
@@ -313,6 +313,7 @@ _RE_TS_MIN_RSSI = re.compile(r"^minimum RSSI dropped to (-?\d+) dBm$")
 _RE_TS_RSSI_LOW = re.compile(r"^RSSI (-?\d+) dBm \(< -75 dBm\)$")
 _RE_TS_SNR_LOW = re.compile(r"^SNR (-?\d+) dB \(< 18 dB\)$")
 _RE_TS_TX_LOW = re.compile(r"^Tx Rate ([0-9.]+) Mbps \(< 100\)$")
+_RE_TS_TX_OK = re.compile(r"^Tx Rate ([0-9.]+) Mbps$")
 _RE_TS_LEGACY_PHY = re.compile(r"^legacy PHY (.+)$")
 
 
@@ -341,6 +342,7 @@ def _localize_check_summary(summary: str) -> str:
         (_RE_TS_RSSI_LOW, "RSSI {rssi} dBm (< -75 dBm)", ("rssi",)),
         (_RE_TS_SNR_LOW, "SNR {snr} dB (< 18 dB)", ("snr",)),
         (_RE_TS_TX_LOW, "Tx Rate {rate} Mbps (< 100)", ("rate",)),
+        (_RE_TS_TX_OK, "Tx Rate {rate} Mbps", ("rate",)),
         (_RE_TS_LEGACY_PHY, "legacy PHY {phy}", ("phy",)),
     ):
         m = rx.match(summary)
@@ -374,7 +376,7 @@ def _render_human(result: dict[str, Any]) -> str:
         lines.append("")
         lines.append(t("Recommendations:"))
         for rec in result["recommendations"]:
-            lines.append(f"  - {rec}")
+            lines.append(f"  - {t(rec)}")
     return "\n".join(lines) + "\n"
 
 

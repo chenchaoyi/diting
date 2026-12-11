@@ -458,6 +458,8 @@ async def _ping_one(
             "/sbin/ping",
             "-c",
             "1",
+            "-i",
+            "0.2",
             "-W",
             str(timeout_ms),
             ip,

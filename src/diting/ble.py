@@ -583,11 +583,11 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
 
 
 _NAME_DEVICE_CLASSES: tuple[tuple[str, str], ...] = (
-    (r"\bMagic Keyboard\b|\bKeyboard\b", "Keyboard"),
+    (r"\bMagic Keyboard\b|\bKeyboard\b|^Keychron\b|^NuPhy\b|^HHKB\b", "Keyboard"),
     (r"\bTrackpad\b", "Trackpad"),
-    (r"\bMagic Mouse\b", "Mouse"),
+    (r"\bMagic Mouse\b|^MX (?:Master|Anywhere|Vertical|Ergo)\b", "Mouse"),
     (r"\b(?:HUAWEI|HONOR|Mi(?: Smart)?)\s+Band\b", "Fitness Band"),
-    (r"\bMacBook\b|\bMBP\d*\b|的Mac\b|\biMac\b", "Mac"),
+    (r"\bMacBook\b|\bMBP\d*\b|的Mac\b|\biMac\b|\bMac (?:mini|Studio|Pro)\b", "Mac"),
     (r"^Bowie\b|^EDIFIER\b|\bBuds\b|\bAirPods\b", "Audio"),
     (r"^Printer[_\d]", "Printer"),
 )
@@ -1589,6 +1589,9 @@ def _fingerprint_matches(
     anchor_name: str | None,
     anchor_rssi: int,
     cluster_services: frozenset[str] | set[str],
+    anchor_type: str | None = None,
+    anchor_device_class: str | None = None,
+    enforce_unnamed_type_match: bool = False,
     rssi_window_db: int = _RSSI_WINDOW_DB,
     jaccard_threshold: float = _JACCARD_THRESHOLD,
 ) -> bool:
@@ -1606,6 +1609,9 @@ def _fingerprint_matches(
         return False
     if state.name != anchor_name:
         return False
+    if enforce_unnamed_type_match and state.name is None:
+        if state.type != anchor_type or state.device_class != anchor_device_class:
+            return False
     state_rssi = (
         state.rssi_smooth if state.rssi_smooth is not None
         else (state.rssi_dbm if state.rssi_dbm is not None else -200)
@@ -1853,6 +1859,8 @@ class _BLECluster:
     # The anchor's manufacturer payload (schema-4+), used by the
     # payload-equality rotation-fusion path. None for older schemas.
     anchor_mfg_hex: str | None = None
+    anchor_type: str | None = None
+    anchor_device_class: str | None = None
 
 
 # ---------- poller ----------
@@ -2047,8 +2055,13 @@ class BLEPoller:
             self._permission_state = "unavailable"
             return
 
+        if self._stopped:
+            self._terminate_proc()
+            return
+
         stdout = getattr(self._proc, "stdout", None)
         if stdout is None:
+            self._terminate_proc()
             return
 
         try:
@@ -2076,12 +2089,16 @@ class BLEPoller:
                     if any(self._devices) or any(self._connected):
                         self._permission_state = "granted"
         except (asyncio.CancelledError, GeneratorExit):
+            self._terminate_proc()
             raise
         except Exception:
             # Any unexpected stream error: stop reading. The snapshot
             # loop continues yielding empty snapshots (per spec) until
             # the consumer breaks.
             pass
+        finally:
+            if self._stopped:
+                self._terminate_proc()
 
         try:
             rc = await self._proc.wait()
@@ -2113,6 +2130,14 @@ class BLEPoller:
             # linger while the panel is in fact stale.
             if self._permission_state in ("granted", "unknown"):
                 self._permission_state = "error"
+
+    def _terminate_proc(self) -> None:
+        proc = self._proc
+        if proc is not None and getattr(proc, "returncode", None) is None:
+            try:
+                proc.terminate()
+            except (ProcessLookupError, OSError):
+                pass
 
     def _assign_to_cluster(self, state: BLEDevice) -> str | None:
         """Return the existing cluster_id ``state`` joins per the
@@ -2148,6 +2173,9 @@ class BLEPoller:
                 anchor_name=cluster.name,
                 anchor_rssi=cluster.anchor_rssi,
                 cluster_services=cluster.service_uuids,
+                anchor_type=cluster.anchor_type,
+                anchor_device_class=cluster.anchor_device_class,
+                enforce_unnamed_type_match=True,
             ):
                 return cid
         return None
@@ -2171,6 +2199,8 @@ class BLEPoller:
             active_members={ident},
             first_seen=dev.first_seen,
             anchor_mfg_hex=dev.manufacturer_hex,
+            anchor_type=dev.type,
+            anchor_device_class=dev.device_class,
         )
         self._identifier_to_cluster[ident] = cid
         return cid

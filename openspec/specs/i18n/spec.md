@@ -275,3 +275,10 @@ The Chinese catalog SHALL translate the `link` events filter token, `Confirm` co
 #### Scenario: Checkup LAN camera finding in ZH locale
 - **WHEN** `diting --lang zh checkup` renders a LAN host with ONVIF, vendor OUI, UPnP, hostname/Bonjour, and open-port reasons
 - **THEN** every reason line is rendered in Chinese while `--json` preserves stable English reason strings
+
+### Requirement: Locale-independent troubleshoot JSON and complete ZH catalog
+`diting troubleshoot --json` SHALL emit canonical English recommendation strings regardless of `DITING_LANG`, translating them only during human-readable output, and `diting capture start --json` SHALL emit structured JSON errors on invalid `--sensors` tokens.
+
+#### Scenario: Troubleshoot under Chinese locale
+- **WHEN** `diagnose_from_connection` runs with `DITING_LANG=zh`
+- **THEN** the returned dictionary keeps English recommendations while `_render_human` renders localized Chinese text.

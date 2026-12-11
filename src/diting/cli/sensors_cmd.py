@@ -191,6 +191,12 @@ async def _scan_ble(duration_s: float) -> list[dict]:
     except asyncio.TimeoutError:
         pass  # task is cancelled by wait_for; we keep what we collected
     finally:
+        if not task.done():
+            task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
         try:
             poller.stop()
         except Exception:  # noqa: BLE001
@@ -254,6 +260,12 @@ async def _collect_latest(poller, attr: str, duration_s: float, *, name: str):
     except asyncio.TimeoutError:
         pass
     finally:
+        if not task.done():
+            task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
         try:
             poller.stop()
         except Exception:  # noqa: BLE001
@@ -508,56 +520,78 @@ async def _run_stream(
         EventLogger.to_path(out_path) if out_path
         else EventLogger.to_stdout()
     )
-    # Resolve a BLE-capable helper only when BLE is actually requested, so
-    # the common no-BLE stream never pays the lookup. find_helper() does not
-    # trigger a LaunchServices permission prompt (that is the TUI's job).
-    ble_helper_path: str | None = None
-    if "ble" in sensors:
-        from .. import _helper
-        cand = _helper.find_helper()
-        if cand is not None and _helper.has_ble_scan_subcommand(cand):
-            ble_helper_path = cand
+    engine_started = False
+    try:
+        # Resolve a BLE-capable helper only when BLE is actually requested, so
+        # the common no-BLE stream never pays the lookup. find_helper() does not
+        # trigger a LaunchServices permission prompt (that is the TUI's job).
+        ble_helper_path: str | None = None
+        if "ble" in sensors:
+            from .. import _helper
+            cand = _helper.find_helper()
+            if cand is not None and _helper.has_ble_scan_subcommand(cand):
+                ble_helper_path = cand
 
-    engine = CaptureEngine(
-        backend, inv,
-        logger=logger,
-        sensors=sensors,
-        scene_source=scene_source,
-        ble_helper_path=ble_helper_path,
-        ble_presence_gate_s=ble_presence_gate_s,
-        lan_active_probe=lan_active_probe,
-        lan_upnp_fetch=lan_upnp_fetch,
-        scan_interval=_scan_interval(),
-        gateway_override=gateway_override,
-        wan_override=wan_override,
-        notify=notify,
-    )
-    # Run the engine in a task so a SIGTERM (e.g. `diting capture stop`)
-    # cancels it cleanly — the engine's teardown then flushes + closes the
-    # logger, producing a COMPLETE capture rather than a truncated one.
-    # SIGINT (Ctrl+C) is left to the default KeyboardInterrupt path.
-    import signal as _signal
-    loop = asyncio.get_running_loop()
-    run_task = asyncio.create_task(engine.run(duration_s=duration_s))
-    try:
-        loop.add_signal_handler(_signal.SIGTERM, run_task.cancel)
-    except (NotImplementedError, RuntimeError):
-        pass  # signal handlers unavailable (non-main thread / platform)
-    try:
-        await run_task
-    except asyncio.CancelledError:
-        pass
-    finally:
+        engine = CaptureEngine(
+            backend, inv,
+            logger=logger,
+            sensors=sensors,
+            scene_source=scene_source,
+            ble_helper_path=ble_helper_path,
+            ble_presence_gate_s=ble_presence_gate_s,
+            lan_active_probe=lan_active_probe,
+            lan_upnp_fetch=lan_upnp_fetch,
+            scan_interval=_scan_interval(),
+            gateway_override=gateway_override,
+            wan_override=wan_override,
+            notify=notify,
+        )
+        # Run the engine in a task so a SIGTERM (e.g. `diting capture stop`)
+        # cancels it cleanly — the engine's teardown then flushes + closes the
+        # logger, producing a COMPLETE capture rather than a truncated one.
+        import signal as _signal
+        loop = asyncio.get_running_loop()
+        sigterm_fired = False
+        run_task = asyncio.create_task(engine.run(duration_s=duration_s))
+        engine_started = True
+
+        def _on_sigterm() -> None:
+            nonlocal sigterm_fired
+            sigterm_fired = True
+            run_task.cancel()
+
         try:
-            loop.remove_signal_handler(_signal.SIGTERM)
-        except (NotImplementedError, ValueError, RuntimeError):
-            pass
+            loop.add_signal_handler(_signal.SIGTERM, _on_sigterm)
+        except (NotImplementedError, RuntimeError):
+            pass  # signal handlers unavailable (non-main thread / platform)
+        try:
+            await run_task
+        except asyncio.CancelledError:
+            if not run_task.done():
+                run_task.cancel()
+            try:
+                await run_task
+            except asyncio.CancelledError:
+                pass
+            if not sigterm_fired:
+                raise
+        finally:
+            try:
+                loop.remove_signal_handler(_signal.SIGTERM)
+            except (NotImplementedError, ValueError, RuntimeError):
+                pass
+    finally:
+        if not engine_started:
+            try:
+                logger.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
-def _parse_sensors(raw: str | None) -> set[str]:
+def _parse_sensors(raw: str | None, *, raise_on_error: bool = False) -> set[str]:
     """Parse ``--sensors a,b,…`` into a set. ``all`` expands to every
     sensor; default (flag absent) is the historical ``wifi,latency,rf``.
-    An unknown token is a usage error (exit 2)."""
+    An unknown token is a usage error (exit 2) unless ``raise_on_error=True``."""
     from ..capture import ALL_SENSORS
     if raw is None:
         return {"wifi", "latency", "rf"}
@@ -570,9 +604,12 @@ def _parse_sensors(raw: str | None) -> set[str]:
             out.update(ALL_SENSORS)
             continue
         if tok not in ALL_SENSORS:
+            valid = ", ".join((*ALL_SENSORS, "all"))
+            if raise_on_error:
+                raise ValueError(f"unknown sensor {tok!r}; valid: {valid}")
             print(t(
                 "diting stream: unknown sensor {tok!r}; valid: {valid}",
-                tok=tok, valid=", ".join((*ALL_SENSORS, "all")),
+                tok=tok, valid=valid,
             ), file=sys.stderr)
             sys.exit(2)
         out.add(tok)
@@ -617,26 +654,28 @@ async def _run_calibrate(args: list[str]) -> None:
           flush=True)
     last_print = time.monotonic()
 
+    import contextlib
     try:
-        async for event in poller.events():
-            if time.monotonic() >= deadline:
-                break
-            if isinstance(event, ConnectionUpdate):
-                conn = event.connection
-                if conn is not None and conn.bssid and conn.rssi_dbm is not None:
-                    samples[conn.bssid.lower()].append(int(conn.rssi_dbm))
-            elif isinstance(event, ScanUpdate):
-                for r in event.results:
-                    if r.bssid and r.rssi_dbm is not None:
-                        samples[r.bssid.lower()].append(int(r.rssi_dbm))
-            now = time.monotonic()
-            if now - last_print >= 30:
-                last_print = now
-                remaining = max(0, int(deadline - now))
-                print(t(
-                    "Calibrating environment baseline ({n}s remaining)...",
-                    n=remaining,
-                ), flush=True)
+        async with contextlib.aclosing(poller.events()) as stream:
+            async for event in stream:
+                if time.monotonic() >= deadline:
+                    break
+                if isinstance(event, ConnectionUpdate):
+                    conn = event.connection
+                    if conn is not None and conn.bssid and conn.rssi_dbm is not None:
+                        samples[conn.bssid.lower()].append(int(conn.rssi_dbm))
+                elif isinstance(event, ScanUpdate):
+                    for r in event.results:
+                        if r.bssid and r.rssi_dbm is not None:
+                            samples[r.bssid.lower()].append(int(r.rssi_dbm))
+                now = time.monotonic()
+                if now - last_print >= 30:
+                    last_print = now
+                    remaining = max(0, int(deadline - now))
+                    print(t(
+                        "Calibrating environment baseline ({n}s remaining)...",
+                        n=remaining,
+                    ), flush=True)
     except (KeyboardInterrupt, asyncio.CancelledError):
         print(t("Calibration cancelled."))
         return

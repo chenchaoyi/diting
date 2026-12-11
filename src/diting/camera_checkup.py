@@ -114,6 +114,10 @@ _HTTP_CAMERA_BANNER_NEEDLES: tuple[str, ...] = (
     "app-webs",
     "dnvrs-webs",
 )
+_HTTP_CAMERA_BANNER_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(n) for n in _HTTP_CAMERA_BANNER_NEEDLES) + r")\b",
+    re.IGNORECASE,
+)
 _RE_HTML_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _RE_HTTP_SERVER = re.compile(r"^server:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 _RE_HTTP_AUTH = re.compile(
@@ -126,7 +130,9 @@ _RE_BLE_SPYCAM_NAME = re.compile(
 _TRACKER_SERVICE_UUIDS: dict[str, tuple[str, str]] = {
     "FD5A": ("Samsung SmartTag", "Samsung SmartTag tracker service (FD5A)"),
     "FEED": ("Tile tracker", "Tile tracker service (FEED)"),
+    "FEEC": ("Tile tracker", "Tile tracker service (FEEC)"),
     "FE33": ("Chipolo tracker", "Chipolo tracker service (FE33)"),
+    "FE65": ("Chipolo tracker", "Chipolo tracker service (FE65)"),
     "FD44": ("Apple Find My tracker", "Apple Find My service (FD44)"),
 }
 
@@ -607,8 +613,7 @@ def parse_http_camera_banner(raw: bytes | str) -> str | None:
             candidates.append(("server", srv))
 
     for kind, value in candidates:
-        low = value.lower()
-        if any(needle in low for needle in _HTTP_CAMERA_BANNER_NEEDLES):
+        if _HTTP_CAMERA_BANNER_RE.search(value):
             snippet = value[:64].strip()
             return f"{kind}: {snippet}"
     return None
@@ -637,7 +642,24 @@ async def probe_rtsp_options(
         )
         writer.write(req)
         await asyncio.wait_for(writer.drain(), timeout=timeout_s)
-        raw = await asyncio.wait_for(reader.read(1024), timeout=timeout_s)
+        chunks: list[bytes] = []
+        total = 0
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        while total < 1024:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            chunk = await asyncio.wait_for(
+                reader.read(1024 - total),
+                timeout=remaining,
+            )
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if b"\r\n\r\n" in b"".join(chunks):
+                break
+        raw = b"".join(chunks)
     except (OSError, asyncio.TimeoutError):
         return None
     finally:
@@ -673,7 +695,22 @@ async def probe_http_camera_banner(
         ).encode("ascii", errors="replace")
         writer.write(req)
         await asyncio.wait_for(writer.drain(), timeout=timeout_s)
-        raw = await asyncio.wait_for(reader.read(4096), timeout=timeout_s)
+        chunks: list[bytes] = []
+        total = 0
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        while total < 4096:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            chunk = await asyncio.wait_for(
+                reader.read(4096 - total),
+                timeout=remaining,
+            )
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        raw = b"".join(chunks)
     except (OSError, asyncio.TimeoutError):
         return None
     finally:

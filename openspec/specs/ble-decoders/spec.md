@@ -161,3 +161,10 @@ The Apple Continuity Proximity Pairing (`0x07`) decoder SHALL emit single-batter
 #### Scenario: Xiaomi `0xFCC0` service data surfaces embedded device name
 - **WHEN** a BLE device carries Xiaomi `0xFCC0` service data containing a valid UTF-8 device name (e.g. `Xiaomi 15`)
 - **THEN** the Xiaomi decoder emits `xiaomi.device_name` and BLE device resolution uses it when no local name is advertised
+
+### Requirement: Decoder fidelity and input sanitization
+BLE decoders SHALL normalize 128-bit `FCC0` UUIDs in `xiaomi`, abstain on encrypted Eddystone eTLM (`version != 0x00`) and omit the `0x8000` temperature sentinel, sanitize `swift_pair.model` against control characters, and parse extended standard BTHome v2 object IDs (`0x04` pressure, `0x05` illuminance, etc.).
+
+#### Scenario: Encrypted Eddystone eTLM frame
+- **WHEN** an `FEAA` TLM frame carries version `0x01`
+- **THEN** `eddystone.decode` returns `None` instead of emitting garbage battery or temperature fields.

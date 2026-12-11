@@ -6913,26 +6913,29 @@ class DitingApp(App):
         """Pull fired insights + threats from the two engines and route each
         through the normal surface: the Events ring + panel, the JSONL log, and
         (for note/warn/critical) a macOS notification."""
-        from datetime import datetime, timezone
-        now = datetime.now(timezone.utc)
-        insights = self._insight_engine.collect(now) + self._threat_engine.collect(now)
-        for ev in insights:
-            self._events_ring.push(ev)
-            try:
-                self.query_one("#roam", EventsPanel).append_event(ev, self._inv)
-            except Exception:
-                pass
-            self._event_logger.emit_insight(ev)
-            summary = format_insight_summary(ev.code, ev.detail)
-            await self._maybe_notify(
-                {
-                    "type": "insight",
-                    "code": ev.code,
-                    "severity": ev.severity,
-                    "summary": summary,
-                },
-                target=ev.code,
-            )
+        try:
+            from datetime import datetime, timezone
+            now = datetime.now(timezone.utc)
+            insights = self._insight_engine.collect(now) + self._threat_engine.collect(now)
+            for ev in insights:
+                self._events_ring.push(ev)
+                try:
+                    self.query_one("#roam", EventsPanel).append_event(ev, self._inv)
+                except Exception:
+                    pass
+                self._event_logger.emit_insight(ev)
+                summary = format_insight_summary(ev.code, ev.detail)
+                await self._maybe_notify(
+                    {
+                        "type": "insight",
+                        "code": ev.code,
+                        "severity": ev.severity,
+                        "summary": summary,
+                    },
+                    target=ev.code,
+                )
+        except Exception:
+            pass
 
     async def _familiarity_flush(self) -> None:
         store = self._familiarity_store
@@ -6958,7 +6961,15 @@ class DitingApp(App):
             sink = _companion_runtime.build_sink()
         except Exception:
             sink = None
+        old_sink = self._companion_sink
         self._companion_sink = sink
+        if old_sink is not None and old_sink is not sink:
+            close_old = getattr(old_sink, "close", None)
+            if callable(close_old):
+                try:
+                    close_old()
+                except Exception:
+                    pass
         if sink is not None and self._familiarity_store is not None:
             sink.set_familiarity(self._familiarity_store)
         self._event_logger.set_observer(sink.offer if sink is not None else None)
@@ -6971,14 +6982,18 @@ class DitingApp(App):
             self._companion_flush_timer.stop()
             self._companion_flush_timer = None
         # Stop any active camera stream before replacing the driver (covers
-        # unpair, re-pair, and toggling camera off in the modal).
+        # unpair, re-pair, and toggling camera off in the modal) — offloaded
+        # to a daemon worker so pump.join() never stalls the UI thread.
         old_driver = self._camera_driver
         self._camera_driver = None
         if old_driver is not None:
-            try:
-                old_driver.stop("companion reload")
-            except Exception:
-                pass
+            async def _stop_old_driver(drv=old_driver) -> None:
+                try:
+                    await run_daemon(drv.stop, "companion reload")
+                except Exception:
+                    pass
+
+            self.run_worker(_stop_old_driver(), exclusive=False, name="camera-stop")
         # Rebuild the camera/feedback driver from the new pairing.
         from ..companion import runtime as _companion_runtime
         self._camera_driver = (
@@ -7008,9 +7023,12 @@ class DitingApp(App):
             self._companion_flush_inflight = True
             try:
                 await run_daemon(sink.flush, 16, deadline_s=2.5)
+            except Exception:
+                pass
             finally:
                 self._companion_flush_inflight = False
-        self.sub_title = self._build_subtitle()
+        if self.is_mounted:
+            self.sub_title = self._build_subtitle()
 
     async def _companion_camera_tick(self) -> None:
         """One remote-camera driver step (drain commands + capture/forward a
@@ -7020,7 +7038,11 @@ class DitingApp(App):
         sink = self._companion_sink
         if sink is None or self._camera_tick_inflight:
             return
-        enabled = sink.refresh_camera_enabled()
+        try:
+            refresher = getattr(sink, "refresh_camera_enabled", None)
+            enabled = bool(refresher()) if callable(refresher) else False
+        except Exception:
+            return
         driver = self._camera_driver
         if not enabled:
             if driver is not None and driver.active:
@@ -7040,13 +7062,16 @@ class DitingApp(App):
                 return
             self._feedback_poll_mono = now_mono
         if driver is None:
-            from ..companion import runtime as _companion_runtime
-            driver = _companion_runtime.make_camera_driver(
-                sink,
-                on_feedback=_companion_runtime.make_feedback_handler(
-                    self._familiarity_store
-                ),
-            )
+            try:
+                from ..companion import runtime as _companion_runtime
+                driver = _companion_runtime.make_camera_driver(
+                    sink,
+                    on_feedback=_companion_runtime.make_feedback_handler(
+                        self._familiarity_store
+                    ),
+                )
+            except Exception:
+                return
             self._camera_driver = driver
             if driver is None:
                 return
@@ -7059,17 +7084,22 @@ class DitingApp(App):
             self._camera_tick_inflight = False
 
     def on_unmount(self) -> None:
-        # Stop any live remote-camera stream first so the Mac camera LED
-        # turns off immediately.
-        if self._camera_driver is not None:
-            try:
-                self._camera_driver.stop("tui exit")
-            except Exception:
-                pass
-            self._camera_driver = None
-        # Close the companion sink without running a synchronous blocking
-        # HTTPS flush on the UI thread — quitting the TUI must be instant
-        # even when the relay is unreachable or slow.
+        # Stop app-level timers first so no tick races with teardown.
+        for attr in (
+            "_companion_flush_timer",
+            "_camera_timer",
+            "_familiarity_flush_timer",
+            "_insight_timer",
+        ):
+            timer = getattr(self, attr, None)
+            if timer is not None:
+                try:
+                    timer.stop()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        # Close the companion sink first so any in-flight camera POST wakes
+        # immediately rather than stalling quit.
         if self._companion_sink is not None:
             close = getattr(self._companion_sink, "close", None)
             if callable(close):
@@ -7077,27 +7107,39 @@ class DitingApp(App):
                     close()
                 except Exception:
                     pass
+        # Stop any live remote-camera stream so the Mac camera LED turns off.
+        if self._camera_driver is not None:
+            try:
+                self._camera_driver.stop("tui exit")
+            except Exception:
+                pass
+            self._camera_driver = None
         # Flush + close the JSONL log on TUI exit so the file is
-        # complete and other processes can read it cleanly. Safe
-        # when logging is disabled (close() on a no-op logger is
-        # idempotent).
-        self._event_logger.close()
+        # complete and other processes can read it cleanly.
+        try:
+            self._event_logger.close()
+        except Exception:
+            pass
         # Final familiarity flush so a clean quit isn't lossy.
         if self._familiarity_store is not None:
             try:
                 self._familiarity_store.flush()
             except Exception:
                 pass
-        # Terminate the BLE helper subprocess if it was started.
-        if self._ble_poller is not None:
-            self._ble_poller.stop()
-        # Close the Bonjour browser if it was started. Joins the
-        # zeroconf background threads so the process exits cleanly.
-        if self._mdns_poller is not None:
-            self._mdns_poller.stop()
-        # Stop the LAN inventory poller if it was started.
-        if self._lan_inventory_poller is not None:
-            self._lan_inventory_poller.stop()
+        # Stop all background pollers independently so one failure never leaks
+        # the remaining subprocesses or background threads.
+        for attr in (
+            "_latency_poller",
+            "_ble_poller",
+            "_mdns_poller",
+            "_lan_inventory_poller",
+        ):
+            poller = getattr(self, attr, None)
+            if poller is not None:
+                try:
+                    poller.stop()
+                except Exception:
+                    pass
 
     async def _consumer_guard(self, coro) -> None:
         """Run an event-consumer coroutine, absorbing the teardown race.
@@ -7454,11 +7496,16 @@ class DitingApp(App):
                     self._refresh_environment_panel()
             except Exception:
                 # Same pattern as the BLE consumer — a poller
-                # hiccup must not tear down the TUI. Loop back
-                # to wait for a usable gateway.
-                pass
+                # hiccup must not tear down the TUI. Back off briefly before
+                # looping so a persistent error cannot spin the CPU.
+                await asyncio.sleep(2.0)
             finally:
-                poller.stop()
+                try:
+                    poller.stop()
+                except Exception:
+                    pass
+                if self._latency_poller is poller:
+                    self._latency_poller = None
 
     def _should_fire_throttled(
         self, event_type: str, target: str, cooldown_s: float = 30.0,
@@ -7652,14 +7699,14 @@ class DitingApp(App):
         except (asyncio.CancelledError, GeneratorExit):
             raise
         except Exception:
-            # Reset so a future `n` press can rebuild. Without this
-            # the gate in _ensure_mdns_poller would still see a non-
-            # None poller and refuse to restart.
+            pass
+        finally:
             try:
                 poller.stop()
-            finally:
-                if self._mdns_poller is poller:
-                    self._mdns_poller = None
+            except Exception:
+                pass
+            if self._mdns_poller is poller:
+                self._mdns_poller = None
 
     def _refresh_mdns_panel(self) -> None:
         try:
@@ -7777,11 +7824,14 @@ class DitingApp(App):
         except (asyncio.CancelledError, GeneratorExit):
             raise
         except Exception:
+            pass
+        finally:
             try:
                 poller.stop()
-            finally:
-                if self._lan_inventory_poller is poller:
-                    self._lan_inventory_poller = None
+            except Exception:
+                pass
+            if self._lan_inventory_poller is poller:
+                self._lan_inventory_poller = None
 
     def _refresh_lan_panel(self) -> None:
         try:
