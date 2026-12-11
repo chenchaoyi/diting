@@ -320,6 +320,14 @@ private func runScanViaLaunchOuter() -> Never {
         FileHandle.standardOutput.write("\n".data(using: .utf8)!)
     }
     try? FileManager.default.removeItem(atPath: outPath)
+    // `/usr/bin/open -W` always returns 0 for LaunchServices apps; propagate
+    // inner `emitError` payloads as exit code 2 + stderr so callers don't
+    // mistake a failed scan/connection for an empty result.
+    if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let err = obj["error"] as? String, !err.isEmpty {
+        FileHandle.standardError.write("\(err)\n".data(using: .utf8)!)
+        exit(2)
+    }
     exit(task.terminationStatus)
 }
 
@@ -472,6 +480,14 @@ private func runConnectionViaLaunchOuter() -> Never {
         FileHandle.standardOutput.write("\n".data(using: .utf8)!)
     }
     try? FileManager.default.removeItem(atPath: outPath)
+    // `/usr/bin/open -W` always returns 0 for LaunchServices apps; propagate
+    // inner `emitError` payloads as exit code 2 + stderr so callers don't
+    // mistake a failed scan/connection for an empty result.
+    if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let err = obj["error"] as? String, !err.isEmpty {
+        FileHandle.standardError.write("\(err)\n".data(using: .utf8)!)
+        exit(2)
+    }
     exit(task.terminationStatus)
 }
 

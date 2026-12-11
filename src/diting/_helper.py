@@ -212,6 +212,9 @@ def scan_with_error(
         return [], {}, "diting-tianer scan returned malformed JSON"
     if not isinstance(payload, dict):
         return [], {}, "diting-tianer scan returned unexpected JSON payload"
+    raw_err = payload.get("error")
+    if isinstance(raw_err, str) and raw_err.strip():
+        return [], {}, f"diting-tianer scan failed: {raw_err.strip()}"
     iface_meta = _normalize_iface_meta(payload.get("interface"))
     nets = payload.get("networks")
     if not isinstance(nets, list):
@@ -300,7 +303,7 @@ def connection_identity(binary: str, timeout: float = 6.0) -> dict:
         payload = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return {}
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or payload.get("error"):
         return {}
     return _normalize_iface_meta(payload.get("interface"))
 
@@ -356,14 +359,41 @@ def camsnap(
         args += ["--height", str(height)]
     if quality is not None:
         args += ["--quality", str(quality)]
+    import os
+    import signal
+
     try:
-        proc = subprocess.run(args, capture_output=True, timeout=timeout, check=False)
-    except (subprocess.TimeoutExpired, OSError):
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError:
+        return None, "error"
+    try:
+        stdout_bytes, _stderr_bytes = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except OSError:
+            proc.terminate()
+        try:
+            proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            try:
+                proc.communicate(timeout=1)
+            except Exception:  # noqa: BLE001
+                pass
         return None, "error"
     if proc.returncode != 0:
         return None, _CAMSNAP_STATUS_BY_EXIT.get(proc.returncode, "error")
     try:
-        payload = json.loads(proc.stdout)
+        payload = json.loads(stdout_bytes)
     except json.JSONDecodeError:
         return None, "error"
     if not isinstance(payload, dict):
@@ -383,10 +413,13 @@ class CamStream:
 
     def __init__(self, proc) -> None:
         self._proc = proc
+        self._closed = False
+        self.last_error: str | None = None
 
     def frames(self):
         """Yield ``{"fmt","w","h","b64"}`` per streamed line until the helper
-        exits or the stream is closed. Malformed lines are skipped."""
+        exits or the stream is closed. Malformed lines are skipped; helper
+        error payloads or premature subprocess exits raise RuntimeError."""
         stdout = self._proc.stdout
         if stdout is None:
             return
@@ -400,13 +433,30 @@ class CamStream:
                 continue
             if not isinstance(d, dict):
                 continue
+            err = d.get("error")
+            if isinstance(err, str) and err and not self._closed:
+                self.last_error = err
+                raise RuntimeError(f"camstream error: {err}")
             b64, w, h = d.get("b64"), d.get("w"), d.get("h")
             if isinstance(b64, str) and b64 and isinstance(w, int) and isinstance(h, int):
                 yield {"fmt": "jpeg", "w": w, "h": h, "b64": b64}
+        if not self._closed:
+            poll_fn = getattr(self._proc, "poll", None)
+            if callable(poll_fn):
+                rc = poll_fn()
+                if rc is None:
+                    try:
+                        rc = self._proc.wait(timeout=0.5)
+                    except (subprocess.TimeoutExpired, OSError, ValueError):
+                        rc = None
+                if rc is not None:
+                    raise RuntimeError(f"camstream exited unexpectedly (rc={rc})")
 
     def close(self) -> None:
         import os
         import signal
+
+        self._closed = True
 
         pid = getattr(self._proc, "pid", None)
         pgid: int | None = None
@@ -820,7 +870,11 @@ def associate(
             bssid=(payload.get("bssid") or None),
             keychain_saved=bool(payload.get("keychain_saved")),
         )
-    code = _ASSOCIATE_EXIT_TO_CODE.get(proc.returncode, "unknown")
+    json_code = payload.get("code")
+    if isinstance(json_code, str) and json_code in _ASSOCIATE_EXIT_TO_CODE.values():
+        code = json_code
+    else:
+        code = _ASSOCIATE_EXIT_TO_CODE.get(proc.returncode, "unknown")
     message = payload.get("error") if isinstance(payload.get("error"), str) else None
     if message is None and proc.stderr:
         message = proc.stderr.decode(errors="replace").strip() or None

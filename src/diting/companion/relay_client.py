@@ -250,6 +250,9 @@ class RelayClient:
         delete-on-delivery `/command` route and returns the sealed command
         envelopes, or [] on any failure. Never raises — a transport error
         or bad body degrades to "no commands this tick"."""
+        with self._lock:
+            if self._closed or self._auth_rejected:
+                return []
         headers = {
             "authorization": f"Bearer {self._token}",
             "user-agent": USER_AGENT,
