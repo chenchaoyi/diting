@@ -602,6 +602,7 @@ _ZH: dict[str, str] = {
     "Apple Proximity": "Apple Proximity",
     "Apple Continuity": "Apple Continuity",
     "MS device beacon": "Microsoft 信标",
+    "{n} samples": "{n} 次采样",
 
     # ---- CLI --help ----
     # NOTE: CLI --help / usage text is English-only by design (agent /

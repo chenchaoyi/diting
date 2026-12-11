@@ -10,6 +10,7 @@ iTerm) has been granted Location Services permission. Without it, all other
 fields still work and `bssid` comes back as None — the UI surfaces this.
 """
 
+import ipaddress
 import subprocess
 import time
 from datetime import datetime
@@ -147,8 +148,13 @@ def _get_default_router(iface_name: str = "") -> str | None:
         return None
     for line in proc.stdout.splitlines():
         parts = line.split()
-        if parts and parts[0] == "default":
-            return parts[1] if len(parts) >= 2 else None
+        if parts and parts[0] == "default" and len(parts) >= 2:
+            candidate = parts[1]
+            try:
+                ipaddress.IPv4Address(candidate)
+            except ValueError:
+                continue
+            return candidate
     return None
 
 
@@ -427,27 +433,11 @@ class MacOSWiFiBackend(WiFiBackend):
         _h_ssid, h_bssid = self._resolve_helper_identity(channel=ch_num)
         return "granted" if h_bssid else "denied"
 
-    def scan(self) -> list[ScanResult]:
-        # Helper-first: if the diting-tianer.app is installed it owns
-        # the Location Services grant and returns unredacted SSID /
-        # BSSID. Empty result (helper not installed, or installed but
-        # crashed) falls through to direct CoreWLAN, which still yields
-        # RSSI / channel even when identity is redacted.
-        if self._helper_path is not None:
-            results, meta = _helper.scan(self._helper_path)
-            if meta:
-                self._helper_iface_meta = meta
-            if results:
-                return results
-        iface = self._interface()
-        if iface is None:
-            return []
-        result, error = iface.scanForNetworksWithName_error_(None, None)
-        if error is not None or result is None:
-            return []
+    @staticmethod
+    def _networks_to_scan_results(networks) -> list[ScanResult]:
         ts = datetime.now().astimezone()
         out: list[ScanResult] = []
-        for net in result:
+        for net in networks:
             ch_num, ch_width, ch_band = _channel_fields(net.wlanChannel())
             bssid = net.bssid()
             if isinstance(bssid, str):
@@ -468,3 +458,38 @@ class MacOSWiFiBackend(WiFiBackend):
                 )
             )
         return _helper._dedup_by_bssid(out)
+
+    def get_scan_results(self) -> list[ScanResult]:
+        """Non-blocking read of CoreWLAN's cached scan results for startup
+        scene classification (dense-BSSID office detection). Never blocks
+        on an active radio scan or helper subprocess."""
+        iface = self._interface()
+        if iface is None:
+            return []
+        try:
+            cached = iface.cachedScanResults()
+        except Exception:
+            return []
+        if not cached:
+            return []
+        return self._networks_to_scan_results(cached)
+
+    def scan(self) -> list[ScanResult]:
+        # Helper-first: if the diting-tianer.app is installed it owns
+        # the Location Services grant and returns unredacted SSID /
+        # BSSID. Empty result (helper not installed, or installed but
+        # crashed) falls through to direct CoreWLAN, which still yields
+        # RSSI / channel even when identity is redacted.
+        if self._helper_path is not None:
+            results, meta = _helper.scan(self._helper_path)
+            if meta:
+                self._helper_iface_meta = meta
+            if results:
+                return results
+        iface = self._interface()
+        if iface is None:
+            return []
+        result, error = iface.scanForNetworksWithName_error_(None, None)
+        if error is not None or result is None:
+            return []
+        return self._networks_to_scan_results(result)

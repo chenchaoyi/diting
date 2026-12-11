@@ -146,7 +146,9 @@ def _link_score(
         score -= 5
         reasons.append("2.4 GHz crowding risk")
 
-    channel_load = _channel_load(results, link.channel, exclude_bssid=link.bssid)
+    channel_load = _channel_load(
+        results, link.channel, exclude_bssid=link.bssid, band=band,
+    )
     if channel_load >= 8:
         score -= 10
         reasons.append("busy channel")

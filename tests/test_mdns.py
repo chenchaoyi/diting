@@ -690,11 +690,11 @@ def test_poller_active_probe_scheduled_per_state_entry_at_cadence(
         return probes
 
     probes = asyncio.run(go())
-    update_probes = [p for p in probes if p[0] == "update"]
+    keepalive_probes = [p for p in probes if p[0] == "probe"]
     assert any(
         type_ == "_airplay._tcp.local." and name == "X"
-        for _, type_, name in update_probes
-    ), f"expected at least one update probe for X; got {probes!r}"
+        for _, type_, name in keepalive_probes
+    ), f"expected at least one active probe for X; got {probes!r}"
 
 
 def test_poller_active_probe_does_not_block_snapshot_yield(

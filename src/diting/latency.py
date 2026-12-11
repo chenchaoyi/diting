@@ -154,6 +154,9 @@ def _resolve_dns_anchor(
     return ipv6_fallback
 
 
+_DNS_DYNAMIC_STORE: object | None = None
+
+
 def _read_dns_server_addresses() -> list[str]:
     """Read ``State:/Network/Global/DNS`` ServerAddresses via PyObjC.
 
@@ -162,6 +165,7 @@ def _read_dns_server_addresses() -> list[str]:
     failure). Either path returns a list of stringly-typed IPs;
     malformed entries are skipped, never raised.
     """
+    global _DNS_DYNAMIC_STORE
     try:
         from SystemConfiguration import (
             SCDynamicStoreCopyValue,
@@ -169,15 +173,19 @@ def _read_dns_server_addresses() -> list[str]:
         )
     except Exception:
         return _scutil_dns_fallback()
-    try:
-        ds = SCDynamicStoreCreate(None, "diting-latency", None, None)
-    except Exception:
-        ds = None
+    ds = _DNS_DYNAMIC_STORE
+    if ds is None:
+        try:
+            ds = SCDynamicStoreCreate(None, "diting-latency", None, None)
+        except Exception:
+            ds = None
+        _DNS_DYNAMIC_STORE = ds
     if ds is None:
         return _scutil_dns_fallback()
     try:
         val = SCDynamicStoreCopyValue(ds, "State:/Network/Global/DNS")
     except Exception:
+        _DNS_DYNAMIC_STORE = None
         val = None
     if val is None:
         return []
@@ -316,6 +324,8 @@ class LatencyPoller:
         # Subsequent calls observe the cadence boundary at
         # ``dns_refresh_s`` seconds.
         self._last_dns_refresh: float | None = None
+        self._cached_wan_skipped_reason: str | None = None
+        self._wan_skipped_checked: bool = False
 
     async def events(self) -> AsyncIterator[LatencySample]:
         """Drain the sample stream until :meth:`stop` is called.
@@ -413,29 +423,43 @@ class LatencyPoller:
     def wan_ip(self) -> str | None:
         return self._wan_ip
 
+    def _refresh_wan_skipped_reason(self) -> str | None:
+        if self._wan_ip is not None:
+            self._cached_wan_skipped_reason = None
+            self._wan_skipped_checked = True
+            return None
+        if self._gateway_ip is None:
+            self._cached_wan_skipped_reason = "no_dns"
+            self._wan_skipped_checked = True
+            return "no_dns"
+        addresses = _read_dns_server_addresses()
+        if not addresses:
+            self._cached_wan_skipped_reason = "no_dns"
+            self._wan_skipped_checked = True
+            return "no_dns"
+        non_gateway = [a for a in addresses if a != self._gateway_ip]
+        self._cached_wan_skipped_reason = (
+            "dns_eq_gateway" if not non_gateway else None
+        )
+        self._wan_skipped_checked = True
+        return self._cached_wan_skipped_reason
+
     @property
     def wan_skipped_reason(self) -> str | None:
         """Why we are not running a WAN probe right now, or None.
 
         ``"no_dns"`` — SCDynamicStore returned nothing.
         ``"dns_eq_gateway"`` — the only configured DNS is the gateway.
-        Used by the Diagnostics panel to render
-        ``WAN n/a (DNS == gateway)`` instead of leaving the user
-        guessing.
+        Cached per ``dns_refresh_s`` cycle so UI-thread Diagnostics refreshes
+        never issue per-second SCDynamicStore / ``scutil --dns`` calls.
         """
         if self._wan_ip is not None:
             return None
         if self._gateway_ip is None:
             return "no_dns"
-        addresses = _read_dns_server_addresses()
-        if not addresses:
-            return "no_dns"
-        # If the only address is the gateway, that's the dns_eq_gateway
-        # case; otherwise we expect _wan_ip to be set by now.
-        non_gateway = [a for a in addresses if a != self._gateway_ip]
-        if not non_gateway:
-            return "dns_eq_gateway"
-        return None
+        if not self._wan_skipped_checked:
+            return self._refresh_wan_skipped_reason()
+        return self._cached_wan_skipped_reason
 
     def detect_initial_wan(self) -> None:
         """Resolve the WAN anchor once before :meth:`events` is called.
@@ -449,6 +473,7 @@ class LatencyPoller:
             return
         self._wan_ip = self._dns_resolver(self._gateway_ip)
         self._last_dns_refresh = self._clock()
+        self._refresh_wan_skipped_reason()
 
     def _wan_target_ip(self) -> str | None:
         """Resolve the WAN target for the next tick.
@@ -465,6 +490,7 @@ class LatencyPoller:
         ):
             self._wan_ip = self._dns_resolver(self._gateway_ip)
             self._last_dns_refresh = now
+            self._refresh_wan_skipped_reason()
         return self._wan_ip
 
     async def _probe_loop(self, target: str, ip_fn: Callable[[], str | None]) -> None:

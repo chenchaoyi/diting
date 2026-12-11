@@ -263,7 +263,7 @@ def diagnose_from_connection(scenario: str, conn: Connection | None) -> dict[str
         if conn.channel_band == "2.4 GHz":
             checks.append({"name": "band", "status": "warn", "summary": "2.4 GHz band"})
             recommendations.append(
-                t("2.4 GHz is narrow and crowded: switch to a 5 GHz or 6 GHz SSID/band for higher throughput.")
+                "2.4 GHz is narrow and crowded: switch to a 5 GHz or 6 GHz SSID/band for higher throughput."
             )
         elif conn.channel_band:
             checks.append({"name": "band", "status": "ok", "summary": conn.channel_band})
