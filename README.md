@@ -126,11 +126,12 @@ BSSID. Same path as menu-off-then-on, in one keystroke.
   coincidences (loss concentrated in the busy arrival hours →
   airtime contention) — plus hour-of-day / heatmap / per-network /
   daily-trend / top-contributor charts.
-- **Drive it from an agent or a script.** `status`, `scan`, `stream`, and
-  `analyze` accept `--json` for clean machine-readable output
-  (keys stay stable English even under `--lang zh`); the CLI never
-  prints a traceback and has documented exit codes. See
-  [Use from an agent](#use-from-an-agent-or-a-script).
+- **Drive it from an agent or a script.** `status`, `scan`, `analyze`,
+  `replay`, `troubleshoot`, `checkup`, `companion`, `setup`, `update`, and
+  `capabilities` accept `--json` for clean machine-readable output
+  (keys stay stable English even under `--lang zh`), while `stream` emits
+  canonical JSONL; the CLI never prints a traceback and has documented exit
+  codes. See [Use from an agent](#use-from-an-agent-or-a-script).
 - **Hand it to an AI chat for richer interpretation.**
   `diting analyze --for-llm` writes one self-contained `.md`
   (analyst prompt + the full report) and copies it to your
@@ -431,7 +432,7 @@ Point it at multiple files (shell glob) with an optional
 reports can't:
 
 ```bash
-diting analyze 'diting-*.jsonl' --since 30d
+diting analyze diting-*.jsonl --since 30d
 ```
 
 …produces, on top of the per-session block, **temporal &
@@ -484,7 +485,7 @@ JSON document via `diting analyze --json` — see
 ### Hand the data to an AI chat for richer interpretation
 
 ```bash
-diting analyze 'diting-*.jsonl' --since 30d --for-llm
+diting analyze diting-*.jsonl --since 30d --for-llm
 ```
 
 Writes **one** self-contained file —
@@ -530,7 +531,7 @@ you attach instead of the original.
 Add `--anonymize` when pasting into a public LLM:
 
 ```bash
-diting analyze 'diting-*.jsonl' --since 30d --for-llm --anonymize
+diting analyze diting-*.jsonl --since 30d --for-llm --anonymize
 ```
 
 SSIDs / BSSIDs / RFC1918 IPs / hostnames / BLE identifiers /
@@ -648,12 +649,13 @@ push-worthy events, and the phone pulls and decrypts them.
 
 - **Encrypted by default.** The full event is sealed with libsodium secretbox
   under a key that only ever travels in the QR; the relay (a Cloudflare Worker)
-  stores and forwards that ciphertext only. To make the notification useful at
-  a glance, the push also carries a short one-line summary in cleartext (e.g.
-  "BLE nearby: Magic Keyboard") — composed on the Mac, shown by the phone, and
-  visible to the relay and Apple in transit. It names only the same
-  low-sensitivity detail the app already shows; the structured event stays
-  encrypted in the envelope.
+  stores and forwards that ciphertext only. By default
+  (`DITING_COMPANION_PUSH_PRIVACY=opaque`), APNs notifications carry only a
+  content-free coarse category while the phone decrypts the full summary
+  locally inside the Notification Service Extension. If you explicitly opt in
+  with `DITING_COMPANION_PUSH_PRIVACY=summary`, pushes include a short
+  one-line cleartext summary visible to the relay and Apple in transit; the
+  structured event always stays encrypted in the envelope.
 - **Opt-in.** Nothing leaves the Mac until you pair. `diting companion unpair`
   stops it; `DITING_COMPANION=0` (or the `--no-companion` flag, e.g. for a
   self-test run that shouldn't spam your phone) disables forwarding without

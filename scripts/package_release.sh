@@ -33,7 +33,7 @@ if [ -z "$VERSION" ]; then
   VERSION="$(awk -F'"' '/^version = / { print $2 ; exit }' pyproject.toml)"
 fi
 if [ -z "$VERSION" ]; then
-  echo "could not determine version (pass as $1 or set pyproject.toml [project] version)" >&2
+  echo "could not determine version (pass as \$1 or set pyproject.toml [project] version)" >&2
   exit 1
 fi
 
