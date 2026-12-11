@@ -139,26 +139,29 @@ def decode(d: BLEDevice) -> dict[str, Any] | None:
 
     if frame == _FRAME_TLM and len(blob) >= 14:
         # frame(1) + version(1) + battery_mv_be(2) + temp_8.8_be(2)
-        # + adv_count_be(4) + sec_count_be(4); only version 0x00
-        # documented.
+        # + adv_count_be(4) + sec_count_be(4); only unencrypted version 0x00
+        # carries plaintext telemetry (0x01 is encrypted eTLM).
+        if blob[1] != 0x00:
+            return None
         battery_mv = (blob[2] << 8) | blob[3]
-        # Signed 8.8 fixed-point. The integer part is signed.
-        temp_int = blob[4]
-        if temp_int >= 128:
-            temp_int -= 256
-        temp_frac = blob[5] / 256.0
-        temperature_c = temp_int + temp_frac
         ad_count = (blob[6] << 24) | (blob[7] << 16) | (blob[8] << 8) | blob[9]
         sec_count = (blob[10] << 24) | (blob[11] << 16) | (blob[12] << 8) | blob[13]
         # Eddystone-TLM stores time in 0.1 s units.
         uptime_s = sec_count // 10
-        return {
+        out: dict[str, Any] = {
             "eddystone.frame": "TLM",
             "eddystone.battery_mv": battery_mv,
-            "eddystone.temperature_c": round(temperature_c, 2),
-            "eddystone.ad_count": ad_count,
-            "eddystone.uptime_s": uptime_s,
         }
+        # 0x8000 is the Eddystone-TLM sentinel for "temperature not supported".
+        if not (blob[4] == 0x80 and blob[5] == 0x00):
+            temp_int = blob[4]
+            if temp_int >= 128:
+                temp_int -= 256
+            temp_frac = blob[5] / 256.0
+            out["eddystone.temperature_c"] = round(temp_int + temp_frac, 2)
+        out["eddystone.ad_count"] = ad_count
+        out["eddystone.uptime_s"] = uptime_s
+        return out
 
     if frame == _FRAME_EID:
         return {"eddystone.frame": "EID"}

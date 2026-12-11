@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..ble import BLEDevice
+from ..ble import BLEDevice, _normalize_uuid
 from ..sanitize import sanitize_text
 from . import register
 
@@ -49,7 +49,7 @@ def xiaomi_fcc0_device_name(
     (`None`) on anything malformed or ambiguous.
     """
     for uuid, hex_str in service_data:
-        if uuid.upper() != _XIAOMI_FCC0_UUID:
+        if _normalize_uuid(uuid) != _XIAOMI_FCC0_UUID:
             continue
         try:
             blob = bytes.fromhex(hex_str)
@@ -79,7 +79,7 @@ def xiaomi_fcc0_device_name(
 def decode_fcc0(d: BLEDevice) -> dict[str, Any] | None:
     """Xiaomi HyperOS / Mi Continuity `0xFCC0` service-data decoder."""
     for uuid, hex_str in d.service_data:
-        if uuid.upper() != _XIAOMI_FCC0_UUID:
+        if _normalize_uuid(uuid) != _XIAOMI_FCC0_UUID:
             continue
         try:
             blob = bytes.fromhex(hex_str)

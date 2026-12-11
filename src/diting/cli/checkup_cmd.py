@@ -191,7 +191,7 @@ def _print_report_human(report: CheckupReport) -> None:
                 t("Tracker") if item.category == "tracker" else t("BLE Camera")
             )
             rssi = f"{item.rssi_dbm} dBm" if item.rssi_dbm is not None else "n/a"
-            print(f"  [{conf}] [{cat}] {item.label} ({rssi}) · {item.identifier}")
+            print(f"  [{conf}] [{cat}] {t(item.label)} ({rssi}) · {item.identifier}")
             for reason in item.reasons:
                 print(f"      - {_localize_checkup_text(reason)}")
 
@@ -208,16 +208,25 @@ def _print_report_human(report: CheckupReport) -> None:
                 status=gw_status,
             )
         )
-        if gw.dns_latency_ms is not None:
+        if (
+            gw.dns_latency_ms is not None
+            or gw.dns_fake_ip_proxy
+            or gw.dns_nxdomain_hijacked
+        ):
             hijack_label = (
                 t("skipped (local Fake-IP VPN/proxy)")
                 if gw.dns_fake_ip_proxy
                 else (t("yes") if gw.dns_nxdomain_hijacked else t("no"))
             )
+            ms_label = (
+                f"{gw.dns_latency_ms:.1f}"
+                if gw.dns_latency_ms is not None
+                else "n/a"
+            )
             print(
                 t(
                     "  DNS latency: {ms} ms · NXDOMAIN hijack: {hijack}",
-                    ms=f"{gw.dns_latency_ms:.1f}",
+                    ms=ms_label,
                     hijack=hijack_label,
                 )
             )

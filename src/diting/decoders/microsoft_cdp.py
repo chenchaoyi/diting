@@ -30,6 +30,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..ble import BLEDevice
+from ..sanitize import sanitize_text
 from . import register
 
 _MICROSOFT_CID = 0x0006
@@ -158,7 +159,7 @@ def decode_swift_pair(d: BLEDevice) -> dict[str, Any] | None:
         # so the modal doesn't print "Surface Pen\x00\x00".
         name_bytes = name_bytes.rstrip(b"\x00")
         try:
-            out["swift_pair.model"] = name_bytes.decode("utf-8")
+            out["swift_pair.model"] = sanitize_text(name_bytes.decode("utf-8"))
         except UnicodeDecodeError:
             out["swift_pair.model_hex"] = name_bytes.hex()
     return out

@@ -524,11 +524,16 @@ def _ensure_helper_ready() -> str | None:
             bundle,
             "--args", "-AppleLanguages", f"({bundle_tag})",
         ]
-        subprocess.Popen(
+        proc = subprocess.Popen(
             open_argv,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
-    except OSError as e:
+        if proc is not None and hasattr(proc, "wait"):
+            try:
+                proc.wait(timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
+    except (OSError, subprocess.SubprocessError) as e:
         print(t("  failed to open helper: {err}", err=e))
         return binary
 

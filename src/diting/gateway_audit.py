@@ -349,10 +349,12 @@ async def _http_exchange(
     if not is_lan_http_url(url):
         return None
     parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "http":
+        return None
     host = parsed.hostname
     if not host:
         return None
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    port = parsed.port or 80
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
@@ -379,7 +381,22 @@ async def _http_exchange(
     try:
         writer.write(head + body)
         await asyncio.wait_for(writer.drain(), timeout=timeout_s)
-        raw = await asyncio.wait_for(reader.read(_MAX_XML_BYTES), timeout=timeout_s)
+        chunks: list[bytes] = []
+        total = 0
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        while total < _MAX_XML_BYTES:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            chunk = await asyncio.wait_for(
+                reader.read(_MAX_XML_BYTES - total),
+                timeout=remaining,
+            )
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        raw = b"".join(chunks)
     except (OSError, asyncio.TimeoutError):
         return None
     finally:
@@ -459,14 +476,17 @@ async def probe_upnp_igd(timeout_s: float = 1.5) -> tuple[bool, tuple[UpnpPortMa
         if ctrl is None:
             continue
         svc_type, ctrl_url = ctrl
+        clean_svc = svc_type.replace("\r", "").replace("\n", "").strip()
+        if not clean_svc:
+            continue
         for idx in range(_MAX_UPNP_MAPPINGS):
-            soap = build_upnp_port_mapping_soap(svc_type, idx)
+            soap = build_upnp_port_mapping_soap(clean_svc, idx)
             reply = await _http_exchange(
                 ctrl_url,
                 method="POST",
                 headers={
                     "Content-Type": 'text/xml; charset="utf-8"',
-                    "SOAPAction": f'"{svc_type}#GetGenericPortMappingEntry"',
+                    "SOAPAction": f'"{clean_svc}#GetGenericPortMappingEntry"',
                 },
                 body=soap,
                 timeout_s=0.9,
@@ -548,6 +568,7 @@ async def probe_gateway_ports(
 
 _FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_IPV6_ULA_NET = ipaddress.ip_network("fc00::/7")
 
 
 def _is_fake_ip_candidate(ip_str: str) -> bool:
@@ -555,8 +576,8 @@ def _is_fake_ip_candidate(ip_str: str) -> bool:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
-    if addr.version != 4:
-        return False
+    if addr.version == 6:
+        return addr in _IPV6_ULA_NET
     return addr in _FAKE_IP_NET or addr in _CGNAT_NET or addr.is_private
 
 

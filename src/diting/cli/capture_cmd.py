@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from ..i18n import t
+from ..i18n import pad_cells, t
 from .registry import _emit_cli_error, _parse_duration_seconds, _pop_arg_value, _render_help
 from .sensors_cmd import _parse_sensors
 
@@ -70,7 +70,7 @@ def _run_capture(argv: list[str], *, scene: str | None = None) -> None:
             sys.exit(2)
         if sensors is not None:
             try:
-                _parse_sensors(sensors)
+                _parse_sensors(sensors, raise_on_error=True)
             except ValueError as exc:
                 _emit_cli_error(
                     t("capture start: {msg}", msg=str(exc)),
@@ -131,8 +131,11 @@ def _run_capture(argv: list[str], *, scene: str | None = None) -> None:
             print(t("(no capture sessions)"))
         else:
             for v in views:
-                print(f"  {v['name']:<16} {v['status']:<8} "
-                      f"pid={v.get('pid')}  {v['capture_path']}")
+                print(
+                    f"  {pad_cells(str(v['name']), 16)} "
+                    f"{pad_cells(str(v['status']), 8)} "
+                    f"pid={v.get('pid')}  {v['capture_path']}"
+                )
         return
 
     if action == "status":
@@ -290,9 +293,13 @@ def _follow_capture(store, name: str) -> None:
             elif inode is None:
                 inode = st.st_ino
             if st.st_size > pos:
-                with path.open("rb") as fh:
-                    fh.seek(pos)
-                    raw = fh.read()
+                try:
+                    with path.open("rb") as fh:
+                        fh.seek(pos)
+                        raw = fh.read()
+                except OSError:
+                    time.sleep(0.5)
+                    continue
                 last_nl = raw.rfind(b"\n")
                 if last_nl >= 0:
                     complete = raw[: last_nl + 1]

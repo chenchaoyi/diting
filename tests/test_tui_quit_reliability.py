@@ -277,6 +277,9 @@ def test_diting_app_quits_promptly_when_relay_flush_is_blackholed(
         def flush(self, max_batch: int | None = None, *, deadline_s: float | None = None):
             return self.client.flush(max_batch, deadline_s=deadline_s)
 
+        def refresh_camera_enabled(self) -> bool:
+            return False
+
         def close(self) -> None:
             self.client.close()
 
@@ -294,13 +297,18 @@ def test_diting_app_quits_promptly_when_relay_flush_is_blackholed(
             ble_helper_path="",
             lan_active_probe=False,
         )
-        async with app.run_test() as pilot:
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause()
             flush_task = asyncio.create_task(app._companion_flush())
             while not in_post.is_set():
                 await asyncio.sleep(0.005)
             t0 = time.monotonic()
             await pilot.press("q")
             flush_task.cancel()
+            try:
+                await flush_task
+            except asyncio.CancelledError:
+                pass
             return t0
 
     try:
