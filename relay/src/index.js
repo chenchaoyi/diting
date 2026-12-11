@@ -136,6 +136,9 @@ async function authorizeOrBind(env, channelId, request) {
     if (revoked) throw new HttpError(403, "channel revoked");
   } catch (e) {
     if (e instanceof HttpError) throw e;
+    if (!String(e?.message || e).toLowerCase().includes("no such table")) {
+      throw e;
+    }
     // Table may not exist yet before 0005_revoked_channels.sql is applied.
   }
   await env.DB.prepare(
@@ -150,12 +153,29 @@ async function authorizeOrBind(env, channelId, request) {
   return row;
 }
 
-// Read paths must not create channels: an unknown channel is a 404.
+// Read paths must not create channels: an unknown channel is a 404,
+// while an explicitly unpaired channel tombstoned in `revoked_channels`
+// returns 403 so clients distinguish real revocation from proxy/race 404s.
 async function authorizeExisting(env, channelId, request) {
   const token = bearer(request);
   if (!token) throw new HttpError(401, "missing bearer token");
   const row = await getChannel(env, channelId);
-  if (!row) throw new HttpError(404, "unknown channel");
+  if (!row) {
+    try {
+      const revoked = await env.DB.prepare(
+        "SELECT channel FROM revoked_channels WHERE channel=?",
+      )
+        .bind(channelId)
+        .first();
+      if (revoked) throw new HttpError(403, "channel revoked");
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      if (!String(e?.message || e).toLowerCase().includes("no such table")) {
+        throw e;
+      }
+    }
+    throw new HttpError(404, "unknown channel");
+  }
   const hash = await tokenHash(token);
   if (!timingSafeEqual(row.token_hash, hash)) throw new HttpError(403, "forbidden");
   return row;
@@ -200,6 +220,7 @@ async function pruneStalePushToken(env, channelId, token) {
 }
 
 async function handleStore(env, ctx, channelId, request) {
+  if (!bearer(request)) throw new HttpError(401, "missing bearer token");
   const body = await readJsonWithLimit(request, MAX_BODY_BYTES);
   // A cleartext push summary may ride alongside the sealed envelope as a
   // `push` sibling. Strip it before validation/storage — only the
@@ -273,7 +294,8 @@ async function handlePull(env, channelId, url, request) {
   )
     .bind(channelId, puller, nowSec())
     .run();
-  const since = Number.parseInt(url.searchParams.get("since") || "0", 10) || 0;
+  const rawSince = Number.parseInt(url.searchParams.get("since") || "0", 10);
+  const since = Number.isInteger(rawSince) && rawSince > 0 ? rawSince : 0;
   const maxPull = Number(env.MAX_PULL) || 500;
   const requestedLimit = Number.parseInt(url.searchParams.get("limit") || "", 10);
   const limit =
@@ -329,6 +351,7 @@ async function handlePresence(env, channelId, request) {
 }
 
 async function handleRegisterApns(env, channelId, request) {
+  if (!bearer(request)) throw new HttpError(401, "missing bearer token");
   const body = await readJsonWithLimit(request, MAX_BODY_BYTES);
   if (!body || typeof body !== "object" || !isValidDeviceToken(body.token)) {
     throw new HttpError(400, "invalid apns 'token'");
@@ -403,6 +426,7 @@ async function handleWebSocket(env, channelId, request) {
 //   a restarted client reusing seq is never silently swallowed.
 async function handleQueueStore(env, ctx, table, ttl, maxBytes, channelId, request) {
   if (!QUEUE_TABLES.has(table)) throw new HttpError(404, "not found");
+  if (!bearer(request)) throw new HttpError(401, "missing bearer token");
   const envelope = await readJsonWithLimit(request, maxBytes);
   validateEnvelope(envelope, channelId);
   await authorizeOrBind(env, channelId, request);
@@ -463,7 +487,7 @@ async function route(request, env, ctx) {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean); // ["v1","channel",":id",...]
   if (parts.length === 0) return new Response("diting companion relay\n");
-  if (parts[0] !== "v1" || parts[1] !== "channel" || !parts[2]) {
+  if (parts.length > 4 || parts[0] !== "v1" || parts[1] !== "channel" || !parts[2]) {
     throw new HttpError(404, "not found");
   }
   let channelId;
@@ -549,6 +573,15 @@ async function pruneExpired(env) {
     await env.DB.prepare("DELETE FROM push_devices WHERE updated<=?")
       .bind(pushDeviceCutoff)
       .run();
+    // Clear legacy channels.apns_token whenever its backing push_devices row
+    // has aged out, so expired 90-day tokens cannot resurrect via fallback.
+    await env.DB.prepare(
+      "UPDATE channels SET apns_token = NULL " +
+        "WHERE apns_token IS NOT NULL AND NOT EXISTS (" +
+        "SELECT 1 FROM push_devices " +
+        "WHERE push_devices.channel = channels.channel " +
+        "AND push_devices.token = channels.apns_token)",
+    ).run();
   } catch {}
 }
 

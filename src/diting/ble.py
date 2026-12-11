@@ -365,6 +365,7 @@ _SERVICE_CATEGORY: dict[str, str] = {
     "111E": "Audio",
     "FE9F": "Find My",
     "FD5A": "Find My",
+    "FD44": "Find My",
 }
 
 # Standard Bluetooth SIG base UUID; 16-bit short codes embed at chars 4-7
@@ -1080,7 +1081,7 @@ def detect_advertisement(obj: dict[str, Any]) -> tuple[str | None, str | None]:
         return _eddystone_subtype(obj), None
     if "FEED" in services or "FEEC" in services:
         return "Tile", None
-    if "FD5A" in services:
+    if "FD5A" in services or "FD44" in services:
         return "Find My target", None
     if "FDEE" in services:
         return "Huawei Nearby", None

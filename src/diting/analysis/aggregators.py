@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import math
 import statistics
 from dataclasses import replace
 from datetime import date as _date
@@ -44,6 +45,22 @@ for _sig, _types in _MONITOR_EVENT_TYPES.items():
 # ---------- stateful single-pass accumulators ----------
 
 
+def _finite_num(val: Any) -> float | None:
+    """Return finite float for numeric values, rejecting bool / NaN / Inf."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    f = float(val)
+    return f if math.isfinite(f) else None
+
+
+def _str_or(val: Any, default: str = "") -> str:
+    return val if isinstance(val, str) and val else default
+
+
+def _opt_str(val: Any) -> str | None:
+    return val if isinstance(val, str) and val else None
+
+
 class _CoverageAcc:
     __slots__ = ("manifest", "permissions", "counts")
 
@@ -59,7 +76,8 @@ class _CoverageAcc:
             and isinstance(ev.get("monitors"), dict)
         ):
             self.manifest = ev["monitors"]
-            self.permissions = ev.get("permissions") or {}
+            raw_perms = ev.get("permissions")
+            self.permissions = raw_perms if isinstance(raw_perms, dict) else {}
         signals = _EVENT_TYPE_TO_SIGNALS.get(kind)
         if signals:
             for sig in signals:
@@ -91,10 +109,12 @@ class _ConnectionQualityAcc:
         q = ev.get("quality")
         if not isinstance(q, dict):
             return
-        if isinstance(q.get("rssi_dbm"), (int, float)):
-            self.rssis.append(int(q["rssi_dbm"]))
-        if isinstance(q.get("snr_db"), (int, float)):
-            self.snrs.append(int(q["snr_db"]))
+        rssi = _finite_num(q.get("rssi_dbm"))
+        if rssi is not None:
+            self.rssis.append(int(rssi))
+        snr = _finite_num(q.get("snr_db"))
+        if snr is not None:
+            self.snrs.append(int(snr))
         self.last = q
         if kind == "link_state" and ev.get("state") == "associated":
             self.last_ls = ev
@@ -107,12 +127,12 @@ class _ConnectionQualityAcc:
             return int(statistics.median(xs)) if xs else None
 
         return ConnectionQualitySummary(
-            ssid=self.last_ls.get("ssid"),
-            bssid=self.last_ls.get("bssid"),
-            security=self.last_ls.get("security"),
-            channel=self.last.get("channel"),
-            channel_band=self.last.get("channel_band"),
-            phy_mode=self.last.get("phy_mode"),
+            ssid=_opt_str(self.last_ls.get("ssid")),
+            bssid=_opt_str(self.last_ls.get("bssid")),
+            security=_opt_str(self.last_ls.get("security")),
+            channel=self.last.get("channel") if isinstance(self.last.get("channel"), int) and not isinstance(self.last.get("channel"), bool) else None,
+            channel_band=_opt_str(self.last.get("channel_band")),
+            phy_mode=_opt_str(self.last.get("phy_mode")),
             rssi_p50=_p50(self.rssis),
             rssi_min=min(self.rssis) if self.rssis else None,
             rssi_max=max(self.rssis) if self.rssis else None,
@@ -152,9 +172,9 @@ class _BleDwellAcc:
 
     def feed(self, ev: dict[str, Any], kind: Any) -> None:
         if kind == "ble_device_left":
-            val = ev.get("seen_for_seconds")
-            if isinstance(val, (int, float)) and val >= 0:
-                self.dwells.append(float(val))
+            val = _finite_num(ev.get("seen_for_seconds"))
+            if val is not None and val >= 0:
+                self.dwells.append(val)
 
     def finalize(self) -> DwellSummary | None:
         if not self.dwells:
@@ -238,16 +258,20 @@ class _PerNetworkAcc:
         if kind in ("connection_update", "link_state"):
             state = ev.get("state")
             if state == "associated":
-                self.ctx.append((ts, ev.get("bssid"), ev.get("ssid")))
+                self.ctx.append((ts, _opt_str(ev.get("bssid")), _opt_str(ev.get("ssid"))))
             elif state == "disassociated":
                 self.ctx.append((ts, None, None))
         elif kind == "roam":
-            new_bssid = ev.get("new_bssid")
-            new_ssid = ev.get("new_ssid") or ev.get("ssid")
+            new_bssid = _opt_str(ev.get("new_bssid"))
+            new_ssid = _opt_str(ev.get("new_ssid")) or _opt_str(ev.get("ssid"))
             if new_bssid or new_ssid:
                 self.ctx.append((ts, new_bssid, new_ssid))
         self.records.append(
-            (ts, kind or "unknown", ev.get("new_bssid") or ev.get("bssid"))
+            (
+                ts,
+                _str_or(kind, "unknown"),
+                _opt_str(ev.get("new_bssid")) or _opt_str(ev.get("bssid")),
+            )
         )
 
     def finalize(self) -> tuple[NetworkAggregate, ...]:
@@ -307,32 +331,34 @@ class _TopContributorsAcc:
         key_computed: bool = False,
     ) -> None:
         if kind == "roam":
-            b = ev.get("new_bssid")
+            b = _opt_str(ev.get("new_bssid"))
             if b:
                 self.bssid_roam[b] = self.bssid_roam.get(b, 0) + 1
         elif kind == "rf_stir":
-            b = ev.get("bssid")
+            b = _opt_str(ev.get("bssid"))
             if b:
                 self.bssid_stir[b] = self.bssid_stir.get(b, 0) + 1
         elif kind == "ble_device_seen":
             key = stable_key if key_computed else _parsing._ble_stable_key(ev)
-            if key:
+            if isinstance(key, str) and key:
                 entry = self.ble_seen.setdefault(key, {"count": 0})
                 entry["count"] += 1
-                entry["name"] = entry.get("name") or ev.get("name")
-                entry["vendor"] = entry.get("vendor") or ev.get("vendor")
+                entry["name"] = entry.get("name") or _opt_str(ev.get("name"))
+                entry["vendor"] = entry.get("vendor") or _opt_str(ev.get("vendor"))
         elif kind == "lan_host_dhcp_rotation":
-            mac = ev.get("mac")
+            mac = _opt_str(ev.get("mac"))
             if mac:
                 entry = self.lan_rotate.setdefault(mac, {"count": 0})
                 entry["count"] += 1
-                entry["vendor"] = entry.get("vendor") or ev.get("vendor")
+                entry["vendor"] = entry.get("vendor") or _opt_str(ev.get("vendor"))
                 entry["bonjour_name"] = (
-                    entry.get("bonjour_name") or ev.get("bonjour_name")
+                    entry.get("bonjour_name") or _opt_str(ev.get("bonjour_name"))
                 )
-                entry["hostname"] = entry.get("hostname") or ev.get("hostname")
+                entry["hostname"] = entry.get("hostname") or _opt_str(ev.get("hostname"))
                 entry["ip"] = (
-                    entry.get("ip") or ev.get("new_ip") or ev.get("ip")
+                    entry.get("ip")
+                    or _opt_str(ev.get("new_ip"))
+                    or _opt_str(ev.get("ip"))
                 )
 
     def finalize(self, *, n: int = 10) -> TopContributors:
@@ -664,7 +690,7 @@ def analyze(
         if kind == "link_state":
             state = ev.get("state")
             if state == "associated":
-                associations.append((ev.get("ssid"), ev.get("bssid")))
+                associations.append((_opt_str(ev.get("ssid")), _opt_str(ev.get("bssid"))))
             elif state == "disassociated":
                 disassociates += 1
         elif kind == "roam":
@@ -674,20 +700,20 @@ def analyze(
             else:
                 inter_ap_roams += 1
         elif kind == "rf_stir":
-            mode = ev.get("mode") or "unknown"
+            mode = _str_or(ev.get("mode"), "unknown")
             stir_modes[mode] = stir_modes.get(mode, 0) + 1
-            conf = ev.get("confidence") or "unknown"
+            conf = _str_or(ev.get("confidence"), "unknown")
             stir_confidences[conf] = stir_confidences.get(conf, 0) + 1
-            loc = ev.get("location") or "unknown"
+            loc = _str_or(ev.get("location"), "unknown")
             stir_locations[loc] = stir_locations.get(loc, 0) + 1
-            mag = ev.get("magnitude_db")
-            if isinstance(mag, (int, float)):
-                stir_sigmas.append(float(mag))
+            mag = _finite_num(ev.get("magnitude_db"))
+            if mag is not None:
+                stir_sigmas.append(mag)
         elif kind == "latency_spike":
-            target = ev.get("target") or "unknown"
+            target = _str_or(ev.get("target"), "unknown")
             latency_by_target[target] = latency_by_target.get(target, 0) + 1
-            rtt = ev.get("rtt_ms")
-            if isinstance(rtt, (int, float)):
+            rtt = _finite_num(ev.get("rtt_ms"))
+            if rtt is not None:
                 latency_max_rtt = (
                     rtt if latency_max_rtt is None
                     else max(latency_max_rtt, rtt)
@@ -697,8 +723,8 @@ def analyze(
                 distinct_router_ips.add(ip)
         elif kind == "loss_burst":
             loss_count += 1
-            pct = ev.get("loss_pct")
-            if isinstance(pct, (int, float)):
+            pct = _finite_num(ev.get("loss_pct"))
+            if pct is not None:
                 loss_max_pct = (
                     pct if loss_max_pct is None else max(loss_max_pct, pct)
                 )
@@ -710,14 +736,14 @@ def analyze(
                     distinct_router_ips.add(ip)
         elif kind == "network_change":
             network_changes.append((
-                ev.get("previous_router_ip"),
-                ev.get("new_router_ip"),
+                _opt_str(ev.get("previous_router_ip")),
+                _opt_str(ev.get("new_router_ip")),
             ))
         elif kind == "session_meta":
             scene = ev.get("scene")
             if isinstance(scene, str) and scene:
                 scenes_observed.append(scene)
-                src = ev.get("scene_source") or "default"
+                src = _str_or(ev.get("scene_source"), "default")
                 if scene not in scene_sources_map or (
                     source_rank.get(src, 0)
                     > source_rank.get(scene_sources_map[scene], 0)

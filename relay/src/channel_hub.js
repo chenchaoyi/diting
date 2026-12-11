@@ -11,16 +11,30 @@ const VALID_ROLES = new Set(["desktop", "mobile"]);
 const SUPPORTED_VERSIONS = new Set([1, 2, 3]);
 const MAX_WS_COMMAND_BYTES = 64 * 1024;
 const MAX_WS_MEDIA_BYTES = 512 * 1024;
+const WS_WRAPPER_HEADROOM_BYTES = 2048;
 
-function isValidSealedEnvelope(env) {
+function isValidSealedEnvelope(env, expectedChannel) {
   if (!env || typeof env !== "object" || Array.isArray(env)) return false;
   if (!SUPPORTED_VERSIONS.has(env.v)) return false;
   if (typeof env.ch !== "string" || !env.ch) return false;
+  if (expectedChannel && env.ch !== expectedChannel) return false;
   if (!Number.isInteger(env.seq) || env.seq < 1) return false;
   for (const k of ["ts", "n", "ct"]) {
     if (typeof env[k] !== "string" || !env[k]) return false;
   }
   return true;
+}
+
+function extractChannelId(url) {
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length >= 3 && parts[0] === "v1" && parts[1] === "channel") {
+    try {
+      return decodeURIComponent(parts[2]);
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export class ChannelHub extends DurableObject {
@@ -33,9 +47,13 @@ export class ChannelHub extends DurableObject {
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
       const rawRole = url.searchParams.get("role") || "mobile";
       const role = VALID_ROLES.has(rawRole) ? rawRole : "mobile";
+      const channelId = extractChannelId(url);
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, [role]);
+      if (channelId) {
+        server.serializeAttachment({ role, channelId });
+      }
       return new Response(null, { status: 101, webSocket: client });
     }
     return new Response("not found", { status: 404 });
@@ -100,12 +118,20 @@ export class ChannelHub extends DurableObject {
     }
     // Optional direct blind relay of sealed media/command envelopes over WSS
     // to peer role sockets (same channel only; opaque ciphertext).
+    const meta = typeof ws.deserializeAttachment === "function"
+      ? ws.deserializeAttachment()
+      : null;
+    const expectedChannel = meta && typeof meta.channelId === "string"
+      ? meta.channelId
+      : null;
     if (
       (msg.kind === "media" || msg.kind === "command") &&
-      isValidSealedEnvelope(msg.envelope)
+      isValidSealedEnvelope(msg.envelope, expectedChannel)
     ) {
       const limit = msg.kind === "media" ? MAX_WS_MEDIA_BYTES : MAX_WS_COMMAND_BYTES;
-      if (new TextEncoder().encode(message).byteLength > limit) return;
+      if (new TextEncoder().encode(message).byteLength > limit + WS_WRAPPER_HEADROOM_BYTES) {
+        return;
+      }
       const targetRole = msg.kind === "media" ? "mobile" : "desktop";
       await this.broadcast(msg.kind, msg.envelope, targetRole);
     }

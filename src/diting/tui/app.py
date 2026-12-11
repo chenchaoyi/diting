@@ -2201,7 +2201,7 @@ def _ble_event_vendor_label(
     `(unknown)`.
     """
     if vendor:
-        display = _BLE_VENDOR_DISPLAY.get(vendor, vendor)
+        display = _short_vendor(vendor)
         # Truncate-only (rstrip the padding fit_cells adds): the event
         # line is free-flow, not a fixed column, so no trailing pad.
         return fit_cells(display, _BLE_EVENT_VENDOR_MAX, ellipsis=True).rstrip()
@@ -2780,7 +2780,7 @@ def _ble_vendors_line(devices: list[BLEDevice]) -> Text:
     unknown = 0
     for d in devices:
         if d.vendor:
-            counts[d.vendor] += 1
+            counts[_short_vendor(d.vendor)] += 1
         else:
             unknown += 1
     line = Text()
@@ -2789,14 +2789,9 @@ def _ble_vendors_line(devices: list[BLEDevice]) -> Text:
     if not top and unknown == 0:
         line.append(t("(none)"), style="dim")
         return line
-    # Apply the same alias map the per-row table uses, so the
-    # diagnostics summary doesn't show "Anhui Huami Information
-    # Technology Co., Ltd. 5" alongside list rows that read
-    # "Huami". The map lives at module scope so callers stay
-    # cheap; unrecognised vendors fall through unchanged.
-    parts: list[str] = [
-        f"{_BLE_VENDOR_DISPLAY.get(vendor, vendor)} {n}" for vendor, n in top
-    ]
+    # Counts are already bucketed by `_short_vendor`, so dual spellings
+    # ("Apple Inc." vs "Apple, Inc.", "HUAWEI" vs "Huawei") merge cleanly.
+    parts: list[str] = [f"{vendor} {n}" for vendor, n in top]
     if unknown:
         # Match the column placeholder convention. The literal `?`
         # prefix scans as a typo in this diagnostics row; `(unknown)`
@@ -3287,7 +3282,8 @@ _BLE_VENDOR_DISPLAY: dict[str, str] = {
     # 0x004C spelling ("Apple, Inc.") so Apple never splits into two buckets.
     "Apple Inc.": "Apple, Inc.",
     "Hewlett Packard Enterprise": "HP Enterprise",
-    "Samsung Electronics Co. Ltd.": "Samsung Electronics",
+    "Samsung Electronics Co. Ltd.": "Samsung",
+    "Samsung Electronics Co., Ltd.": "Samsung",
     "TomTom International BV": "TomTom",
     "Belkin International, Inc.": "Belkin",
     "Garmin International, Inc.": "Garmin",
@@ -3329,18 +3325,36 @@ _BLE_VENDOR_DISPLAY: dict[str, str] = {
     # Long-tail registrant confirmed in a 2026-06-23 live audit — 29 chars,
     # overflows the event vendor slot without an alias.
     "Edifier International Limited": "Edifier",
+    # Common Bluetooth SIG registrants (>24 chars) confirmed in live audits.
+    "Bluetrum Technology Co.,Ltd": "Bluetrum",
+    "Zhuhai Jieli technology Co.,Ltd": "Jieli",
+    "Realtek Semiconductor Corporation": "Realtek",
+    "Espressif Systems (Shanghai) Co., Ltd.": "Espressif",
+    "Harman International Industries, Inc.": "Harman",
+    "OnePlus Electronics (Shenzhen) Co., Ltd.": "OnePlus",
+    "Shenzhen Baseus Technology Co., Ltd.": "Baseus",
+    "Lenovo (Singapore) Pte Ltd.": "Lenovo",
+    "NOTHING TECHNOLOGY LIMITED": "Nothing",
+    "Meizu Technology Co., Ltd.": "Meizu",
+    "Dell Computer Corporation": "Dell",
+    "Google LLC": "Google",
 }
 
+
+def _norm_vendor_key(name: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[,.]+", " ", name.strip())).strip().lower()
+
+
 _BLE_VENDOR_DISPLAY_NORM: dict[str, str] = {
-    re.sub(r"\s+", " ", k.strip()).lower().rstrip("."): v
+    _norm_vendor_key(k): v
     for k, v in _BLE_VENDOR_DISPLAY.items()
 }
 
 
 def _short_vendor(name: str) -> str:
     """Return the compact display alias for a BLE vendor string, tolerating
-    SIG/OUI differences in casing, double-spaces, and trailing periods."""
-    norm = re.sub(r"\s+", " ", name.strip()).lower().rstrip(".")
+    SIG/OUI differences in casing, punctuation, double-spaces, and trailing periods."""
+    norm = _norm_vendor_key(name)
     return _BLE_VENDOR_DISPLAY_NORM.get(norm, _BLE_VENDOR_DISPLAY.get(name, name))
 
 

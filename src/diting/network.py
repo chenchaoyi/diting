@@ -96,12 +96,17 @@ class NetworkInventory:
         MAC last byte is the largest value not exceeding `bssid_last`,
         within `window` of it. Returns None if no AP qualifies.
         """
+        if bssid_last < 0:
+            return None
         best_ap: APEntry | None = None
         best_distance = window + 1
         for ap in self.aps:
             if not predicate(ap):
                 continue
-            distance = bssid_last - _last_byte(ap.mgmt_mac)
+            ap_last = _last_byte(ap.mgmt_mac)
+            if ap_last < 0:
+                continue
+            distance = bssid_last - ap_last
             if 0 <= distance < best_distance:
                 best_distance = distance
                 best_ap = ap

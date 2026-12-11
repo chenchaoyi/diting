@@ -41,6 +41,7 @@ just drifts overnight and may fire false positives the next morning
 from __future__ import annotations
 
 import json
+import math
 import statistics
 from collections import deque
 from dataclasses import dataclass
@@ -48,6 +49,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .network import NetworkInventory, cluster_label
+from .paths import atomic_write_text
 
 
 def _aware(dt: datetime) -> datetime:
@@ -513,7 +515,12 @@ class EnvironmentMonitor:
         cal = self._calibration.get(bssid)
         if isinstance(cal, dict):
             stddev = cal.get("rssi_stddev")
-            if isinstance(stddev, (int, float)) and stddev > 0:
+            if (
+                not isinstance(stddev, bool)
+                and isinstance(stddev, (int, float))
+                and math.isfinite(stddev)
+                and stddev >= 0
+            ):
                 return float(stddev)
         history = state["history"]
         if len(history) < 4:
@@ -631,5 +638,5 @@ def write_calibration(
             ),
             "sample_count": len(clean),
         }
-    p.write_text(json.dumps(payload, indent=2, sort_keys=True))
+    atomic_write_text(p, json.dumps(payload, indent=2, sort_keys=True), mode=0o600)
     return p

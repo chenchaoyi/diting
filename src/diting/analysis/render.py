@@ -613,7 +613,11 @@ def report_to_dict(
             "start": report.span_start.isoformat() if report.span_start else None,
             "end": report.span_end.isoformat() if report.span_end else None,
         },
-        "source_paths": list(report.source_paths),
+        "source_paths": (
+            [f"FILE_{i + 1}" for i in range(len(report.source_paths))]
+            if a is not None
+            else list(report.source_paths)
+        ),
         "scenes": list(report.scenes),
         "total_events": report.total_events,
         "counts_by_type": dict(report.counts_by_type),
@@ -714,9 +718,12 @@ def render(
         return a.map(kind, val) if a is not None else val
 
     lines: list[str] = []
-    header_path = report.path or "(stdin)"
     if len(report.source_paths) > 1:
         header_path = f"{len(report.source_paths)} files"
+    elif a is not None and report.path:
+        header_path = "FILE_1"
+    else:
+        header_path = report.path or "(stdin)"
     lines.append(t("diting analyse {path}", path=header_path))
     lines.append("=" * 60)
 

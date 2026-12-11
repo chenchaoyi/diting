@@ -47,10 +47,11 @@ def _run_companion(argv: list[str]) -> None:
     elif action == "camera":
         _companion_camera(rest)
     else:
-        print(
+        _emit_cli_error(
             t("companion: unknown action {action!r} (use pair / status / unpair / camera)",
-              action=action) + "\n",
-            file=sys.stderr,
+              action=action),
+            json_mode="--json" in rest,
+            code=2,
         )
         sys.exit(2)
 
@@ -179,6 +180,12 @@ def _companion_camera(argv: list[str]) -> None:
     if st is None:
         print(t("Not paired. Run `diting companion pair` first."))
         return
+    if len(argv) > 1:
+        print(
+            t("companion: unknown option {opt!r}", opt=argv[1]) + "\n",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     action = argv[0] if argv else "status"
     if action == "status":
         print(t("Remote camera: on") if st.camera_enabled else t("Remote camera: off"))

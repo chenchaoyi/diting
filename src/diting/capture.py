@@ -16,6 +16,7 @@ Textual / widget coupling here (the engine is the headless half of what
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
 import time
 from datetime import datetime, timezone
@@ -148,9 +149,9 @@ class CaptureEngine:
     # ---------- lifecycle ----------
 
     async def run(self, duration_s: float | None = None) -> None:
-        self._setup()
-        self._spawn_consumers()
         try:
+            self._setup()
+            self._spawn_consumers()
             if duration_s is not None:
                 await asyncio.sleep(duration_s)
             else:
@@ -423,76 +424,77 @@ class CaptureEngine:
         poller = WiFiPoller(self._backend, scan_interval=self._scan_interval)
         sampling_channel: dict[str, int | None] = {"value": None}
         try:
-            async for event in poller.events():
-                now = datetime.now(timezone.utc)
-                if isinstance(event, ConnectionUpdate):
-                    conn = event.connection
-                    self._latest_connection = conn
-                    self._logger.emit_connection_update(
-                        conn, now=now,
-                        vendor=lookup_ap_vendor(conn.bssid if conn else None),
-                    )
-                    sampling_channel["value"] = conn.channel if conn else None
-                    self._logger.emit_link_sample(conn, now=now)
-                    if conn is None:
-                        continue
-                    if (
-                        self._monitor is not None
-                        and conn.bssid is not None
-                        and conn.rssi_dbm is not None
-                    ):
-                        self._monitor.ingest(
-                            conn.bssid, conn.rssi_dbm, now, ssid=conn.ssid,
+            async with contextlib.aclosing(poller.events()) as stream:
+                async for event in stream:
+                    now = datetime.now(timezone.utc)
+                    if isinstance(event, ConnectionUpdate):
+                        conn = event.connection
+                        self._latest_connection = conn
+                        self._logger.emit_connection_update(
+                            conn, now=now,
+                            vendor=lookup_ap_vendor(conn.bssid if conn else None),
                         )
-                        for stir in self._monitor.fire_events(now):
-                            self._logger.emit_rf_stir(stir)
-                            await self._notify(
-                                {"type": "rf_stir", "confidence": stir.confidence,
-                                 "location": stir.location,
-                                 "magnitude_db": stir.magnitude_db},
-                                target=stir.location,
+                        sampling_channel["value"] = conn.channel if conn else None
+                        self._logger.emit_link_sample(conn, now=now)
+                        if conn is None:
+                            continue
+                        if (
+                            self._monitor is not None
+                            and conn.bssid is not None
+                            and conn.rssi_dbm is not None
+                        ):
+                            self._monitor.ingest(
+                                conn.bssid, conn.rssi_dbm, now, ssid=conn.ssid,
                             )
-                elif isinstance(event, ScanUpdate):
-                    if self._monitor is not None:
-                        for r in event.results:
-                            if r.bssid is not None and r.rssi_dbm is not None:
-                                self._monitor.ingest(
-                                    r.bssid, r.rssi_dbm, now, ssid=r.ssid,
+                            for stir in self._monitor.fire_events(now):
+                                self._logger.emit_rf_stir(stir)
+                                await self._notify(
+                                    {"type": "rf_stir", "confidence": stir.confidence,
+                                     "location": stir.location,
+                                     "magnitude_db": stir.magnitude_db},
+                                    target=stir.location,
                                 )
-                    ch = sampling_channel["value"]
-                    self._logger.emit_scan_summary(
-                        neighbor_count=len(event.results),
-                        co_channel_count=(
-                            sum(1 for r in event.results if r.channel == ch)
-                            if ch is not None else None
-                        ),
-                        current_channel=ch,
-                        now=now,
-                    )
-                    if self._monitor is not None:
-                        for stir in self._monitor.fire_events(now):
-                            self._logger.emit_rf_stir(stir)
-                            await self._notify(
-                                {"type": "rf_stir", "confidence": stir.confidence,
-                                 "location": stir.location,
-                                 "magnitude_db": stir.magnitude_db},
-                                target=stir.location,
-                            )
-                elif isinstance(event, RoamEvent):
-                    kind = (
-                        "band_switch"
-                        if self._inv.is_same_ap(event.previous_bssid, event.new_bssid)
-                        else "inter_ap"
-                    )
-                    self._logger.emit_roam(
-                        event, kind=kind,
-                        ssid=self._latest_connection.ssid if self._latest_connection else None,
-                        previous_vendor=lookup_ap_vendor(event.previous_bssid),
-                        new_vendor=lookup_ap_vendor(event.new_bssid),
-                        security=event.security or (
-                            self._latest_connection.security if self._latest_connection else None
-                        ),
-                    )
+                    elif isinstance(event, ScanUpdate):
+                        if self._monitor is not None:
+                            for r in event.results:
+                                if r.bssid is not None and r.rssi_dbm is not None:
+                                    self._monitor.ingest(
+                                        r.bssid, r.rssi_dbm, now, ssid=r.ssid,
+                                    )
+                        ch = sampling_channel["value"]
+                        self._logger.emit_scan_summary(
+                            neighbor_count=len(event.results),
+                            co_channel_count=(
+                                sum(1 for r in event.results if r.channel == ch)
+                                if ch is not None else None
+                            ),
+                            current_channel=ch,
+                            now=now,
+                        )
+                        if self._monitor is not None:
+                            for stir in self._monitor.fire_events(now):
+                                self._logger.emit_rf_stir(stir)
+                                await self._notify(
+                                    {"type": "rf_stir", "confidence": stir.confidence,
+                                     "location": stir.location,
+                                     "magnitude_db": stir.magnitude_db},
+                                    target=stir.location,
+                                )
+                    elif isinstance(event, RoamEvent):
+                        kind = (
+                            "band_switch"
+                            if self._inv.is_same_ap(event.previous_bssid, event.new_bssid)
+                            else "inter_ap"
+                        )
+                        self._logger.emit_roam(
+                            event, kind=kind,
+                            ssid=self._latest_connection.ssid if self._latest_connection else None,
+                            previous_vendor=lookup_ap_vendor(event.previous_bssid),
+                            new_vendor=lookup_ap_vendor(event.new_bssid),
+                            security=event.security or (
+                                self._latest_connection.security if self._latest_connection else None
+                            ),
+                        )
         except (asyncio.CancelledError, GeneratorExit):
             raise
         except Exception:  # noqa: BLE001 — isolate a poller hiccup
@@ -598,16 +600,19 @@ class CaptureEngine:
             self._ble_helper_path, presence_gate_s=self._ble_presence_gate_s,
         )
         try:
-            async for _event in poller.events():
-                for t_ev in poller.drain_transitions():
-                    if isinstance(t_ev, BLEDeviceSeenEvent):
-                        self._logger.emit_ble_device_seen(t_ev)
-                    elif isinstance(t_ev, BLEDeviceLeftEvent):
-                        self._logger.emit_ble_device_left(t_ev)
+            async with contextlib.aclosing(poller.events()) as stream:
+                async for _event in stream:
+                    for t_ev in poller.drain_transitions():
+                        if isinstance(t_ev, BLEDeviceSeenEvent):
+                            self._logger.emit_ble_device_seen(t_ev)
+                        elif isinstance(t_ev, BLEDeviceLeftEvent):
+                            self._logger.emit_ble_device_left(t_ev)
         except (asyncio.CancelledError, GeneratorExit):
             raise
         except Exception:  # noqa: BLE001
             pass
+        finally:
+            poller.stop()
 
     async def _bonjour_consumer(self) -> None:
         poller = self._bonjour

@@ -23,3 +23,10 @@ Defines desktop-to-mobile companion sync push hints and APNs priority semantics 
 #### Scenario: Mobile unmutes a previously muted alert code
 - **WHEN** `apply_feedback_command()` receives `{"cmd": "alert.mute", "args": {"code": "latency_spike", "duration_s": 0}}` while `alert:latency_spike` is muted
 - **THEN** `FamiliarityStore.is_muted("alert:latency_spike")` immediately returns `False` and `apply_feedback_command()` returns `True`
+
+### Requirement: Revoked companion channels return 403 on read paths and purge aged APNs fallback tokens
+When a channel has been explicitly unpaired and recorded in `revoked_channels`, `GET` read endpoints SHALL return HTTP `403` rather than `404`, and scheduled cleanup SHALL clear `channels.apns_token` whenever its backing `push_devices` row ages out.
+
+#### Scenario: GET on unpaired channel returns 403
+- **WHEN** a channel is deleted via `DELETE /v1/channel/:id` and a client subsequently calls `GET /v1/channel/:id`
+- **THEN** the relay responds with HTTP `403` (`channel revoked`)
