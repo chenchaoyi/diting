@@ -365,10 +365,13 @@ class EnvironmentPanel(Static):
         """
         self.border_title = t("Diagnostics")
         if permission_state != "granted":
-            self.update(Text(
-                t("(BLE diagnostics will appear after permission is granted)"),
-                style="dim italic",
-            ))
+            if permission_state == "denied":
+                msg = t("(BLE diagnostics will appear after permission is granted)")
+            elif permission_state in ("error", "unavailable", "incompatible"):
+                msg = t("(BLE diagnostics unavailable)")
+            else:
+                msg = t("(BLE warming up — waiting for helper...)")
+            self.update(Text(msg, style="dim italic"))
             return
         if not devices and not connected:
             self.update(Text(
@@ -1608,8 +1611,22 @@ class BonjourPanel(BaseListPanel):
         if sort_mode == "by-host":
             row_specs = _bonjour_by_host_rows(devices, now, lan_lookup=lan_lookup)
         else:
+            host_vendors: dict[str, str] = {}
+            for d in devices:
+                if d.vendor and d.host:
+                    h = _normalize_bonjour_host(d.host)
+                    if h and h not in host_vendors:
+                        host_vendors[h] = d.vendor
             row_specs = [
-                (_bonjour_row_line(d, now, lan_lookup=lan_lookup), _bonjour_row_key(d))
+                (
+                    _bonjour_row_line(
+                        d,
+                        now,
+                        lan_lookup=lan_lookup,
+                        host_vendors=host_vendors,
+                    ),
+                    _bonjour_row_key(d),
+                )
                 for d in devices
             ]
         self.border_subtitle = (
@@ -3699,22 +3716,38 @@ def _bonjour_borrow_vendor(d, lan_lookup) -> str | None:
     return None
 
 
+def _normalize_bonjour_host(raw_host: str | None) -> str:
+    host = (raw_host or "").rstrip(".")
+    if host.endswith(".local"):
+        host = host[: -len(".local")]
+    return host.lower()
+
+
 def _bonjour_row_line(
-    d, now: datetime, *, lan_lookup=None,
+    d,
+    now: datetime,
+    *,
+    lan_lookup=None,
+    host_vendors: dict[str, str] | None = None,
 ) -> Text:
     # Vendor cell. Bonjour-derived vendor (name-pattern + service
     # hints in `mdns.resolve_vendor`) is often None for non-Apple
     # gear because mDNS doesn't carry an IEEE OUI. When `lan_lookup`
-    # is supplied, fall back to the LAN side's OUI-resolved vendor
-    # for the same IP — turns most `(unknown)` rows into real brand
-    # names. Styled dim-cyan to mark "borrowed from LAN".
+    # or sibling services on the same host supply a vendor, borrow it
+    # and style dim-cyan so SSH/HTTP rows on a Mac don't show `(unknown)`.
     if d.vendor:
         vendor_cell = fit_cells(d.vendor, _COL_MDNS_VENDOR)
         vendor_style = "cyan"
     else:
-        lan_vendor = _bonjour_borrow_vendor(d, lan_lookup)
-        if lan_vendor:
-            vendor_cell = fit_cells(lan_vendor, _COL_MDNS_VENDOR)
+        borrowed = (
+            host_vendors.get(_normalize_bonjour_host(d.host))
+            if host_vendors and d.host
+            else None
+        )
+        if not borrowed:
+            borrowed = _bonjour_borrow_vendor(d, lan_lookup)
+        if borrowed:
+            vendor_cell = fit_cells(borrowed, _COL_MDNS_VENDOR)
             vendor_style = "dim cyan"
         else:
             vendor_cell = pad_cells(t("(unknown)"), _COL_MDNS_VENDOR)
@@ -3812,9 +3845,12 @@ def _bonjour_by_host_rows(
         # OUI-resolved vendor (matched by IPv4 address). Try each
         # member of the group so a host that publishes some services
         # with addresses and others without still wins the lookup.
-        if freshest.vendor:
-            vendor_cell = fit_cells(freshest.vendor, _COL_MDNS_VENDOR)
-            vendor_style = "cyan"
+        peer_vendor = freshest.vendor or next(
+            (m.vendor for m in members if m.vendor), None
+        )
+        if peer_vendor:
+            vendor_cell = fit_cells(peer_vendor, _COL_MDNS_VENDOR)
+            vendor_style = "cyan" if freshest.vendor else "dim cyan"
         else:
             lan_vendor = None
             for member in members:

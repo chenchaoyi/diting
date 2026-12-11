@@ -824,3 +824,10 @@ Band bucketing and channel load scoring SHALL prefer explicit `channel_band` met
 #### Scenario: Hardware MAC-suffixed name is preserved
 - **WHEN** a BLE device advertises `name="BOE_d49e3b416bd9"`
 - **THEN** `_looks_like_rotating_id("BOE_d49e3b416bd9")` returns `False` and the TUI renders the real name instead of `(rotating ID)`
+
+### Requirement: TUI BLE warm-up and Bonjour peer vendor inheritance
+`DiagnosticsPanel.update_environment_ble()` SHALL display a warm-up message when `permission_state` is `"unknown"` instead of claiming permission is missing, and `BonjourPanel` SHALL borrow known vendors across sibling services announcing the same normalized host.
+
+#### Scenario: Same-host SSH service inherits sibling Apple vendor
+- **WHEN** a host announces both an `Apple, Inc.` AirPlay service and an `SSH` service with `vendor=None`
+- **THEN** the `SSH` row displays `Apple, Inc.` instead of `(unknown)`

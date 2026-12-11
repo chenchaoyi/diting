@@ -444,8 +444,26 @@ def test_assess_ble_surveillance_detects_trackers_and_ble_spycams() -> None:
     chipolo = _ble(services=("FE33",))
     assert assess_ble_surveillance(chipolo) is not None
 
-    fmdn = _ble(services=("FE2C",))
-    assert assess_ble_surveillance(fmdn) is not None
+    fmdn = _ble(service_data=(("FEAA", "40" + "11" * 20),))
+    f_fmdn = assess_ble_surveillance(fmdn)
+    assert f_fmdn is not None and f_fmdn.category == "tracker"
+    assert any("FEAA" in r for r in f_fmdn.reasons)
+
+    # Google Fast Pair headphones (FE2C) must NOT false-positive as trackers.
+    fast_pair_headphones = _ble(name="WH-1000XM5", services=("FE2C",), service_data=(("FE2C", "d5bc6b"),))
+    assert assess_ble_surveillance(fast_pair_headphones) is None
+
+    # Nearby 2-byte Apple Find My heartbeat & AirPods compound frames must NOT false-positive.
+    nearby_apple = _ble(type="Find My target", vendor="Apple, Inc.", vendor_id=0x004C, manufacturer_hex="4c0012020002")
+    assert assess_ble_surveillance(nearby_apple) is None
+    airpods_compound = _ble(
+        name="Chaoyi's AirPods Pro",
+        type="AirPods Pro",
+        vendor="Apple, Inc.",
+        vendor_id=0x004C,
+        manufacturer_hex="4c0012026e010711061520094ae4e45b020000000006441700",
+    )
+    assert assess_ble_surveillance(airpods_compound) is None
 
     ble_cam = _ble(name="V380_CAM_12", rssi_dbm=-52)
     f_cam = assess_ble_surveillance(ble_cam)
@@ -549,3 +567,65 @@ def test_run_room_checkup_with_ble_banners_and_gateway_audit_and_zh_cli(
     assert "路由器 / 网关安全体检" in out
     assert "RTSP OPTIONS 协议确认" in out
     assert "UPnP IGD 存在 1 条生效的端口映射规则" in out
+
+
+def test_classify_nxdomain_probe_separates_fake_ip_proxy_from_hijack() -> None:
+    from diting.gateway_audit import classify_nxdomain_probe
+
+    assert classify_nxdomain_probe([], []) == (False, False, ())
+    # Rotating TUN Fake-IP (e.g. 172.19.3.87 vs 172.19.3.88) -> local proxy
+    hijacked, fake_ip, ips = classify_nxdomain_probe(["172.19.3.87"], ["172.19.3.88"])
+    assert not hijacked
+    assert fake_ip
+    assert ips == ("172.19.3.87", "172.19.3.88")
+    # Clash / Surge RFC 2544 Fake-IP pool (198.18.0.0/15) -> local proxy
+    hijacked, fake_ip, _ = classify_nxdomain_probe(["198.18.0.12"], ["198.18.0.12"])
+    assert not hijacked
+    assert fake_ip
+    # Same non-Fake-IP redirect across both queries -> real hijack
+    hijacked, fake_ip, ips = classify_nxdomain_probe(["203.0.113.5"], ["203.0.113.5"])
+    assert hijacked
+    assert not fake_ip
+    assert ips == ("203.0.113.5",)
+
+
+def test_tui_bonjour_peer_vendor_inheritance() -> None:
+    from datetime import timedelta
+    from diting.mdns import BonjourDevice
+    from diting.tui.app import _bonjour_by_host_rows, _bonjour_row_line
+
+    now = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
+    ssh_dev = BonjourDevice(
+        name="ccy MBP._ssh._tcp.local.",
+        service_type="_ssh._tcp.local.",
+        category="SSH",
+        vendor=None,
+        host="ccy-MBP.local.",
+        port=22,
+        addresses=("11.10.160.160",),
+        txt={},
+        first_seen=now,
+        last_seen=now,
+    )
+    airplay_dev = BonjourDevice(
+        name="ccy MBP._airplay._tcp.local.",
+        service_type="_airplay._tcp.local.",
+        category="AirPlay",
+        vendor="Apple, Inc.",
+        host="ccy-MBP.local.",
+        port=7000,
+        addresses=("11.10.160.160",),
+        txt={},
+        first_seen=now,
+        last_seen=now - timedelta(seconds=5),
+    )
+    row = _bonjour_row_line(ssh_dev, now, host_vendors={"ccy-mbp": "Apple, Inc."})
+    assert "Apple, Inc." in row.plain
+    assert "(unknown)" not in row.plain
+
+    # Even when the freshest service on a host has vendor=None (SSH), by-host
+    # borrows the sibling service's vendor (Apple, Inc.).
+    grouped_rows = _bonjour_by_host_rows([ssh_dev, airplay_dev], now)
+    assert len(grouped_rows) == 1
+    assert "Apple, Inc." in grouped_rows[0][0].plain
+    assert "(unknown)" not in grouped_rows[0][0].plain

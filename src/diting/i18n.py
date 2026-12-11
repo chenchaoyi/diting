@@ -419,6 +419,10 @@ _ZH: dict[str, str] = {
     # ---- BLE diagnostics panel (parallel to Wi-Fi diagnostics) ----
     "(BLE diagnostics will appear after permission is granted)":
         "(授权后才会显示 BLE 诊断)",
+    "(BLE warming up — waiting for helper...)":
+        "(BLE 扫描初始化中 —— 等待辅助进程…)",
+    "(BLE diagnostics unavailable)":
+        "(BLE 诊断当前不可用)",
     "Visible BLE  ": "可见 BLE  ",
     "{n} total": "共 {n} 个",
     "{n} advertising": "{n} 个广播中",
@@ -2186,6 +2190,8 @@ _ZH: dict[str, str] = {
         "Chipolo 追踪器服务（FE33）",
     "Google Find My Device service (FE2C)":
         "Google Find My Device 追踪器服务（FE2C）",
+    "Google Find My Device tracker (FEAA)":
+        "Google Find My Device 追踪器信标（FEAA）",
     "Apple Find My service (FD44)":
         "Apple Find My 追踪器服务（FD44）",
     "BLE name matches spy-camera pattern ({name})":
@@ -2208,6 +2214,8 @@ _ZH: dict[str, str] = {
         "网关已开启 NAT-PMP（UDP 5351）",
     "DNS NXDOMAIN hijacking detected ({ips})":
         "检测到 DNS NXDOMAIN 劫持（{ips}）",
+    "skipped (local Fake-IP VPN/proxy)":
+        "已跳过（检测到本机 Fake-IP 代理/VPN）",
     "Location Services": "定位服务",
     "Bluetooth": "蓝牙",
     "Notifications": "通知",
