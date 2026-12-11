@@ -176,8 +176,13 @@ def enable_camera(state_path=None):
     frame, status = _helper.camsnap(binary)
     if status != "ok" or frame is None:
         return False, status, None
-    st.camera_enabled = True
-    st.save(state_path)
+    # Re-read pairing state after the foreground prompt so an external unpair
+    # or re-pair during the prompt is never overwritten or resurrected.
+    latest = load_state(state_path)
+    if latest is None or latest.channel != st.channel:
+        return False, "not_paired", None
+    latest.camera_enabled = True
+    latest.save(state_path)
     return True, "ok", frame
 
 

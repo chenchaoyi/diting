@@ -32,6 +32,8 @@ _CLUSTER_WINDOW_S = 120
 _CLUSTER_MIN = 3
 _WINDOW_S = 600           # rolling window for the 2c heuristics
 _COOLDOWN_S = 300         # per-code debounce
+_NETWORK_CHANGE_GRACE_S = 30  # suppress new_device_cluster right after network switch
+_MAX_WINDOW_EVENTS = 4096
 _DISASSOC_MIN = 3
 _ROAM_MIN = 5
 _BAND_STEER_RATIO = 0.7
@@ -77,13 +79,15 @@ class InsightEngine:
         self._cluster_min = cluster_min
         self._window_s = window_s
         self._cooldown_s = cooldown_s
-        # Rolling windows (timestamps, newest at the right).
-        self._arrivals: deque[datetime] = deque()           # first_time arrivals
-        self._disassoc: deque[datetime] = deque()
-        self._loss: deque[tuple[datetime, float]] = deque()
-        self._latency: deque[datetime] = deque()
-        self._roams: deque[tuple[datetime, bool]] = deque()  # (ts, is_band_switch)
+        # Rolling windows (timestamps, newest at the right; bounded so long
+        # idle periods without collect() cannot grow memory unboundedly).
+        self._arrivals: deque[datetime] = deque(maxlen=_MAX_WINDOW_EVENTS)
+        self._disassoc: deque[datetime] = deque(maxlen=_MAX_WINDOW_EVENTS)
+        self._loss: deque[tuple[datetime, float]] = deque(maxlen=_MAX_WINDOW_EVENTS)
+        self._latency: deque[datetime] = deque(maxlen=_MAX_WINDOW_EVENTS)
+        self._roams: deque[tuple[datetime, bool]] = deque(maxlen=_MAX_WINDOW_EVENTS)
         self._last_fired: dict[str, datetime] = {}
+        self._last_network_change: datetime | None = None
 
     # ---------- ingest ----------
 
@@ -117,6 +121,10 @@ class InsightEngine:
             self._latency.append(ts)
         elif etype == "roam":
             self._roams.append((ts, payload.get("kind") == "band_switch"))
+        elif etype == "network_change":
+            if self._last_network_change is None or ts > self._last_network_change:
+                self._last_network_change = ts
+            self._arrivals.clear()
 
     # ---------- evaluate ----------
 
@@ -128,44 +136,57 @@ class InsightEngine:
         self._prune(now)
         out: list[InsightEvent] = []
 
-        # 2b — a cluster of unfamiliar arrivals.
+        # 2b — a cluster of unfamiliar arrivals (suppressed briefly right after
+        # a network switch when LAN/Bonjour baseline hosts all appear at once).
         recent_arrivals = self._within(self._arrivals, now, self._cluster_window_s)
-        if len(recent_arrivals) >= self._cluster_min:
-            self._maybe(out, now, "new_device_cluster", "note", {
-                "count": len(recent_arrivals),
-                "window_s": self._cluster_window_s,
-            })
+        in_network_grace = (
+            self._last_network_change is not None
+            and (now - self._last_network_change) < timedelta(seconds=_NETWORK_CHANGE_GRACE_S)
+        )
+        if not in_network_grace and len(recent_arrivals) >= self._cluster_min:
+            self._maybe(
+                out, now, "new_device_cluster", "note",
+                {"count": len(recent_arrivals), "window_s": self._cluster_window_s},
+                latest_ts=max(recent_arrivals),
+            )
 
         # 2c — repeated disassociations.
         disassoc = self._within(self._disassoc, now, self._window_s)
         if len(disassoc) >= _DISASSOC_MIN:
-            self._maybe(out, now, "repeated_disassociates", "warn", {
-                "count": len(disassoc),
-            })
+            self._maybe(
+                out, now, "repeated_disassociates", "warn",
+                {"count": len(disassoc)},
+                latest_ts=max(disassoc),
+            )
 
         # 2c — loss observed.
         loss = [(ts, pct) for ts, pct in self._loss if ts >= now - timedelta(seconds=self._window_s)]
         if loss:
-            self._maybe(out, now, "loss_observed", "warn", {
-                "peak_loss_pct": round(max(pct for _, pct in loss), 1),
-            })
+            self._maybe(
+                out, now, "loss_observed", "warn",
+                {"peak_loss_pct": round(max(pct for _, pct in loss), 1)},
+                latest_ts=max(ts for ts, _ in loss),
+            )
 
         # 2c — latency spikes WITHOUT loss (jitter, not link failure).
         latency = self._within(self._latency, now, self._window_s)
         if latency and not loss:
-            self._maybe(out, now, "latency_without_loss", "note", {
-                "spikes": len(latency),
-            })
+            self._maybe(
+                out, now, "latency_without_loss", "note",
+                {"spikes": len(latency)},
+                latest_ts=max(latency),
+            )
 
         # 2c — aggressive band-steering.
         roams = [(ts, b) for ts, b in self._roams if ts >= now - timedelta(seconds=self._window_s)]
         if len(roams) >= _ROAM_MIN:
             band = sum(1 for _, b in roams if b)
             if band / len(roams) > _BAND_STEER_RATIO:
-                self._maybe(out, now, "band_steering", "info", {
-                    "roams": len(roams),
-                    "band_switches": band,
-                })
+                self._maybe(
+                    out, now, "band_steering", "info",
+                    {"roams": len(roams), "band_switches": band},
+                    latest_ts=max(ts for ts, _ in roams),
+                )
 
         return out
 
@@ -193,10 +214,17 @@ class InsightEngine:
         code: str,
         severity: str,
         detail: dict[str, Any],
+        *,
+        latest_ts: datetime | None = None,
     ) -> None:
         last = self._last_fired.get(code)
-        if last is not None and (now - last) < timedelta(seconds=self._cooldown_s):
-            return
+        if last is not None:
+            if (now - last) < timedelta(seconds=self._cooldown_s):
+                return
+            # Don't re-alert on the exact same old incident just because the
+            # rolling window (10m) outlives the cooldown (5m).
+            if latest_ts is not None and latest_ts <= last:
+                return
         self._last_fired[code] = now
         out.append(InsightEvent(
             timestamp=now, code=code, severity=severity, detail=detail,

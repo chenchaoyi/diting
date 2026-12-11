@@ -297,8 +297,9 @@ private func runNotifyViaLaunchInner() -> Never {
     let group = DispatchGroup()
 
     group.enter()
-    center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-        guard granted else {
+    center.getNotificationSettings { settings in
+        guard settings.authorizationStatus == .authorized
+            || settings.authorizationStatus == .provisional else {
             group.leave()
             return
         }

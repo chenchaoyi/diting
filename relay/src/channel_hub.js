@@ -8,6 +8,20 @@
 import { DurableObject } from "cloudflare:workers";
 
 const VALID_ROLES = new Set(["desktop", "mobile"]);
+const SUPPORTED_VERSIONS = new Set([1, 2, 3]);
+const MAX_WS_COMMAND_BYTES = 64 * 1024;
+const MAX_WS_MEDIA_BYTES = 512 * 1024;
+
+function isValidSealedEnvelope(env) {
+  if (!env || typeof env !== "object" || Array.isArray(env)) return false;
+  if (!SUPPORTED_VERSIONS.has(env.v)) return false;
+  if (typeof env.ch !== "string" || !env.ch) return false;
+  if (!Number.isInteger(env.seq) || env.seq < 1) return false;
+  for (const k of ["ts", "n", "ct"]) {
+    if (typeof env[k] !== "string" || !env[k]) return false;
+  }
+  return true;
+}
 
 export class ChannelHub extends DurableObject {
   constructor(ctx, env) {
@@ -70,6 +84,7 @@ export class ChannelHub extends DurableObject {
 
   async webSocketMessage(ws, message) {
     if (typeof message !== "string") return;
+    if (message.length > MAX_WS_MEDIA_BYTES + 2048) return;
     let msg;
     try {
       msg = JSON.parse(message);
@@ -87,9 +102,10 @@ export class ChannelHub extends DurableObject {
     // to peer role sockets (same channel only; opaque ciphertext).
     if (
       (msg.kind === "media" || msg.kind === "command") &&
-      msg.envelope &&
-      typeof msg.envelope === "object"
+      isValidSealedEnvelope(msg.envelope)
     ) {
+      const limit = msg.kind === "media" ? MAX_WS_MEDIA_BYTES : MAX_WS_COMMAND_BYTES;
+      if (new TextEncoder().encode(message).byteLength > limit) return;
       const targetRole = msg.kind === "media" ? "mobile" : "desktop";
       await this.broadcast(msg.kind, msg.envelope, targetRole);
     }

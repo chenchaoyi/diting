@@ -600,6 +600,7 @@ _ZH: dict[str, str] = {
     # Half-translated `Apple 邻近` reads as an incomplete adjective phrase;
     # keep the brand string verbatim like Apple Companion / AirPlay.
     "Apple Proximity": "Apple Proximity",
+    "Apple Continuity": "Apple Continuity",
     "MS device beacon": "Microsoft 信标",
 
     # ---- CLI --help ----

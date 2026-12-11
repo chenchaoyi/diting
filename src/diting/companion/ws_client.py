@@ -284,8 +284,6 @@ async def ws_wake_loop(
                 heartbeat_s=heartbeat_s,
                 pong_timeout_s=pong_timeout_s,
             )
-            if time.monotonic() - started >= stable_session_s:
-                backoff = min_backoff_s
         except asyncio.CancelledError:
             raise
         except WSAuthError:
@@ -295,5 +293,9 @@ async def ws_wake_loop(
                 return
         except Exception:
             pass
+        # Reset backoff whenever the previous connection stayed healthy long
+        # enough, even if it ended via a transient timeout / socket error.
+        if time.monotonic() - started >= stable_session_s:
+            backoff = min_backoff_s
         await asyncio.sleep(backoff)
         backoff = min(max_backoff_s, backoff * 2.0)

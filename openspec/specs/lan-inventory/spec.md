@@ -502,3 +502,10 @@ When `conn.router_ip` answers the ICMP sweep but does not appear in the kernel A
 #### Scenario: Locally administered unicast MAC is flagged as random
 - **WHEN** `is_random_mac("da:a1:19:01:02:03")` is called
 - **THEN** it returns `True`, whereas a globally unique OUI MAC like `"3c:22:fb:01:02:03"` returns `False`
+
+### Requirement: Active-probe LAN sweeps overlap multicast discovery and bound reverse-DNS work
+When active discovery is armed on `LANInventoryPoller`, the poller SHALL launch multicast SSDP M-SEARCH and mDNS meta-queries concurrently with the ICMP ping sweep rather than serially afterwards, SHALL keep reverse-DNS lookups bounded independently of ping concurrency while skipping hosts already carrying a Bonjour name or cached hostname for the same IP, and SHALL offload blocking `ifconfig`, `arp`, and OUI-table reads off the asyncio event loop.
+
+#### Scenario: SSDP overlaps with ICMP sweep and named hosts skip reverse DNS
+- **WHEN** `LANInventoryPoller` executes an active-probe sweep containing a host already named via Bonjour
+- **THEN** SSDP M-SEARCH begins before the ICMP ping sweep finishes and reverse DNS is only queried for unnamed hosts
