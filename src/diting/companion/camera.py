@@ -247,7 +247,7 @@ class CameraSessionDriver:
         """Forward streamed frames to the media plane until the session stops
         (the stream is closed → its frame iterator ends). Always cleans up
         session state on premature EOF or error so the driver never wedges."""
-        err_ended = False
+        stop_reason: str | None = None
         try:
             for frame in stream.frames():
                 with self._lock:
@@ -255,29 +255,32 @@ class CameraSessionDriver:
                         break
                     self._frame_seq += 1
                     seq = self._frame_seq
-                self._sink.send_frame({**frame, "seq": seq})
+                status = self._sink.send_frame({**frame, "seq": seq})
+                if status in (401, 403):
+                    stop_reason = "auth rejected"
+                    break
         except Exception:  # noqa: BLE001 — a pump error must not crash the daemon
-            err_ended = True
+            stop_reason = "stream error"
             log.warning("remote-camera pump ended on error", exc_info=True)
         finally:
             should_cleanup = False
             frames = 0
             with self._lock:
-                if self._stream is stream:
-                    if err_ended:
-                        should_cleanup = self._active
-                        self._active = False
-                        self._stream = None
-                        self._pump = None
-                        frames = self._frame_seq
+                if self._stream is stream and stop_reason is not None and self._active:
+                    should_cleanup = True
+                    self._active = False
+                    self._stream = None
+                    self._pump = None
+                    frames = self._frame_seq
             if should_cleanup:
                 try:
                     stream.close()
                 except Exception:  # noqa: BLE001
                     pass
-                self._emit_audit(phase="stopped", frames=frames, reason="stream error")
+                self._emit_audit(phase="stopped", frames=frames, reason=stop_reason)
                 log.info(
-                    "remote-camera session stopped (stream error) after %d frames",
+                    "remote-camera session stopped (%s) after %d frames",
+                    stop_reason,
                     frames,
                 )
 

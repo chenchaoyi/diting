@@ -1048,6 +1048,7 @@ async def _collect_lan_hosts(duration_s: float) -> tuple[list[LANHost], str | No
         connection_provider=lambda: conn,
         active_probe_enabled=True,
         upnp_fetch_enabled=True,
+        ssdp_timeout_s=min(3.0, max(1.0, duration_s * 0.4)),
     )
     hosts: list[LANHost] = []
 

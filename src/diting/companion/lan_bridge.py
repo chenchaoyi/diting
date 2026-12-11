@@ -19,6 +19,12 @@ DEFAULT_RESYNC_INTERVAL_S = 300.0
 DEFAULT_CHANGE_MIN_GAP_S = 30.0
 
 
+def _host_sort_key(h: Any) -> tuple[int, int, str]:
+    rank = 0 if getattr(h, "is_self", False) else (1 if getattr(h, "is_gateway", False) else 2)
+    ip = str(getattr(h, "ip", "") or "")
+    return (rank, 0, ip)
+
+
 def build_lan_snapshot_payload(
     hosts: Iterable[Any],
     *,
@@ -29,10 +35,10 @@ def build_lan_snapshot_payload(
     max_hosts: int = MAX_SNAPSHOT_HOSTS,
 ) -> dict[str, Any]:
     """Serialize up to ``max_hosts`` ``LANHost`` objects into a wire-valid
-    ``lan_snapshot`` payload."""
+    ``lan_snapshot`` payload, prioritizing self and gateway before slicing."""
     ts = (timestamp or datetime.now().astimezone()).astimezone().isoformat()
     compact: list[dict[str, Any]] = []
-    for h in hosts:
+    for h in sorted(hosts, key=_host_sort_key):
         if len(compact) >= max_hosts:
             break
         ip = getattr(h, "ip", None)
@@ -95,6 +101,7 @@ class LanSnapshotThrottle:
         return (
             payload.get("subnet"),
             payload.get("gateway_ip"),
+            payload.get("ssid"),
             tuple(
                 (
                     h.get("ip"),

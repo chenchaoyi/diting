@@ -128,6 +128,7 @@ class LANInventoryUpdate:
 _DEFAULT_CAP_PREFIX = 24
 _WIDE_CAP_PREFIX = 22
 _PING_CONCURRENCY = 30
+_RDNS_CONCURRENCY = 8
 _PING_TIMEOUT_MS = 200
 _REVERSE_DNS_TIMEOUT_S = 0.5
 # Window after which a host that's no longer in the ARP cache AND
@@ -459,7 +460,7 @@ async def _ping_one(
             "-c",
             "1",
             "-i",
-            "0.2",
+            "0.01",
             "-W",
             str(timeout_ms),
             ip,
@@ -743,6 +744,7 @@ class LANInventoryPoller:
         ping_timeout_ms: int = _PING_TIMEOUT_MS,
         active_probe_enabled: bool = False,
         upnp_fetch_enabled: bool = True,
+        ssdp_timeout_s: float = 3.0,
     ) -> None:
         # ``connection_provider`` is a no-arg callable returning a
         # ``Connection`` (or None) — usually ``backend.get_connection``.
@@ -757,6 +759,7 @@ class LANInventoryPoller:
         # passive-only behaviour from previous versions.
         self._active_probe_enabled = active_probe_enabled
         self._upnp_fetch_enabled = upnp_fetch_enabled
+        self._ssdp_timeout_s = max(0.5, float(ssdp_timeout_s))
         # Public-scene one-shot consent override: when True, the
         # next sweep runs the active-discovery phase once and clears
         # the flag. Set from the LANProbeConsentScreen modal in
@@ -852,7 +855,9 @@ class LANInventoryPoller:
         if conn is None or not conn.ip_address:
             return
 
-        hosts_to_probe, cidr, cap_prefix, was_capped = _detect_subnet(conn.ip_address)
+        hosts_to_probe, cidr, cap_prefix, was_capped = await run_daemon(
+            _detect_subnet, conn.ip_address,
+        )
         # Drop stale non-self entries immediately when switching subnets or
         # gateways so hosts from the previous network don't linger for 5 min.
         net_key = (cidr, conn.router_ip)
@@ -869,51 +874,78 @@ class LANInventoryPoller:
         if conn.router_ip and conn.router_ip not in hosts_to_probe:
             hosts_to_probe.append(conn.router_ip)
 
-        sweep_results = await _sweep(
-            hosts_to_probe, timeout_ms=self._ping_timeout_ms,
-        )
-
-        # Filter ARP cache entries down to the sweep's network. The
-        # kernel ARP cache also holds entries from outside our /24 (or
-        # /22 with WIDE flag) — e.g. on a corporate /16 VLAN the cache
-        # accumulates whatever the OS has talked to today. Without the
-        # filter those stale, out-of-range entries pollute the panel
-        # and confuse the user into thinking diting swept further than
-        # it did. The gateway IP gets an unconditional exemption so
-        # cross-subnet gateways still show up.
-        try:
-            network = ipaddress.IPv4Network(cidr, strict=False)
-        except ValueError:
-            network = None
-        all_triples = _read_arp_cache()
-        if network is not None:
-            triples = [
-                (ip, mac, iface)
-                for (ip, mac, iface) in all_triples
-                if _ip_in_network(ip, network) or ip == conn.router_ip
-            ]
-        else:
-            triples = all_triples
-
-        now = datetime.now(timezone.utc)
-        await self._merge_arp_into_state(
-            triples, conn=conn, now=now, sweep_results=sweep_results,
-        )
-
-        # Active-discovery phase. Runs when the scene/env has the
-        # capability enabled OR when the public-scene one-shot
-        # override has armed the next sweep. Probe enrichments are
-        # merged into the per-host state via _apply_probe_results.
         probe_armed = (
             self._active_probe_enabled or self._one_shot_probe_armed
         )
+        ssdp_task: asyncio.Task[dict[str, Any]] | None = None
         if probe_armed:
-            await self._run_active_probes(conn=conn)
-            # One-shot consumes itself — subsequent sweeps revert to
-            # scene/env default. Cleared whether or not any host
-            # actually responded; the user already paid the consent
-            # cost for this single tick.
-            self._one_shot_probe_armed = False
+            # Overlap multicast SSDP listen window + mDNS meta-query with the
+            # ICMP ping sweep so the 1-3 s SSDP listen doesn't add serially
+            # on top of the sweep wall-clock time.
+            from . import lan_probes as _lp
+
+            async def _ssdp_listen() -> dict[str, Any]:
+                try:
+                    if self._ssdp_timeout_s == 3.0:
+                        return await _lp.probe_ssdp()
+                    return await _lp.probe_ssdp(timeout_s=self._ssdp_timeout_s)
+                except Exception:
+                    return {}
+
+            ssdp_task = asyncio.create_task(_ssdp_listen(), name="lan-ssdp")
+            if self._bonjour_poller is not None:
+                try:
+                    self._bonjour_poller.send_meta_query()
+                except Exception:
+                    pass
+
+        try:
+            sweep_results = await _sweep(
+                hosts_to_probe, timeout_ms=self._ping_timeout_ms,
+            )
+
+            # Filter ARP cache entries down to the sweep's network. The
+            # kernel ARP cache also holds entries from outside our /24 (or
+            # /22 with WIDE flag) — e.g. on a corporate /16 VLAN the cache
+            # accumulates whatever the OS has talked to today. Without the
+            # filter those stale, out-of-range entries pollute the panel
+            # and confuse the user into thinking diting swept further than
+            # it did. The gateway IP gets an unconditional exemption so
+            # cross-subnet gateways still show up.
+            try:
+                network = ipaddress.IPv4Network(cidr, strict=False)
+            except ValueError:
+                network = None
+            all_triples = await run_daemon(_read_arp_cache)
+            if network is not None:
+                triples = [
+                    (ip, mac, iface)
+                    for (ip, mac, iface) in all_triples
+                    if _ip_in_network(ip, network) or ip == conn.router_ip
+                ]
+            else:
+                triples = all_triples
+
+            now = datetime.now(timezone.utc)
+            await self._merge_arp_into_state(
+                triples, conn=conn, now=now, sweep_results=sweep_results,
+            )
+
+            # Active-discovery phase. Runs when the scene/env has the
+            # capability enabled OR when the public-scene one-shot
+            # override has armed the next sweep. Probe enrichments are
+            # merged into the per-host state via _apply_probe_results.
+            if probe_armed:
+                await self._run_active_probes(conn=conn, ssdp_task=ssdp_task)
+                # One-shot consumes itself — subsequent sweeps revert to
+                # scene/env default. Cleared whether or not any host
+                # actually responded; the user already paid the consent
+                # cost for this single tick.
+                self._one_shot_probe_armed = False
+        finally:
+            if ssdp_task is not None and not ssdp_task.done():
+                ssdp_task.cancel()
+                await asyncio.gather(ssdp_task, return_exceptions=True)
 
         update = LANInventoryUpdate(
             hosts=tuple(sorted(self._state.values(), key=_sort_key)),
@@ -939,7 +971,7 @@ class LANInventoryPoller:
         sweep_results: dict | None = None,
     ) -> None:
         if self._oui_layers is None:
-            self._oui_layers = load_ouis_layered()
+            self._oui_layers = await run_daemon(load_ouis_layered)
         ma_l, ma_m, ma_s = self._oui_layers
 
         def _resolve_vendor(mac_lc: str, randomised: bool) -> tuple[
@@ -960,18 +992,34 @@ class LANInventoryPoller:
 
         bonjour_index = _build_bonjour_index(self._bonjour_poller)
 
-        # Reverse-DNS lookups in parallel, capped at the sweep
-        # concurrency.
-        sem = asyncio.Semaphore(_PING_CONCURRENCY)
+        # Reverse-DNS lookups in parallel, capped strictly below the global
+        # daemon-pool width so slow PTR timeouts can't starve other sensors.
+        # Deduplicate IPs and skip hosts that already carry a Bonjour name or
+        # cached hostname for the same IP.
+        sem = asyncio.Semaphore(_RDNS_CONCURRENCY)
 
         async def _rdns(ip: str) -> tuple[str, str | None]:
             async with sem:
                 return ip, await _reverse_dns(ip)
 
+        rdns_targets: list[str] = []
+        seen_rdns_ips: set[str] = set()
+        for ip, mac, _iface in triples:
+            if ip in seen_rdns_ips:
+                continue
+            seen_rdns_ips.add(ip)
+            b_host = bonjour_index.get(ip, (None, (), None))[0]
+            if b_host:
+                continue
+            prev_entry = self._state.get(mac.lower())
+            if prev_entry is not None and prev_entry.ip == ip and prev_entry.hostname:
+                continue
+            rdns_targets.append(ip)
+
         rdns_results: dict[str, str | None] = {}
-        if triples:
+        if rdns_targets:
             rdns_pairs = await asyncio.gather(
-                *[_rdns(ip) for ip, _mac, _iface in triples],
+                *[_rdns(ip) for ip in rdns_targets],
                 return_exceptions=True,
             )
             for pair in rdns_pairs:
@@ -1260,18 +1308,23 @@ class LANInventoryPoller:
                 ))
             self._state.pop(mac_lc, None)
 
-    async def _run_active_probes(self, *, conn: Connection) -> None:
+    async def _run_active_probes(
+        self,
+        *,
+        conn: Connection,
+        ssdp_task: "asyncio.Task[dict[str, Any]] | None" = None,
+    ) -> None:
         """Three-phase active discovery, gated upstream by scene/env.
 
         Phase A — NBNS Status Query (unicast UDP 137) to every silent
         host (no Bonjour name, no reverse-DNS hostname).
-        Phase B — SSDP M-SEARCH multicast (UDP 1900) once; replies
-        merged into per-host upnp_* fields.
+        Phase B — SSDP M-SEARCH multicast (UDP 1900) once (may already be
+        running concurrently via ``ssdp_task``); replies merged into per-host
+        upnp_* fields.
         Phase C — active mDNS browse-query via the BonjourPoller (the
         passive listener already captures responses).
 
-        Phases A + B + C run concurrently via ``asyncio.gather``;
-        the SSDP listen window (~3 s) is the wall-clock floor. Any
+        Phases A + B + C run concurrently via ``asyncio.gather``. Any
         single phase failure is swallowed — enrichments are best-
         effort.
         """
@@ -1296,7 +1349,12 @@ class LANInventoryPoller:
 
         async def _ssdp_phase() -> dict[str, _lp.SSDPResponse]:
             try:
-                results = await _lp.probe_ssdp()
+                if ssdp_task is not None:
+                    results = await ssdp_task
+                elif self._ssdp_timeout_s == 3.0:
+                    results = await _lp.probe_ssdp()
+                else:
+                    results = await _lp.probe_ssdp(timeout_s=self._ssdp_timeout_s)
             except Exception:
                 return {}
             if not self._upnp_fetch_enabled:
@@ -1330,6 +1388,9 @@ class LANInventoryPoller:
             return out
 
         async def _mdns_phase() -> None:
+            if ssdp_task is not None:
+                # Already triggered when the overlapped SSDP task started.
+                return
             if self._bonjour_poller is None:
                 return
             try:

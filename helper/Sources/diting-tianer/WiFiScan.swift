@@ -568,6 +568,10 @@ func sampleSecurity(_ net: CWNetwork) -> Int {
 func emitError(_ message: String) -> Never {
     let payload: [String: Any] = ["error": message]
     if let data = try? JSONSerialization.data(withJSONObject: payload) {
+        let env = ProcessInfo.processInfo.environment
+        if let outPath = env["DITING_SCAN_OUT"] ?? env["DITING_CONN_OUT"] {
+            try? data.write(to: URL(fileURLWithPath: outPath), options: .atomic)
+        }
         FileHandle.standardError.write(data)
         FileHandle.standardError.write("\n".data(using: .utf8)!)
     }

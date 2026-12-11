@@ -790,4 +790,56 @@ describe("Durable Object WebSocket hub (/v1/channel/:id/ws)", () => {
     mobWs.close();
     deskWs.close();
   });
+
+  it("drops malformed WS relay messages and accepts valid direct command envelopes", async () => {
+    const mobRes = await connectWs("mobile");
+    const mobWs = mobRes.webSocket;
+    mobWs.accept();
+    const deskRes = await connectWs("desktop");
+    const deskWs = deskRes.webSocket;
+    deskWs.accept();
+
+    // Malformed envelope (missing required fields) must be ignored, while a
+    // subsequent valid command envelope arrives cleanly.
+    const cmdP = nextJson(deskWs);
+    mobWs.send(JSON.stringify({ kind: "command", envelope: { bad: true } }));
+    mobWs.send(JSON.stringify({ kind: "command", envelope: envelope(99) }));
+    const received = await cmdP;
+    expect(received.kind).toBe("command");
+    expect(received.envelope.seq).toBe(99);
+    mobWs.close();
+    deskWs.close();
+  });
+});
+
+describe("Round 3 relay hardening", () => {
+  it("returns 400 on malformed percent-encoding in channel id", async () => {
+    const res = await call("GET", "/v1/channel/%E0%A4%A", { headers: AUTH });
+    expect(res.status).toBe(400);
+  });
+
+  it("prunes stale push_devices in scheduled cleanup", async () => {
+    await call("POST", `/v1/channel/${CH}/apns`, {
+      body: { token: VALID_APNS_TOKEN, sandbox: true },
+      headers: AUTH,
+    });
+    await env.DB.prepare("UPDATE push_devices SET updated=1 WHERE channel=?")
+      .bind(CH)
+      .run();
+    const ctx = createExecutionContext();
+    await worker.scheduled({}, env, ctx);
+    await waitOnExecutionContext(ctx);
+    const left = await env.DB.prepare("SELECT COUNT(*) AS n FROM push_devices WHERE channel=?")
+      .bind(CH)
+      .first();
+    expect(left.n).toBe(0);
+  });
+
+  it("truncates oversized APNs push detail cleanly", async () => {
+    const { buildPushPayload } = await import("../src/apns.js");
+    const longDetail = "x".repeat(400);
+    const payload = buildPushPayload(CH, "insight", longDetail);
+    expect(payload.aps.alert.body.length).toBeLessThanOrEqual(256);
+    expect(payload.aps.alert.body.endsWith("…")).toBe(true);
+  });
 });

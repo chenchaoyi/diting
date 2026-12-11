@@ -97,7 +97,9 @@ func runCamSnapAndExit(args: [String]) -> Never {
             granted = ok
             sema.signal()
         }
-        sema.wait()
+        if sema.wait(timeout: .now() + 30) == .timedOut {
+            emitBLEErrorAndExit("camera permission timeout", code: 3)
+        }
         if !granted { emitBLEErrorAndExit("camera denied", code: 3) }
     @unknown default:
         emitBLEErrorAndExit("camera auth unknown", code: 2)
@@ -190,27 +192,29 @@ private final class CamStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferD
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let now = Date()
-        if firstFrameAt == nil { firstFrameAt = now }
-        if now.timeIntervalSince(firstFrameAt!) < warmup { return }  // warm up once
-        if let last = lastEmit, now.timeIntervalSince(last) < interval { return }  // throttle
-        let ci = CIImage(cvPixelBuffer: pixels)
-        guard var cg = ciContext.createCGImage(ci, from: ci.extent) else { return }
-        if let tw = wantW, let th = wantH { cg = camSnapDownscale(cg, tw, th) ?? cg }
-        let rep = NSBitmapImageRep(cgImage: cg)
-        guard let jpeg = rep.representation(
-            using: .jpeg, properties: [.compressionFactor: max(0.1, min(1.0, quality))]
-        ) else { return }
-        let payload: [String: Any] = [
-            "schema": 1, "fmt": "jpeg", "w": cg.width, "h": cg.height,
-            "b64": jpeg.base64EncodedString(),
-        ]
-        if let data = try? JSONSerialization.data(withJSONObject: payload) {
-            FileHandle.standardOutput.write(data)
-            FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+        autoreleasepool {
+            guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            let now = Date()
+            if firstFrameAt == nil { firstFrameAt = now }
+            if now.timeIntervalSince(firstFrameAt!) < warmup { return }  // warm up once
+            if let last = lastEmit, now.timeIntervalSince(last) < interval { return }  // throttle
+            let ci = CIImage(cvPixelBuffer: pixels)
+            guard var cg = ciContext.createCGImage(ci, from: ci.extent) else { return }
+            if let tw = wantW, let th = wantH { cg = camSnapDownscale(cg, tw, th) ?? cg }
+            let rep = NSBitmapImageRep(cgImage: cg)
+            guard let jpeg = rep.representation(
+                using: .jpeg, properties: [.compressionFactor: max(0.1, min(1.0, quality))]
+            ) else { return }
+            let payload: [String: Any] = [
+                "schema": 1, "fmt": "jpeg", "w": cg.width, "h": cg.height,
+                "b64": jpeg.base64EncodedString(),
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload) {
+                FileHandle.standardOutput.write(data)
+                FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+            }
+            lastEmit = now
         }
-        lastEmit = now
     }
 }
 
@@ -250,7 +254,9 @@ func runCamStreamAndExit(args: [String]) -> Never {
             granted = ok
             sema.signal()
         }
-        sema.wait()
+        if sema.wait(timeout: .now() + 30) == .timedOut {
+            emitBLEErrorAndExit("camera permission timeout", code: 3)
+        }
         if !granted { emitBLEErrorAndExit("camera denied", code: 3) }
     @unknown default:
         emitBLEErrorAndExit("camera auth unknown", code: 2)

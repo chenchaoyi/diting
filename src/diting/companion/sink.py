@@ -90,22 +90,32 @@ class CompanionSink:
         path = self._state_path
         if path is None:
             return
-        try:
-            mtime_ns = path.stat().st_mtime_ns
-        except OSError:
-            # State file removed (unpaired externally) → mark unpaired & turn camera off.
-            self._state_mtime_ns = None
-            self._state.camera_enabled = False
-            self._unpaired = True
-            return
-        if mtime_ns != self._state_mtime_ns:
-            self._state_mtime_ns = mtime_ns
-            reloaded = load_state(path)
-            if reloaded is None or reloaded.channel != self._state.channel:
+        should_close = False
+        with self._lock:
+            try:
+                mtime_ns = path.stat().st_mtime_ns
+            except OSError:
+                # State file removed (unpaired externally) → mark unpaired & turn camera off.
+                self._state_mtime_ns = None
                 self._state.camera_enabled = False
                 self._unpaired = True
+                should_close = True
             else:
-                self._state.camera_enabled = reloaded.camera_enabled
+                if mtime_ns != self._state_mtime_ns:
+                    try:
+                        reloaded = load_state(path)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        # Concurrent rewrite / partial file: retry on next tick.
+                        return
+                    self._state_mtime_ns = mtime_ns
+                    if reloaded is None or reloaded.channel != self._state.channel:
+                        self._state.camera_enabled = False
+                        self._unpaired = True
+                        should_close = True
+                    else:
+                        self._state.camera_enabled = reloaded.camera_enabled
+        if should_close:
+            self.close()
 
     def mark_unpaired(self) -> None:
         """Mark this sink unpaired (e.g. after WS `unpair` or 401/403) and

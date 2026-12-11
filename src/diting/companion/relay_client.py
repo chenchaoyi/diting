@@ -13,6 +13,7 @@ a network; the default transport is stdlib ``urllib`` (no new dependency).
 
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import threading
@@ -56,8 +57,23 @@ def urllib_transport(url: str, headers: dict[str, str], body: bytes) -> int:
             return resp.status
     except urllib.error.HTTPError as exc:
         return exc.code
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError):
         return 0
+
+
+def _urllib_get_with_status(
+    url: str, headers: dict[str, str],
+) -> tuple[int, "bytes | None"]:
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            if 200 <= resp.status < 300:
+                return resp.status, resp.read()
+            return resp.status, None
+    except urllib.error.HTTPError as exc:
+        return exc.code, None
+    except (urllib.error.URLError, http.client.HTTPException, OSError):
+        return 0, None
 
 
 def urllib_get_transport(url: str, headers: dict[str, str]) -> "bytes | None":
@@ -66,14 +82,8 @@ def urllib_get_transport(url: str, headers: dict[str, str]) -> "bytes | None":
     Short timeout — the presence poll runs on a UI timer and must never
     block the screen; a slow/absent relay degrades to the "can't
     confirm" state rather than hanging."""
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            if 200 <= resp.status < 300:
-                return resp.read()
-            return None
-    except (urllib.error.URLError, OSError):
-        return None
+    _status, body = _urllib_get_with_status(url, headers)
+    return body
 
 
 def urllib_delete_transport(url: str, headers: dict[str, str]) -> int:
@@ -84,7 +94,7 @@ def urllib_delete_transport(url: str, headers: dict[str, str]) -> int:
             return resp.status
     except urllib.error.HTTPError as exc:
         return exc.code
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, http.client.HTTPException, OSError):
         return 0
 
 
@@ -244,7 +254,14 @@ class RelayClient:
             "authorization": f"Bearer {self._token}",
             "user-agent": USER_AGENT,
         }
-        raw = self._get_transport(f"{self._url()}/command", headers)
+        if self._get_transport is urllib_get_transport:
+            status, raw = _urllib_get_with_status(f"{self._url()}/command", headers)
+            if status in (401, 403):
+                with self._lock:
+                    self._auth_rejected = True
+                return []
+        else:
+            raw = self._get_transport(f"{self._url()}/command", headers)
         if not raw:
             return []
         try:
@@ -264,7 +281,11 @@ class RelayClient:
             "user-agent": USER_AGENT,
         }
         body = json.dumps(envelope, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        return self._transport(f"{self._url()}/media", headers, body)
+        status = self._transport(f"{self._url()}/media", headers, body)
+        if status in (401, 403):
+            with self._lock:
+                self._auth_rejected = True
+        return status
 
     def _post(
         self,

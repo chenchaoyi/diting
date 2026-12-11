@@ -63,7 +63,11 @@ export function buildPushPayload(channel, category, detail, opts = {}) {
   const data = { ch: channel };
   if (category) data.c = category;
   if (Number.isInteger(opts.seq) && opts.seq >= 1) data.seq = opts.seq;
-  const body = detail || (category ? `New ${category} activity` : "New activity");
+  const rawDetail = typeof detail === "string" ? detail.trim() : "";
+  const clippedDetail =
+    rawDetail.length > 256 ? `${rawDetail.slice(0, 255)}…` : rawDetail;
+  const body =
+    clippedDetail || (category ? `New ${category} activity` : "New activity");
   const timeSensitive = Boolean(opts.critical);
   return {
     aps: {
@@ -111,6 +115,7 @@ export async function sendPush(env, deviceToken, sandbox, payload, opts = {}) {
       method: "POST",
       headers,
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(10_000),
     });
     let reason = "";
     if (res.status !== 200) {
@@ -119,6 +124,7 @@ export async function sendPush(env, deviceToken, sandbox, payload, opts = {}) {
       } catch (_) {}
       console.log(`apns push -> ${res.status} ${reason}`);
     } else {
+      await res.body?.cancel?.().catch(() => {});
       console.log("apns push -> 200");
     }
     const stale =

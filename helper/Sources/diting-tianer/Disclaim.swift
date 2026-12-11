@@ -74,7 +74,9 @@ func reExecWithDisclaimedResponsibility() -> Never {
         exit(1)
     }
 
-    // Forward signals to the child so Ctrl+C / SIGTERM kills both.
+    // Capture child PID BEFORE installing signal handlers so an immediate
+    // SIGTERM/SIGINT can't observe g_disclaimChildPid == 0 and miss the child.
+    g_disclaimChildPid = pid
     let forwarded: [Int32] = [SIGTERM, SIGINT, SIGHUP]
     for sig in forwarded {
         signal(sig) { s in
@@ -85,10 +87,9 @@ func reExecWithDisclaimedResponsibility() -> Never {
             }
         }
     }
-    g_disclaimChildPid = pid
 
     var status: Int32 = 0
-    waitpid(pid, &status, 0)
+    while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
     let exitCode: Int32
     if (status & 0x7f) == 0 {
         exitCode = (status >> 8) & 0xff

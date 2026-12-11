@@ -87,8 +87,8 @@ class ThreatEngine:
         # — ssid -> (rank, security string) — the baseline a later weaker
         # association is judged against.
         self._ssid_security: dict[str, tuple[int, str]] = {}
-        # deauth_storm: disassociation timestamps.
-        self._disassoc: deque[datetime] = deque()
+        # deauth_storm: disassociation timestamps (bounded).
+        self._disassoc: deque[datetime] = deque(maxlen=1024)
         # follows_you: location epoch + the epochs each unfamiliar device spans.
         self._epoch = 0
         self._device_epochs: dict[str, set[int]] = {}
@@ -153,7 +153,12 @@ class ThreatEngine:
     ) -> None:
         # evil_twin keys on the OUI-derived vendor, never the SSID-as-trust.
         # A None vendor (unknown OUI) can't be compared, so it can't fire.
-        if not isinstance(ssid, str) or not isinstance(vendor, str) or not vendor:
+        if (
+            not isinstance(ssid, str)
+            or not ssid.strip()
+            or not isinstance(vendor, str)
+            or not vendor.strip()
+        ):
             return
         seen = self._ssid_vendors.setdefault(ssid, set())
         if seen and vendor not in seen:
@@ -175,7 +180,7 @@ class ThreatEngine:
         # evil-twin / forced-downgrade. Keys on the authoritative cipher, never
         # trusting the SSID as identity. The first association sets the
         # baseline (no fire); an unrankable cipher is skipped.
-        if not isinstance(ssid, str):
+        if not isinstance(ssid, str) or not ssid.strip():
             return
         rank = _security_rank(security)
         if rank is None:
@@ -192,17 +197,19 @@ class ThreatEngine:
             self._ssid_security[ssid] = (rank, str(security))
 
     def _track_device(self, ident: str) -> None:
-        epochs = self._device_epochs.get(ident)
+        epochs = self._device_epochs.pop(ident, None)
         if epochs is None:
             if len(self._device_epochs) >= _MAX_TRACKED_DEVICES:
-                # Bound the map — drop the oldest-inserted identifier and its
-                # cooldown/alert bookkeeping so memory stays bounded.
+                # Bound the map — drop the least-recently-seen identifier and
+                # its cooldown/alert bookkeeping so memory stays bounded.
                 oldest = next(iter(self._device_epochs))
                 self._device_epochs.pop(oldest, None)
                 self._follows_alerted_count.pop(oldest, None)
                 self._last_fired.pop(("follows_you", oldest), None)
-            epochs = self._device_epochs[ident] = set()
+            epochs = set()
         epochs.add(self._epoch)
+        # Re-insert at tail so active devices are LRU-refreshed.
+        self._device_epochs[ident] = epochs
 
     # ---------- evaluate ----------
 

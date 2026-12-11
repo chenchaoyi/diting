@@ -394,6 +394,9 @@ class _TopContributorsAcc:
         )
 
 
+_MAX_DAILY_TREND_SPAN_DAYS = 366
+
+
 def _finalize_daily_trend(daily: dict[str, int]) -> tuple[DailyCount, ...]:
     if not daily:
         return ()
@@ -401,12 +404,17 @@ def _finalize_daily_trend(daily: dict[str, int]) -> tuple[DailyCount, ...]:
     last = max(daily.keys())
     cur = _date.fromisoformat(first)
     end = _date.fromisoformat(last)
-    one_day = timedelta(days=1)
-    series: list[tuple[str, int]] = []
-    while cur <= end:
-        key = cur.isoformat()
-        series.append((key, daily.get(key, 0)))
-        cur = cur + one_day
+    if (end - cur).days > _MAX_DAILY_TREND_SPAN_DAYS:
+        # Guard against a corrupt epoch/future timestamp (e.g. 1970-01-01)
+        # creating tens of thousands of synthetic zero-count calendar rows.
+        series = [(k, daily[k]) for k in sorted(daily.keys())]
+    else:
+        one_day = timedelta(days=1)
+        series = []
+        while cur <= end:
+            key = cur.isoformat()
+            series.append((key, daily.get(key, 0)))
+            cur = cur + one_day
 
     out: list[DailyCount] = []
     window: list[int] = []

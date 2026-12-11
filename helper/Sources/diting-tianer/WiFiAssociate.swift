@@ -111,9 +111,18 @@ private func runAssociateOuter(args: [String]) -> Never {
             contents: stdinData,
             attributes: [.posixPermissions: NSNumber(value: 0o600)]
         )
-        if ok { pwFile = path }
+        stdinData.resetBytes(in: 0..<stdinData.count)
+        guard ok else {
+            emitAssociateOuterError(
+                message: "failed to stage piped password file",
+                code: "unknown",
+                exitCode: 2
+            )
+        }
+        pwFile = path
+    } else {
+        stdinData.resetBytes(in: 0..<stdinData.count)
     }
-    stdinData.resetBytes(in: 0..<stdinData.count)
 
     let outPath = NSTemporaryDirectory() + "diting-assoc-out-\(UUID().uuidString).json"
     let bundlePath = Bundle.main.bundlePath
@@ -185,6 +194,7 @@ private func runAssociateOuter(args: [String]) -> Never {
         )
         FileHandle.standardOutput.write(payload)
         FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+        exit(status != 0 ? status : 2)
     }
     exit(task.terminationStatus)
 }
