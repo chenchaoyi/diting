@@ -6382,14 +6382,30 @@ class CompanionScreen(ModalScreen):
 
         from ..companion import DEFAULT_RELAY_URL
         from ..companion import state as cstate
+        from ..companion.protocol.errors import ProtocolError
 
-        st = cstate.load_state()
-        if st is None:
-            relay = os.environ.get("DITING_COMPANION_RELAY") or DEFAULT_RELAY_URL
-            st = cstate.PairingState.generate(relay)
-            st.save()
-            # Begin forwarding on the running app immediately.
-            self.app._reload_companion()  # type: ignore[attr-defined]
+        footer = Text()
+        footer.append(t("c camera · r re-pair · u unpair · esc close"), style="dim")
+
+        try:
+            st = cstate.load_state()
+            created = False
+            if st is None:
+                relay = os.environ.get("DITING_COMPANION_RELAY") or DEFAULT_RELAY_URL
+                st = cstate.PairingState.generate(relay)
+                created = True
+            # Validate URI before persisting so a malformed DITING_COMPANION_RELAY
+            # is never saved to disk or allowed to crash compose().
+            qr_uri = st.qr_uri()
+            if created:
+                st.save()
+                # Begin forwarding on the running app immediately.
+                self.app._reload_companion()  # type: ignore[attr-defined]
+        except (ProtocolError, ValueError, KeyError, OSError) as exc:
+            body = Text()
+            body.append(t("Companion — scan in diting-mobile") + "\n", style="bold cyan")
+            body.append(f"\n{exc}\n", style="bold red")
+            return body, footer
 
         body = Text(no_wrap=True)
         body.append(t("Companion — scan in diting-mobile") + "\n", style="bold cyan")
@@ -6398,7 +6414,7 @@ class CompanionScreen(ModalScreen):
             + "\n\n",
             style="dim",
         )
-        body.append(cstate.render_qr(st.qr_uri()))
+        body.append(cstate.render_qr(qr_uri))
 
         # Remote-camera opt-in line: state + any transient toggle result.
         body.append("\n\n")
@@ -6410,8 +6426,6 @@ class CompanionScreen(ModalScreen):
         if self._camera_status:
             body.append("  ·  " + self._camera_status, style="dim italic")
 
-        footer = Text()
-        footer.append(t("c camera · r re-pair · u unpair · esc close"), style="dim")
         return body, footer
 
     def action_repair(self) -> None:

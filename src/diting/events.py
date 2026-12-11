@@ -449,6 +449,35 @@ def _event_to_dict(event: Event) -> dict[str, Any]:
             "hostname": event.hostname,
             "bonjour_name": event.bonjour_name,
         })
+    if isinstance(event, NetworkChangeEvent):
+        return _drop_none({
+            "ts": ts,
+            "type": "network_change",
+            "previous_router_ip": event.previous_router_ip,
+            "new_router_ip": event.new_router_ip,
+            "previous_ssid": event.previous_ssid,
+            "new_ssid": event.new_ssid,
+        })
+    if isinstance(event, LANActiveProbeConsentedEvent):
+        return _drop_none({
+            "ts": ts,
+            "type": "lan_active_probe_consented",
+            "scene": event.scene,
+            "ssid": event.ssid,
+            "nbns_packets": event.nbns_packets,
+            "ssdp_packets": event.ssdp_packets,
+            "mdns_packets": event.mdns_packets,
+        })
+    if isinstance(event, InsightEvent):
+        payload: dict[str, Any] = {
+            "ts": ts,
+            "type": "insight",
+            "code": event.code,
+            "severity": event.severity,
+        }
+        if event.detail:
+            payload["detail"] = event.detail
+        return payload
     raise TypeError(f"unsupported event type: {type(event).__name__}")
 
 

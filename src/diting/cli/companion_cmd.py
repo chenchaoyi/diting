@@ -168,7 +168,7 @@ def _companion_unpair() -> None:
 
 
 def _companion_camera(argv: list[str]) -> None:
-    """`diting companion camera {on|off|status}` — the remote-camera opt-in.
+    """`diting companion camera {on|off|status} [--json]` — the remote-camera opt-in.
 
     `on` proves the macOS camera grant in the foreground (a background
     daemon can't surface the TCC prompt) before enabling; if the grant is
@@ -176,63 +176,99 @@ def _companion_camera(argv: list[str]) -> None:
     from ..companion import runtime as cruntime
     from ..companion import state as cstate
 
-    st = cstate.load_state()
-    if st is None:
-        print(t("Not paired. Run `diting companion pair` first."))
-        return
-    if len(argv) > 1:
-        print(
-            t("companion: unknown option {opt!r}", opt=argv[1]) + "\n",
-            file=sys.stderr,
+    json_mode = "--json" in argv
+    args = [a for a in argv if a != "--json"]
+    if len(args) > 1:
+        _emit_cli_error(
+            t("companion: unknown option {opt!r}", opt=args[1]),
+            json_mode=json_mode,
+            code=2,
         )
         sys.exit(2)
-    action = argv[0] if argv else "status"
+    action = args[0] if args else "status"
+    if action not in ("status", "off", "on"):
+        _emit_cli_error(
+            t(
+                "companion camera: unknown action {action!r} (use on / off / status)",
+                action=action,
+            ),
+            json_mode=json_mode,
+            code=2,
+        )
+        sys.exit(2)
+
+    st = cstate.load_state()
+    if st is None:
+        if json_mode:
+            print(json.dumps({"paired": False, "camera_enabled": False}))
+        else:
+            print(t("Not paired. Run `diting companion pair` first."))
+        return
     if action == "status":
-        print(t("Remote camera: on") if st.camera_enabled else t("Remote camera: off"))
+        if json_mode:
+            print(json.dumps({"paired": True, "camera_enabled": bool(st.camera_enabled)}))
+        else:
+            print(t("Remote camera: on") if st.camera_enabled else t("Remote camera: off"))
         return
     if action == "off":
         cruntime.disable_camera()
-        print(t("Remote camera disabled."))
+        if json_mode:
+            print(json.dumps({"paired": True, "camera_enabled": False}))
+        else:
+            print(t("Remote camera disabled."))
         return
-    if action == "on":
+    # action == "on"
+    if not json_mode:
         # Rationale before the system prompt: say plainly what it's for, so
         # the user grants with full context (higher trust + grant rate).
         print(t("diting captures this Mac's camera ONLY when you start a "
                 "session from your paired phone. The capture indicator light "
                 "stays on the whole time; frames are end-to-end encrypted."))
         print(t("Testing camera access (a permission prompt may appear)…"))
-        ok, status, frame = cruntime.enable_camera()
-        if ok:
+    ok, status, frame = cruntime.enable_camera()
+    if ok:
+        if json_mode:
+            print(
+                json.dumps({
+                    "paired": True,
+                    "camera_enabled": True,
+                    "status": status,
+                    "width": frame["w"],
+                    "height": frame["h"],
+                })
+            )
+        else:
             print(
                 t("Remote camera enabled ({w}×{h} test frame captured).",
                   w=frame["w"], h=frame["h"])
             )
-            return
-        if status == "no_helper":
-            print(
-                t("Helper not found — install diting-tianer.app first."),
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        if status == "unsupported":
-            print(
-                t("The installed helper is out of date (no camera support). "
-                  "Rebuild it with `make helper` (or reinstall diting), then "
-                  "retry."),
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        print(
-            t("Camera access {status}. Grant it in System Settings → "
-              "Privacy & Security → Camera, then retry.", status=status),
-            file=sys.stderr,
+        return
+    if status == "no_helper":
+        _emit_cli_error(
+            t("Helper not found — install diting-tianer.app first."),
+            json_mode=json_mode,
+            code=1,
         )
         sys.exit(1)
-    print(
-        t("companion camera: unknown action {action!r} (use on / off / status)",
-          action=action) + "\n",
-        file=sys.stderr,
+    if status == "unsupported":
+        _emit_cli_error(
+            t(
+                "The installed helper is out of date (no camera support). "
+                "Rebuild it with `make helper` (or reinstall diting), then retry."
+            ),
+            json_mode=json_mode,
+            code=1,
+        )
+        sys.exit(1)
+    _emit_cli_error(
+        t(
+            "Camera access {status}. Grant it in System Settings → "
+            "Privacy & Security → Camera, then retry.",
+            status=status,
+        ),
+        json_mode=json_mode,
+        code=1,
     )
-    sys.exit(2)
+    sys.exit(1)
 
 

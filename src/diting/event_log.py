@@ -235,11 +235,12 @@ class EventLogger:
                     max_bytes = 50 * 1024 * 1024
             else:
                 max_bytes = 50 * 1024 * 1024
-        sink = open_private_append(path, mode=0o600)
+        resolved = os.path.expanduser(path)
+        sink = open_private_append(resolved, mode=0o600)
         logger = cls(
             sink,
             owns_sink=True,
-            path=path,
+            path=resolved,
             max_bytes=max_bytes,
             max_backups=max_backups,
         )

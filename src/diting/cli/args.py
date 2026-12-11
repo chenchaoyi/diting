@@ -115,7 +115,7 @@ def _resolve_log_path(cli_value: str | object | None) -> str | None:
     the profile sets it globally.
     """
     if isinstance(cli_value, str) and cli_value:
-        return cli_value
+        return os.path.expanduser(cli_value)
     if cli_value is _LOG_DEFAULT:
         return _default_log_path()
     env = (os.environ.get("DITING_LOG") or "").strip()
@@ -123,7 +123,7 @@ def _resolve_log_path(cli_value: str | object | None) -> str | None:
         return None
     if env.lower() == "auto":
         return _default_log_path()
-    return env
+    return os.path.expanduser(env)
 
 
 def _extract_ble_presence_gate_arg(argv: list[str]) -> float | None:
