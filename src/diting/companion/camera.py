@@ -271,12 +271,17 @@ class CameraSessionDriver:
             should_cleanup = False
             frames = 0
             with self._lock:
-                if self._stream is stream and stop_reason is not None and self._active:
+                if (
+                    self._stream is stream
+                    and self._active
+                    and (stop_reason is not None or self._frame_seq == 0)
+                ):
                     should_cleanup = True
                     self._active = False
                     self._stream = None
                     self._pump = None
                     frames = self._frame_seq
+                    stop_reason = stop_reason or "stream ended"
             if should_cleanup:
                 try:
                     stream.close()

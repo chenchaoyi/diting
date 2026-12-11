@@ -173,7 +173,8 @@ def enable_camera(state_path=None):
     binary = _helper.find_helper()
     if not binary:
         return False, "no_helper", None
-    frame, status = _helper.camsnap(binary)
+    # Match Swift's 30 s Camera TCC dialog wait + 6 s capture warmup + overhead.
+    frame, status = _helper.camsnap(binary, timeout=38.0)
     if status != "ok" or frame is None:
         return False, status, None
     # Re-read pairing state after the foreground prompt so an external unpair

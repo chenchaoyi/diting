@@ -363,7 +363,17 @@ def test_camstream_builds_the_expected_args(monkeypatch):
 
 def _fake_proc(returncode, stdout=b""):
     class _P:
-        pass
+        pid = None
+
+        def communicate(self, timeout=None):
+            return stdout, b""
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            pass
+
     p = _P()
     p.returncode = returncode
     p.stdout = stdout
@@ -372,7 +382,7 @@ def _fake_proc(returncode, stdout=b""):
 
 def test_camsnap_ok(monkeypatch):
     monkeypatch.setattr(
-        subprocess, "run",
+        subprocess, "Popen",
         lambda *a, **k: _fake_proc(0, b'{"schema":1,"fmt":"jpeg","w":4,"h":3,"b64":"Zm9v"}'),
     )
     frame, status = _helper.camsnap("bin")
@@ -382,7 +392,7 @@ def test_camsnap_ok(monkeypatch):
 
 @pytest.mark.parametrize("code,expected", [(3, "denied"), (5, "restricted"), (4, "not_determined"), (64, "unsupported"), (2, "error")])
 def test_camsnap_maps_exit_codes(monkeypatch, code, expected):
-    monkeypatch.setattr(subprocess, "run", lambda *a, **k: _fake_proc(code))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _fake_proc(code))
     frame, status = _helper.camsnap("bin")
     assert frame is None and status == expected
 

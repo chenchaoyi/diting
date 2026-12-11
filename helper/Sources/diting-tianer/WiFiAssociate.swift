@@ -181,6 +181,27 @@ private func runAssociateOuter(args: [String]) -> Never {
             FileHandle.standardOutput.write("\n".data(using: .utf8)!)
         }
         try? FileManager.default.removeItem(atPath: outPath)
+        // `/usr/bin/open -W` always exits 0 once the bundle terminates via
+        // LaunchServices; derive the real exit code from the inner JSON payload.
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if (obj["ok"] as? Bool) == true {
+                exit(0)
+            }
+            let code = (obj["code"] as? String) ?? "unknown"
+            switch code {
+            case "cancelled":
+                exit(5)
+            case "auth_failed":
+                exit(6)
+            case "enterprise_unsupported":
+                exit(7)
+            case "ssid_not_found":
+                exit(8)
+            default:
+                exit(2)
+            }
+        }
+        exit(task.terminationStatus != 0 ? task.terminationStatus : 2)
     } else {
         // Inner produced no JSON; never leave the caller with blank
         // stdout — they parse JSON unconditionally. Carry the
@@ -196,7 +217,6 @@ private func runAssociateOuter(args: [String]) -> Never {
         FileHandle.standardOutput.write("\n".data(using: .utf8)!)
         exit(status != 0 ? status : 2)
     }
-    exit(task.terminationStatus)
 }
 
 private func runAssociateInner() -> Never {

@@ -7044,9 +7044,18 @@ class DitingApp(App):
             self._camera_timer = None
         self.sub_title = self._build_subtitle()
 
+    def _is_companion_revoked(self, sink) -> bool:
+        if getattr(sink, "is_unpaired", None) and sink.is_unpaired():
+            return True
+        client = getattr(sink, "client", None)
+        return bool(getattr(client, "auth_rejected", False))
+
     async def _companion_flush(self) -> None:
         sink = self._companion_sink
         if sink is None or self._companion_flush_inflight:
+            return
+        if self._is_companion_revoked(sink):
+            self._apply_companion_sink(None)
             return
         if sink.client.pending:
             self._companion_flush_inflight = True
@@ -7056,6 +7065,9 @@ class DitingApp(App):
                 pass
             finally:
                 self._companion_flush_inflight = False
+        if self._companion_sink is sink and self._is_companion_revoked(sink):
+            self._apply_companion_sink(None)
+            return
         if self.is_mounted:
             self.sub_title = self._build_subtitle()
 
@@ -7071,6 +7083,9 @@ class DitingApp(App):
             refresher = getattr(sink, "refresh_camera_enabled", None)
             enabled = bool(refresher()) if callable(refresher) else False
         except Exception:
+            return
+        if self._is_companion_revoked(sink):
+            self._apply_companion_sink(None)
             return
         driver = self._camera_driver
         if not enabled:

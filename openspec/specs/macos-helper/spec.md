@@ -528,3 +528,10 @@ The Swift helper (`diting-tianer`) SHALL include optional `ssid`, `bssid`, and `
 #### Scenario: `connection` returns current association identity without scanning
 - **WHEN** `diting-tianer connection` runs with Location Services granted
 - **THEN** it exits 0 and prints a JSON object containing `schema` and `interface` (`name`, `ssid`, `bssid`, `channel`, `country_code`, `hardware_address`) without calling `scanForNetworks`
+
+### Requirement: LaunchServices helper wrappers propagate inner error exit codes and JSON errors
+When `diting-tianer` launches inner `associate`, `scan`, or `connection` workers via `/usr/bin/open -W`, the outer wrapper SHALL inspect the inner JSON payload and exit non-zero whenever an error occurred, and `_helper.py` SHALL inspect JSON `code`/`error` fields so `associate` error codes and scan failures are never masked by `open`'s exit status `0`.
+
+#### Scenario: Associate auth_failed propagates even when outer exit is 0
+- **WHEN** `diting-tianer associate` emits `{"ok": false, "code": "auth_failed", "error": "wrong password"}`
+- **THEN** `_helper.associate()` returns `AssociateResult(ok=False, error_code="auth_failed", error_message="wrong password")`

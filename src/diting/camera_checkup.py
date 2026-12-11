@@ -1090,10 +1090,10 @@ def _collect_wifi_aps() -> tuple[list[ScanResult], str | None]:
     if binary is None:
         return [], "Wi-Fi scan unavailable: diting-tianer helper not found"
     try:
-        results, _iface = _helper.scan(binary)
+        results, _iface, err = _helper.scan_with_error(binary)
     except Exception as exc:  # noqa: BLE001
         return [], f"Wi-Fi scan unavailable: {exc}"
-    return results, None
+    return results, err
 
 
 async def _collect_ble_devices(

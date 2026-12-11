@@ -239,7 +239,7 @@ def test_enable_camera_revalidates_channel_after_camsnap(monkeypatch, tmp_path: 
     st = PairingState.generate(relay_url="https://relay.example")
     st.save(state_path)
 
-    def fake_camsnap(binary):
+    def fake_camsnap(binary, **_kw):
         # User unpaired in another terminal while macOS camera prompt was open.
         state_path.unlink()
         return {"w": 100, "h": 100, "b64": "AA=="}, "ok"

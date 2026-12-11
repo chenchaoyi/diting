@@ -154,6 +154,8 @@ class CompanionSink:
         """Pull + open the pending phone→desktop camera commands. Envelopes
         that fail authentication (tamper / wrong key) are dropped, never
         surfaced."""
+        if self.is_unpaired():
+            return []
         out: list[dict[str, Any]] = []
         for env in self._client.poll_commands():
             try:
