@@ -82,6 +82,7 @@ class GatewayAuditReport:
     dns_latency_ms: float | None = None
     dns_nxdomain_hijacked: bool = False
     dns_hijack_ips: tuple[str, ...] = ()
+    dns_fake_ip_proxy: bool = False
     findings: tuple[str, ...] = ()
 
 
@@ -278,6 +279,7 @@ def assess_gateway_audit(
     dns_latency_ms: float | None = None,
     dns_nxdomain_hijacked: bool = False,
     dns_hijack_ips: tuple[str, ...] = (),
+    dns_fake_ip_proxy: bool = False,
 ) -> GatewayAuditReport:
     """Pure scoring of gateway audit signals into honest, actionable findings."""
     if not gateway_ip:
@@ -287,6 +289,7 @@ def assess_gateway_audit(
             dns_latency_ms=dns_latency_ms,
             dns_nxdomain_hijacked=dns_nxdomain_hijacked,
             dns_hijack_ips=dns_hijack_ips,
+            dns_fake_ip_proxy=dns_fake_ip_proxy,
         )
 
     risky = tuple(sorted(p for p in open_ports if p in RISKY_GATEWAY_PORTS))
@@ -326,6 +329,7 @@ def assess_gateway_audit(
         dns_latency_ms=dns_latency_ms,
         dns_nxdomain_hijacked=dns_nxdomain_hijacked,
         dns_hijack_ips=tuple(dns_hijack_ips),
+        dns_fake_ip_proxy=dns_fake_ip_proxy,
         findings=tuple(findings),
     )
 
@@ -542,11 +546,55 @@ async def probe_gateway_ports(
     return tuple(p for p, ok in zip(ports, results, strict=True) if ok is True)
 
 
+_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _is_fake_ip_candidate(ip_str: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if addr.version != 4:
+        return False
+    return addr in _FAKE_IP_NET or addr in _CGNAT_NET or addr.is_private
+
+
+def classify_nxdomain_probe(
+    ips_a: tuple[str, ...] | list[str],
+    ips_b: tuple[str, ...] | list[str],
+) -> tuple[bool, bool, tuple[str, ...]]:
+    """Distinguish genuine NXDOMAIN hijacking from local Fake-IP TUN proxies.
+
+    Returns ``(hijacked, fake_ip_proxy, ips)``:
+    - Both empty -> ``(False, False, ())`` (clean NXDOMAIN).
+    - Any IP in ``198.18.0.0/15`` (RFC 2544 Clash/Surge/Mihomo Fake-IP pool), OR
+      two distinct `.invalid` queries returning *different* private/CGNAT IPs
+      (rotating TUN allocator such as ``172.19.x.x``) -> ``(False, True, ips)``.
+    - Otherwise (same redirect/portal IP across queries) -> ``(True, False, ips)``.
+    """
+    set_a = {s for s in ips_a if s}
+    set_b = {s for s in ips_b if s}
+    combined = tuple(sorted(set_a | set_b))
+    if not combined:
+        return False, False, ()
+    for ip_str in combined:
+        try:
+            addr = ipaddress.ip_address(ip_str)
+            if addr.version == 4 and addr in _FAKE_IP_NET:
+                return False, True, combined
+        except ValueError:
+            pass
+    if set_a and set_b and set_a != set_b and all(_is_fake_ip_candidate(ip) for ip in combined):
+        return False, True, combined
+    return True, False, combined
+
+
 async def probe_dns_health(
     *,
     test_host: str = "example.com",
     timeout_s: float = 2.0,
-) -> tuple[float | None, bool, tuple[str, ...]]:
+) -> tuple[float | None, bool, tuple[str, ...], bool]:
     """Measure system DNS latency and check for NXDOMAIN hijacking."""
     loop = asyncio.get_running_loop()
     latency_ms: float | None = None
@@ -560,24 +608,23 @@ async def probe_dns_health(
     except (OSError, asyncio.TimeoutError):
         latency_ms = None
 
-    # RFC 2606 guarantees `.invalid` never exists; resolving it to an IP
-    # indicates DNS hijacking by a captive portal, router, or ISP.
-    nx_host = f"diting-nxcheck-{secrets.token_hex(6)}.invalid"
-    hijacked = False
-    hijack_ips: list[str] = []
-    try:
-        infos = await asyncio.wait_for(
-            loop.getaddrinfo(nx_host, 80, type=socket.SOCK_STREAM),
-            timeout=timeout_s,
-        )
-        ips = sorted({str(info[4][0]) for info in infos if info[4]})
-        if ips:
-            hijacked = True
-            hijack_ips = ips
-    except (OSError, asyncio.TimeoutError):
-        hijacked = False
+    async def _lookup_invalid(tag: str) -> list[str]:
+        host = f"diting-nxcheck-{tag}-{secrets.token_hex(6)}.invalid"
+        try:
+            infos = await asyncio.wait_for(
+                loop.getaddrinfo(host, 80, type=socket.SOCK_STREAM),
+                timeout=timeout_s,
+            )
+            return sorted({str(info[4][0]) for info in infos if info[4]})
+        except (OSError, asyncio.TimeoutError):
+            return []
 
-    return latency_ms, hijacked, tuple(hijack_ips)
+    # RFC 2606 guarantees `.invalid` never exists. Probing two distinct random
+    # names separates genuine static redirect hijacking from rotating Fake-IP
+    # local TUN proxies (Clash / Surge / corporate VPN).
+    ips_a, ips_b = await asyncio.gather(_lookup_invalid("a"), _lookup_invalid("b"))
+    hijacked, fake_ip_proxy, ips = classify_nxdomain_probe(ips_a, ips_b)
+    return latency_ms, hijacked, ips, fake_ip_proxy
 
 
 async def run_gateway_audit(
@@ -612,9 +659,13 @@ async def run_gateway_audit(
         nat_res if isinstance(nat_res, tuple) else (False, None)
     )
     open_ports = tuple(ports_res) if isinstance(ports_res, (tuple, list)) else ()
-    dns_ms, dns_hijacked, dns_ips = (
-        dns_res if isinstance(dns_res, tuple) else (None, False, ())
-    )
+    if isinstance(dns_res, tuple) and len(dns_res) == 4:
+        dns_ms, dns_hijacked, dns_ips, dns_fake_ip = dns_res
+    elif isinstance(dns_res, tuple) and len(dns_res) == 3:
+        dns_ms, dns_hijacked, dns_ips = dns_res
+        dns_fake_ip = False
+    else:
+        dns_ms, dns_hijacked, dns_ips, dns_fake_ip = (None, False, (), False)
 
     return assess_gateway_audit(
         gateway_ip=gateway_ip,
@@ -626,6 +677,7 @@ async def run_gateway_audit(
         dns_latency_ms=dns_ms,
         dns_nxdomain_hijacked=bool(dns_hijacked),
         dns_hijack_ips=tuple(dns_ips),
+        dns_fake_ip_proxy=bool(dns_fake_ip),
     )
 
 
@@ -656,5 +708,6 @@ def gateway_audit_to_dict(audit: GatewayAuditReport | None) -> dict[str, Any] | 
         "dns_latency_ms": audit.dns_latency_ms,
         "dns_nxdomain_hijacked": audit.dns_nxdomain_hijacked,
         "dns_hijack_ips": list(audit.dns_hijack_ips),
+        "dns_fake_ip_proxy": audit.dns_fake_ip_proxy,
         "findings": list(audit.findings),
     }

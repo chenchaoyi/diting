@@ -127,9 +127,70 @@ _TRACKER_SERVICE_UUIDS: dict[str, tuple[str, str]] = {
     "FD5A": ("Samsung SmartTag", "Samsung SmartTag tracker service (FD5A)"),
     "FEED": ("Tile tracker", "Tile tracker service (FEED)"),
     "FE33": ("Chipolo tracker", "Chipolo tracker service (FE33)"),
-    "FE2C": ("Google Find My tracker", "Google Find My Device service (FE2C)"),
     "FD44": ("Apple Find My tracker", "Apple Find My service (FD44)"),
 }
+
+_NON_TRACKER_APPLE_TOKENS: tuple[str, ...] = (
+    "airpods",
+    "beats",
+    "iphone",
+    "ipad",
+    "mac",
+    "watch",
+    "homepod",
+)
+
+
+def _is_apple_find_my_separated(mhex: str) -> bool:
+    """Return True only for separated/offline Apple Find My / AirTag beacons.
+
+    Apple Continuity type ``0x12`` uses two distinct lengths:
+    - ``len == 2`` (``4c001202...``): nearby/maintained heartbeat emitted by
+      every everyday Apple device (iPhone, Mac, AirPods, owned AirTag).
+    - ``len >= 21`` (typically ``0x19`` = 25 bytes, ``4c001219...``): offline /
+      separated Find My / AirTag tracker beacon.
+    Compound frames that also carry ``0x07`` (AirPods/Beats Proximity Pairing)
+    are never trackers.
+    """
+    if not mhex.startswith("4c00") or len(mhex) < 8:
+        return False
+    try:
+        raw = bytes.fromhex(mhex)
+    except ValueError:
+        return False
+    if len(raw) < 4:
+        return False
+    pos = 2
+    found_separated = False
+    while pos + 1 < len(raw):
+        st = raw[pos]
+        ln = raw[pos + 1]
+        if st == 0x07:
+            return False
+        if st == 0x12 and ln >= 21:
+            found_separated = True
+        next_pos = pos + 2 + ln
+        if next_pos > len(raw):
+            break
+        pos = next_pos
+    return found_separated
+
+
+def _has_google_fmdn_service_data(device: BLEDevice) -> bool:
+    """True when ``FEAA`` service data carries a Google FMDN frame (0x40/0x41)."""
+    for raw_u, hex_val in (device.service_data or ()):
+        if _normalize_ble_uuid16(raw_u) != "FEAA":
+            continue
+        clean = (hex_val or "").replace(" ", "")
+        if len(clean) < 2:
+            continue
+        try:
+            frame_type = int(clean[:2], 16)
+        except ValueError:
+            continue
+        if frame_type in (0x40, 0x41):
+            return True
+    return False
 
 _PORT_CONCURRENCY = 24
 _DEFAULT_PORT_TIMEOUT_S = 0.6
@@ -836,9 +897,12 @@ def _normalize_ble_uuid16(raw_uuid: str) -> str:
 def assess_ble_surveillance(device: BLEDevice) -> BleSurveillanceFinding | None:
     """Evaluate a single ``BLEDevice`` for personal trackers or BLE spy-cams.
 
-    Detects Apple AirTag / Find My (`0x004C` type `0x12`, `FD44`), Samsung
-    SmartTag (`FD5A`), Tile (`FEED`), Chipolo (`FE33`), Google Find My Device
-    Network (`FE2C`), helper-classified trackers, and BLE spy-cam setup names.
+    Detects separated/offline Apple AirTag / Find My (`0x004C` type `0x12`
+    length >= 21, `FD44`), Samsung SmartTag (`FD5A`), Tile (`FEED`),
+    Chipolo (`FE33`), Google Find My Device Network (`FEAA` frame `0x40`/`0x41`),
+    helper-classified trackers, and BLE spy-cam setup names. Ignores nearby
+    2-byte Apple Find My heartbeats (`4c001202...`), AirPods compound frames,
+    and Google Fast Pair (`FE2C`) headphones.
     """
     reasons: list[str] = []
     category: str | None = None
@@ -847,9 +911,23 @@ def assess_ble_surveillance(device: BLEDevice) -> BleSurveillanceFinding | None:
 
     dev_type = (device.type or "").strip()
     dev_type_low = dev_type.lower()
+    dev_class_low = (device.device_class or "").strip().lower()
+    is_non_tracker_apple = any(
+        tok in dev_type_low or tok in dev_class_low
+        for tok in _NON_TRACKER_APPLE_TOKENS
+    )
+
     if dev_type_low and any(
         tok in dev_type_low
-        for tok in ("airtag", "find my", "smarttag", "tile", "chipolo", "fmdn", "tracker")
+        for tok in (
+            "airtag",
+            "find my tracker",
+            "smarttag",
+            "tile",
+            "chipolo",
+            "fmdn",
+            "tracker",
+        )
     ):
         category = "tracker"
         confidence = "high"
@@ -857,11 +935,17 @@ def assess_ble_surveillance(device: BLEDevice) -> BleSurveillanceFinding | None:
         reasons.append(f"BLE tracker signature ({dev_type})")
 
     mhex = (device.manufacturer_hex or "").replace(" ", "").lower()
-    if mhex.startswith("4c0012"):
+    if not is_non_tracker_apple and _is_apple_find_my_separated(mhex):
         category = "tracker"
         confidence = "high"
         inferred_label = inferred_label or "Apple AirTag / Find My"
         reasons.append("Apple Find My / AirTag offline beacon (0x004C type 0x12)")
+
+    if _has_google_fmdn_service_data(device):
+        category = "tracker"
+        confidence = "high"
+        inferred_label = inferred_label or "Google Find My tracker"
+        reasons.append("Google Find My Device tracker (FEAA)")
 
     all_uuids: list[str] = list(device.services or ()) + [
         u for u, _ in (device.service_data or ())

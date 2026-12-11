@@ -209,11 +209,16 @@ def _print_report_human(report: CheckupReport) -> None:
             )
         )
         if gw.dns_latency_ms is not None:
+            hijack_label = (
+                t("skipped (local Fake-IP VPN/proxy)")
+                if gw.dns_fake_ip_proxy
+                else (t("yes") if gw.dns_nxdomain_hijacked else t("no"))
+            )
             print(
                 t(
                     "  DNS latency: {ms} ms · NXDOMAIN hijack: {hijack}",
                     ms=f"{gw.dns_latency_ms:.1f}",
-                    hijack=t("yes") if gw.dns_nxdomain_hijacked else t("no"),
+                    hijack=hijack_label,
                 )
             )
         if gw.findings:
