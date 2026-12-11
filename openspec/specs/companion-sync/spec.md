@@ -37,3 +37,10 @@ When the companion channel is unpaired externally or revoked by the relay (HTTP 
 #### Scenario: TUI stops companion polling after HTTP 403 revocation
 - **WHEN** `RelayClient` marks `auth_rejected = True` after receiving HTTP `403`
 - **THEN** `DitingApp` detaches `_companion_sink` on the next tick and stops polling the revoked channel
+
+### Requirement: Companion Modal Pre-Save Relay Validation and Camera CLI JSON Mode
+`CompanionScreen` SHALL validate `qr_uri()` before persisting a newly generated pairing state or reloading the app sink, and `diting companion camera` SHALL support `--json` for `status`, `on`, `off`, and error responses.
+
+#### Scenario: Malformed DITING_COMPANION_RELAY when opening Companion modal
+- **WHEN** `DITING_COMPANION_RELAY` is set to a non-HTTP(S) URL and the Companion modal composes while unpaired
+- **THEN** no pairing file is written to disk and the modal renders an inline error without crashing

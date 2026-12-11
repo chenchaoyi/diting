@@ -69,13 +69,24 @@ class SessionStore:
     # ---------- record CRUD ----------
 
     @staticmethod
-    def validate_name(name: str) -> None:
-        if not name or not _NAME_RE.match(name):
+    def _is_valid_name(name: str) -> bool:
+        return bool(
+            isinstance(name, str)
+            and name
+            and name not in (".", "..")
+            and _NAME_RE.match(name)
+        )
+
+    @classmethod
+    def validate_name(cls, name: str) -> None:
+        if not cls._is_valid_name(name):
             raise SessionError(
                 f"invalid session name {name!r}; use letters, digits, . _ -"
             )
 
     def write_record(self, rec: dict) -> None:
+        name = rec.get("name")
+        self.validate_name(name if isinstance(name, str) else "")
         self._ensure_dirs()
         atomic_write_text(
             self._record_path(rec["name"]),
@@ -84,6 +95,8 @@ class SessionStore:
         )
 
     def read_record(self, name: str) -> dict | None:
+        if not self._is_valid_name(name):
+            return None
         p = self._record_path(name)
         if not p.is_file():
             return None
@@ -93,6 +106,8 @@ class SessionStore:
             return None
 
     def delete_record(self, name: str) -> bool:
+        if not self._is_valid_name(name):
+            return False
         p = self._record_path(name)
         if p.is_file():
             p.unlink()
