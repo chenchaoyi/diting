@@ -291,8 +291,6 @@ def assess_gateway_audit(
         findings.append(
             f"UPnP IGD has {len(active_mappings)} active port-forwarding rule(s)"
         )
-    elif upnp_igd_found:
-        findings.append("UPnP IGD enabled on router (0 active port mappings)")
 
     if nat_pmp_enabled:
         findings.append("NAT-PMP enabled on gateway (UDP 5351)")
@@ -402,13 +400,19 @@ async def _http_exchange(
     return status, raw[sep + 4 :]
 
 
-async def probe_upnp_igd(timeout_s: float = 1.5) -> tuple[bool, tuple[UpnpPortMapping, ...]]:
+async def probe_upnp_igd(
+    timeout_s: float = 1.5,
+    *,
+    gateway_ip: str | None = None,
+) -> tuple[bool, tuple[UpnpPortMapping, ...]]:
     """Discover a local UPnP InternetGatewayDevice and enumerate port mappings."""
     loop = asyncio.get_running_loop()
     locations: list[str] = []
 
     class _SsdpProto(asyncio.DatagramProtocol):
         def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+            if gateway_ip and addr[0] != gateway_ip:
+                return
             loc = parse_ssdp_igd_location(data)
             if loc and loc not in locations:
                 locations.append(loc)
@@ -639,7 +643,7 @@ async def run_gateway_audit(
     dns_fn = dns_prober or probe_dns_health
 
     upnp_res, nat_res, ports_res, dns_res = await asyncio.gather(
-        upnp_fn(),
+        upnp_fn() if upnp_prober is not None else probe_upnp_igd(gateway_ip=gateway_ip),
         nat_fn(gateway_ip),
         port_fn(gateway_ip),
         dns_fn(),

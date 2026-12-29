@@ -286,7 +286,14 @@ class _PerNetworkAcc:
                 bssid, ssid = self.ctx[idx][1], self.ctx[idx][2]
             else:
                 bssid, ssid = None, None
-            if ev_bssid:
+            # Only link/connection/roam events carry the host's own active BSSID;
+            # neighbor-AP events like `rf_stir` carry a neighbor BSSID and must
+            # stay attributed to the active associated network rather than
+            # fabricating phantom `<active_ssid> (<neighbor_bssid>)` entries.
+            if ev_bssid and (
+                typ in ("connection_update", "link_state", "link_sample", "roam")
+                or (bssid is None and ssid is None)
+            ):
                 bssid = ev_bssid
             key = (bssid, ssid)
             bucket = buckets.setdefault(key, {})

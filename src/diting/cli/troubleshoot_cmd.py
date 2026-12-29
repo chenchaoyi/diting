@@ -56,7 +56,17 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
         }
 
     if scenario == "zoom":
-        if report.loss_burst_count > 0:
+        cov_monitors = getattr(getattr(report, "coverage", None), "monitors", None) or {}
+        if cov_monitors.get("latency") is False:
+            checks.append({
+                "name": "packet_loss",
+                "status": "warn",
+                "summary": "latency monitor disabled in log — cannot rule out packet loss",
+            })
+            recommendations.append(
+                "Enable latency monitoring (`diting stream`) and re-run troubleshoot for accurate call-quality checks."
+            )
+        elif report.loss_burst_count > 0:
             from ..analysis.heuristics import _scaled_loss_pct
             peak_pct = _scaled_loss_pct(report)
             checks.append({
@@ -202,6 +212,14 @@ def diagnose_from_report(scenario: str, report: Report) -> dict[str, Any]:
                 "Client held onto a weak AP (< -78 dBm): raise minimum basic rate or add coverage in this room."
             )
 
+    net_changes = getattr(report, "network_changes", None) or ()
+    if len(net_changes) > 0:
+        checks.append({
+            "name": "network_changes",
+            "status": "warn",
+            "summary": f"log spans {len(net_changes)} network switches — metrics mix multiple networks",
+        })
+
     if not checks:
         checks.append({
             "name": "telemetry",
@@ -270,7 +288,7 @@ def diagnose_from_connection(scenario: str, conn: Connection | None) -> dict[str
             checks.append({"name": "band", "status": "ok", "summary": conn.channel_band})
 
         if conn.tx_rate_mbps is not None:
-            if conn.tx_rate_mbps < 100:
+            if conn.tx_rate_mbps < 100 and not getattr(conn, "tx_rate_idle", False):
                 checks.append({"name": "tx_rate", "status": "warn", "summary": f"Tx Rate {conn.tx_rate_mbps} Mbps (< 100)"})
                 recommendations.append(
                     "Low negotiated PHY rate: check channel width (40/80 MHz) and signal quality."
@@ -312,7 +330,10 @@ _RE_TS_INTER_AP = re.compile(r"^(\d+) inter-AP roams$")
 _RE_TS_ROAMS = re.compile(r"^(\d+) roams observed$")
 _RE_TS_MIN_RSSI = re.compile(r"^minimum RSSI dropped to (-?\d+) dBm$")
 _RE_TS_RSSI_LOW = re.compile(r"^RSSI (-?\d+) dBm \(< -75 dBm\)$")
+_RE_TS_RSSI_OK = re.compile(r"^RSSI (-?\d+) dBm$")
 _RE_TS_SNR_LOW = re.compile(r"^SNR (-?\d+) dB \(< 18 dB\)$")
+_RE_TS_SNR_OK = re.compile(r"^SNR (-?\d+) dB$")
+_RE_TS_NET_CHANGES = re.compile(r"^log spans (\d+) network switches — metrics mix multiple networks$")
 _RE_TS_TX_LOW = re.compile(r"^Tx Rate ([0-9.]+) Mbps \(< 100\)$")
 _RE_TS_TX_OK = re.compile(r"^Tx Rate ([0-9.]+) Mbps$")
 _RE_TS_LEGACY_PHY = re.compile(r"^legacy PHY (.+)$")
@@ -341,7 +362,10 @@ def _localize_check_summary(summary: str) -> str:
         (_RE_TS_ROAMS, "{n} roams observed", ("n",)),
         (_RE_TS_MIN_RSSI, "minimum RSSI dropped to {rssi} dBm", ("rssi",)),
         (_RE_TS_RSSI_LOW, "RSSI {rssi} dBm (< -75 dBm)", ("rssi",)),
+        (_RE_TS_RSSI_OK, "RSSI {rssi} dBm", ("rssi",)),
         (_RE_TS_SNR_LOW, "SNR {snr} dB (< 18 dB)", ("snr",)),
+        (_RE_TS_SNR_OK, "SNR {snr} dB", ("snr",)),
+        (_RE_TS_NET_CHANGES, "log spans {n} network switches — metrics mix multiple networks", ("n",)),
         (_RE_TS_TX_LOW, "Tx Rate {rate} Mbps (< 100)", ("rate",)),
         (_RE_TS_TX_OK, "Tx Rate {rate} Mbps", ("rate",)),
         (_RE_TS_LEGACY_PHY, "legacy PHY {phy}", ("phy",)),

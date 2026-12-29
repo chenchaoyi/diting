@@ -108,12 +108,12 @@ _HTTP_CAMERA_BANNER_NEEDLES: tuple[str, ...] = (
     "axis",
     "onvif",
     "v380",
-    "tapo",
+    "tapo c",
+    "tapo-c",
     "wyze",
     "dvr",
     "nvr",
     "cctv",
-    "goahead-webs",
     "app-webs",
     "dnvrs-webs",
 )
@@ -701,13 +701,18 @@ async def probe_host_banners(
         return None
 
     async def _http() -> str | None:
-        for port in _HTTP_BANNER_PORTS:
-            if port in open_ports:
-                banner = await probe_http_camera_banner(
-                    ip, port=port, timeout_s=timeout_s
-                )
-                if banner:
-                    return banner
+        # Check open HTTP camera ports plus port 80 (which is intentionally
+        # excluded from CAMERA_TCP_PORTS so generic web servers aren't flagged
+        # by open port alone, yet camera web UIs on port 80 still get banner-verified).
+        ports_to_check = [p for p in _HTTP_BANNER_PORTS if p in open_ports]
+        if 80 not in ports_to_check:
+            ports_to_check.append(80)
+        for port in ports_to_check:
+            banner = await probe_http_camera_banner(
+                ip, port=port, timeout_s=timeout_s
+            )
+            if banner:
+                return banner
         return None
 
     rtsp_banner, http_banner = await asyncio.gather(_rtsp(), _http())
@@ -971,6 +976,17 @@ def assess_ble_surveillance(device: BLEDevice) -> BleSurveillanceFinding | None:
     if not reasons or category is None or confidence is None:
         return None
 
+    # Very distant BLE trackers (< -85 dBm, e.g. in an adjacent office or
+    # across a corridor wall) stay reported as medium confidence rather than
+    # high-confidence in-room alerts.
+    if (
+        category == "tracker"
+        and confidence == "high"
+        and device.rssi_dbm is not None
+        and device.rssi_dbm < -85
+    ):
+        confidence = "medium"
+
     deduped = tuple(dict.fromkeys(reasons))
     label = name or inferred_label or device.vendor or "Unknown tracker"
     return BleSurveillanceFinding(
@@ -1199,7 +1215,7 @@ async def run_room_checkup(
     # Probe camera TCP ports only when explicitly enabled, bounded concurrency.
     open_ports_by_ip: dict[str, tuple[int, ...]] = {}
     banners_by_ip: dict[str, tuple[str | None, str | None]] = {}
-    if include_ports and hosts:
+    if include_ports and (hosts or onvif_list):
         sem = asyncio.Semaphore(_PORT_CONCURRENCY)
         prober = port_prober or probe_camera_ports
         # Avoid live banner sockets during unit tests that inject a custom
@@ -1222,11 +1238,14 @@ async def run_room_checkup(
                         banners = (res[0], res[1])
                 return ip, ports, banners
 
-        targets = [
-            h.ip
-            for h in hosts
-            if h.ip and not h.is_self and not h.is_gateway
-        ]
+        targets = list(dict.fromkeys(
+            [
+                h.ip
+                for h in hosts
+                if h.ip and not h.is_self and not h.is_gateway
+            ]
+            + [cam.ip for cam in onvif_list if cam.ip]
+        ))
         if targets:
             probed = await asyncio.gather(
                 *(_probe_host(ip) for ip in targets),
@@ -1300,9 +1319,10 @@ async def run_room_checkup(
         for ap in wifi_list:
             if not (ap.ssid or "").strip():
                 rkey = _physical_ap_radio_key(ap.bssid, ap.channel)
-                if rkey is not None and len(named_ssids_by_radio.get(rkey, ())) >= 2:
-                    # Co-located hidden VAP on a multi-SSID enterprise/mesh
-                    # radio — not a standalone spy-camera AP.
+                if rkey is not None and len(named_ssids_by_radio.get(rkey, ())) >= 1:
+                    # Co-located hidden VAP on a named enterprise/mesh radio
+                    # (including 1-SSID + hidden-backhaul consumer mesh) — not
+                    # a standalone spy-camera AP.
                     continue
             wf = assess_wifi_ap_spycam(ap)
             if wf is not None:

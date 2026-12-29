@@ -597,6 +597,15 @@ class WifiDetailScreen(ModalScreen):
             # (we have no SSID string to pass). Refuse gracefully.
             self.app.notify(t("Cannot join a hidden SSID"), severity="warning")
             return
+        cur = self._conn
+        if (
+            cur is not None
+            and cur.bssid
+            and scan.bssid
+            and cur.bssid.lower() == scan.bssid.lower()
+        ):
+            self.app.notify(t("Already connected to this access point"), severity="information")
+            return
         if _is_enterprise(scan):
             self.app.notify(
                 t(
@@ -1419,7 +1428,13 @@ class LANDetailScreen(ModalScreen):
 
     def _update_title(self) -> None:
         h = self._host
-        head = h.bonjour_name or h.hostname or h.ip
+        head = (
+            h.bonjour_name
+            or getattr(h, "upnp_friendly_name", None)
+            or getattr(h, "nbns_name", None)
+            or h.hostname
+            or h.ip
+        )
         self.query_one("#lan-detail-box").border_title = (
             t("LAN host") + "  ·  " + head
         )
@@ -1450,8 +1465,14 @@ class LANDetailScreen(ModalScreen):
 
         # Identity section.
         rows.append(Text(t("Identity"), style="bold"))
-        rows.append(_kv_line(t("Name"),
-            h.bonjour_name or h.hostname or t("—")))
+        rows.append(_kv_line(
+            t("Name"),
+            h.bonjour_name
+            or getattr(h, "upnp_friendly_name", None)
+            or getattr(h, "nbns_name", None)
+            or h.hostname
+            or t("—"),
+        ))
         # Class row appears only when the classifier resolved something.
         # The class string itself is i18n-passed at render time so the
         # ZH catalog can translate `tv` → `电视` etc.

@@ -83,7 +83,39 @@ def _merge_current(
     replaced = False
     for r in scan:
         if r.bssid and normalize_bssid(r.bssid) == target:
-            out.append(synth)
+            # Preserve Beacon IE fields (802.11r/k/v, BSS load, station count)
+            # and fallback country_code/security from the scan row because
+            # Connection does not carry Beacon IE fields.
+            out.append(ScanResult(
+                ssid=conn.ssid if conn.ssid is not None else r.ssid,
+                bssid=conn.bssid,
+                rssi_dbm=conn.rssi_dbm if conn.rssi_dbm is not None else r.rssi_dbm,
+                noise_dbm=conn.noise_dbm if conn.noise_dbm is not None else r.noise_dbm,
+                channel=conn.channel if conn.channel is not None else r.channel,
+                channel_width_mhz=(
+                    conn.channel_width_mhz
+                    if conn.channel_width_mhz is not None
+                    else r.channel_width_mhz
+                ),
+                channel_band=(
+                    conn.channel_band
+                    if conn.channel_band is not None
+                    else r.channel_band
+                ),
+                phy_mode=conn.phy_mode if conn.phy_mode is not None else r.phy_mode,
+                security=conn.security if conn.security is not None else r.security,
+                timestamp=conn.timestamp,
+                country_code=(
+                    conn.country_code
+                    if conn.country_code is not None
+                    else r.country_code
+                ),
+                bss_load_pct=r.bss_load_pct,
+                bss_station_count=r.bss_station_count,
+                supports_802_11r=r.supports_802_11r,
+                supports_802_11k=r.supports_802_11k,
+                supports_802_11v=r.supports_802_11v,
+            ))
             replaced = True
         else:
             out.append(r)
@@ -96,6 +128,24 @@ def _merge_current(
 class _LinkScore:
     score: int
     reasons: tuple[str, ...]
+
+
+_COMPATIBLE_SECURITY_PAIRS: frozenset[frozenset[str]] = frozenset({
+    frozenset({"WPA3 Transition", "WPA2 Personal"}),
+    frozenset({"WPA3 Transition", "WPA3 Personal"}),
+    frozenset({"WPA Personal Mixed", "WPA2 Personal"}),
+    frozenset({"WPA Personal Mixed", "WPA Personal"}),
+    frozenset({"WPA Enterprise Mixed", "WPA2 Enterprise"}),
+    frozenset({"WPA Enterprise Mixed", "WPA Enterprise"}),
+    frozenset({"OWE Transition", "OWE"}),
+    frozenset({"OWE Transition", "Open"}),
+})
+
+
+def _security_compatible(sec_a: str, sec_b: str) -> bool:
+    if sec_a == sec_b:
+        return True
+    return frozenset({sec_a, sec_b}) in _COMPATIBLE_SECURITY_PAIRS
 
 
 def _link_score(
@@ -156,7 +206,11 @@ def _link_score(
         score -= 5
         reasons.append("some channel sharing")
 
-    if link.security and baseline.security and link.security != baseline.security:
+    if (
+        link.security
+        and baseline.security
+        and not _security_compatible(link.security, baseline.security)
+    ):
         score -= 15
         reasons.append("different security")
     elif link.security == "Open":
@@ -267,11 +321,52 @@ def _channel_load(
     return total
 
 
+# Standard IEEE 802.11 5 GHz bonded channel blocks (40 / 80 / 160 MHz).
+_5G_BLOCKS_40: tuple[frozenset[int], ...] = (
+    frozenset({36, 40}), frozenset({44, 48}),
+    frozenset({52, 56}), frozenset({60, 64}),
+    frozenset({100, 104}), frozenset({108, 112}),
+    frozenset({116, 120}), frozenset({124, 128}),
+    frozenset({132, 136}), frozenset({140, 144}),
+    frozenset({149, 153}), frozenset({157, 161}),
+)
+_5G_BLOCKS_80: tuple[frozenset[int], ...] = (
+    frozenset({36, 40, 44, 48}),
+    frozenset({52, 56, 60, 64}),
+    frozenset({100, 104, 108, 112}),
+    frozenset({116, 120, 124, 128}),
+    frozenset({132, 136, 140, 144}),
+    frozenset({149, 153, 157, 161}),
+)
+_5G_BLOCKS_160: tuple[frozenset[int], ...] = (
+    frozenset({36, 40, 44, 48, 52, 56, 60, 64}),
+    frozenset({100, 104, 108, 112, 116, 120, 124, 128}),
+)
+
+
+def _occupied_5g_channels(channel: int, width_mhz: int | None) -> frozenset[int]:
+    """Return the set of 20 MHz 5 GHz channels overlapped by an AP."""
+    if width_mhz == 160:
+        for blk in _5G_BLOCKS_160:
+            if channel in blk:
+                return blk
+    if width_mhz == 80:
+        for blk in _5G_BLOCKS_80:
+            if channel in blk:
+                return blk
+    if width_mhz == 40:
+        for blk in _5G_BLOCKS_40:
+            if channel in blk:
+                return blk
+    return frozenset({channel})
+
+
 def _recommended_channel(results: list[ScanResult], band: str) -> int | None:
     """Pick a low-observed-load channel from common non-DFS choices.
 
     Scan-based occupancy (not Apple's private CCA measurement). Stronger APs
-    cost more; for 2.4 GHz adjacent channels also count.
+    cost more; for 2.4 GHz adjacent channels count, and for 5 GHz bonded
+    40/80/160 MHz channel blocks count across all overlapped 20 MHz channels.
     """
     seen = [r for r in results if _band_bucket(r) == band and r.channel is not None]
     if band == "2.4G":
@@ -292,11 +387,15 @@ def _recommended_channel(results: list[ScanResult], band: str) -> int | None:
         total = 0
         for r in seen:
             assert r.channel is not None
-            distance = abs(r.channel - ch)
-            if band == "2.4G" and distance > 4:
-                continue
-            if band != "2.4G" and distance != 0:
-                continue
+            if band == "2.4G":
+                if abs(r.channel - ch) > 4:
+                    continue
+            elif band == "5G":
+                if ch not in _occupied_5g_channels(r.channel, r.channel_width_mhz):
+                    continue
+            else:
+                if r.channel != ch:
+                    continue
             weight = 1
             if r.rssi_dbm is not None:
                 if r.rssi_dbm >= -65:

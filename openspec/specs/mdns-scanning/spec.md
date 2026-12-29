@@ -2,7 +2,9 @@
 
 ## Purpose
 Passive and active mDNS/Bonjour service discovery on the local network, vendor attribution, TXT record decoding, and lifecycle events.
+
 ## Requirements
+
 ### Requirement: The `BonjourPoller` SHALL passively browse the well-known service-type list on the link-local mDNS multicast group
 `BonjourPoller` SHALL subscribe via the Python `zeroconf` library's `ServiceBrowser` to a curated list of well-known service types (`_airplay._tcp`, `_raop._tcp`, `_googlecast._tcp`, `_sonos._tcp`, `_ipp._tcp`, `_ipps._tcp`, `_printer._tcp`, `_smb._tcp`, `_afpovertcp._tcp`, `_workstation._tcp`, `_hap._tcp`, `_homekit._tcp`, `_companion-link._tcp`, `_rfb._tcp`, `_ssh._tcp`, `_http._tcp`, `_https._tcp`, `_meshcop._udp`, `_matter._tcp`) maintained in `src/diting/data/bonjour_services.json`. The poller SHALL NOT browse the meta-type `_services._dns-sd._udp.local.` and SHALL NOT initiate any service-type discovery outside the curated list. The poller SHALL bind to all "up" network interfaces (the `zeroconf` library default) so the active Wi-Fi link and any other live interface produce announcements.
 
@@ -252,3 +254,9 @@ The poller's events queue SHALL carry these new transition events alongside the 
 - **WHEN** the active per-service re-probe finds a tracked service still alive (cache-refresh path bumps `last_seen`)
 - **THEN** no `BonjourServiceSeenEvent` is emitted — only first-time entries fire seen
 
+### Requirement: Bounded concurrent Bonjour resolution and network-change reset
+`BonjourPoller` SHALL resolve queued service info requests concurrently under a bounded semaphore so unresponsive services do not stall the snapshot loop, SHALL expose `reset_network()` to clear stale entries when switching networks, and SHALL use layered OUI lookups.
+
+#### Scenario: Network switch clears stale Bonjour state
+- **WHEN** `BonjourPoller.reset_network()` is called after switching Wi-Fi networks
+- **THEN** entries from the previous network are cleared immediately instead of lingering until TTL expiry

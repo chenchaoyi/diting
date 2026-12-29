@@ -56,7 +56,7 @@ NBNS_PORT = 137
 SSDP_MCAST_ADDR = "239.255.255.250"
 SSDP_PORT = 1900
 
-_NBNS_TIMEOUT_MS_DEFAULT = 100
+_NBNS_TIMEOUT_MS_DEFAULT = 250
 _NBNS_CONCURRENCY = 30
 _SSDP_LISTEN_S_DEFAULT = 3.0
 _SSDP_MX_DEFAULT = 2  # advertised max-wait in MX header, seconds
@@ -424,11 +424,29 @@ async def probe_ssdp(
             except OSError:
                 break
             ip = addr[0]
-            if ip in out or len(out) >= _SSDP_MAX_RESPONSES:
+            if ip not in out and len(out) >= _SSDP_MAX_RESPONSES:
                 continue
             resp = parse_ssdp_response(data, ip=ip)
-            if resp is not None:
+            if resp is None:
+                continue
+            prev = out.get(ip)
+            if prev is None:
                 out[ip] = resp
+            else:
+                # Prefer upnp:rootdevice or responses carrying LOCATION/SERVER
+                # over earlier sub-service packets that omitted root XML.
+                prev_root = (prev.st or "").lower() == "upnp:rootdevice"
+                new_root = (resp.st or "").lower() == "upnp:rootdevice"
+                prev_score = (2 if prev_root else 0) + (2 if prev.location else 0) + (1 if prev.server else 0)
+                new_score = (2 if new_root else 0) + (2 if resp.location else 0) + (1 if resp.server else 0)
+                if new_score > prev_score:
+                    out[ip] = SSDPResponse(
+                        ip=ip,
+                        server=resp.server or prev.server,
+                        location=resp.location or prev.location,
+                        usn=resp.usn or prev.usn,
+                        st=resp.st or prev.st,
+                    )
         return out
     finally:
         sock.close()

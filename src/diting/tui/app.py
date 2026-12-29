@@ -1040,9 +1040,8 @@ class DitingApp(App):
                 )
                 self._event_logger.emit_scan_summary(
                     neighbor_count=len(event.results),
-                    co_channel_count=(
-                        sum(1 for r in event.results if r.channel == _ch)
-                        if _ch is not None else None
+                    co_channel_count=_current_channel_load(
+                        event.results, self._latest_connection,
                     ),
                     current_channel=_ch,
                 )
@@ -1400,6 +1399,8 @@ class DitingApp(App):
         # than being suppressed by the cooldown left over from
         # the old network's incident.
         self._last_event_at.clear()
+        if self._mdns_poller is not None:
+            self._mdns_poller.reset_network()
 
     async def _consume_ble_events(self) -> None:
         """Drain BLE snapshots from the poller into the BLE panel.
@@ -1583,7 +1584,7 @@ class DitingApp(App):
             from ..lan import LANInventoryPoller
             poller = LANInventoryPoller(
                 connection_provider=lambda: self._latest_connection,
-                bonjour_poller=self._mdns_poller,
+                bonjour_poller_provider=lambda: self._mdns_poller,
                 active_probe_enabled=self._lan_active_probe,
                 upnp_fetch_enabled=self._lan_upnp_fetch,
             )
