@@ -223,6 +223,14 @@ class CaptureEngine:
             self._latest_connection = startup_conn
 
         a = self._active
+        perms: dict[str, str] = {}
+        if perm is not None:
+            perms["location"] = perm
+        if a["ble"]:
+            from . import permission as _perm_mod
+            bt_perm = _perm_mod.probe_bluetooth_readonly(self._ble_helper_path)
+            if bt_perm is not None:
+                perms["bluetooth"] = bt_perm
         self._logger.emit_session_meta(
             scene=_scene_mod.get_scene(),
             scene_source=self._scene_source,
@@ -239,7 +247,7 @@ class CaptureEngine:
                 latency=a["latency"],
                 rf_stir=a["rf"],
             ),
-            permissions={"location": perm} if perm is not None else None,
+            permissions=perms or None,
         )
 
         # Bonjour MUST be constructed before LAN and shared into it, so LAN

@@ -2446,4 +2446,29 @@ _ZH: dict[str, str] = {
     "latency monitor disabled in log — cannot rule out packet loss": "日志未开启延迟监测 — 无法排除丢包",
     "log spans {n} network switches — metrics mix multiple networks": "日志跨越 {n} 次网络切换 — 指标混合了多个网络",
     "Enable latency monitoring (`diting stream`) and re-run troubleshoot for accurate call-quality checks.": "请开启延迟监测（`diting stream`）后重新运行 troubleshoot 以准确评估通话质量。",
+    "restricted": "受限",
+    "BLE scan unavailable: Bluetooth permission {state} — run 'diting setup' to grant Bluetooth access to diting-tianer.app":
+        "BLE 扫描不可用：蓝牙权限为「{state}」— 请运行 `diting setup` 为 diting-tianer.app 授予蓝牙权限",
+    "BLE scan unavailable: helper missing ble-scan — rebuild or reinstall diting":
+        "BLE 扫描不可用：helper 缺少 ble-scan — 请重新构建或重装 diting",
+    "BLE scan unavailable: helper unavailable — run 'diting setup' or reinstall diting":
+        "BLE 扫描不可用：helper 不可用 — 请运行 `diting setup` 或重装 diting",
+    "BLE scan unavailable: Bluetooth powered off or helper exited with error":
+        "BLE 扫描不可用：蓝牙可能已关闭，或 helper 异常退出",
+    "diting-tianer helper not found; cannot scan Wi-Fi":
+        "未找到 diting-tianer helper，无法扫描 Wi-Fi",
+    "diting-tianer helper not found; cannot scan BLE":
+        "未找到 diting-tianer helper，无法扫描 BLE",
+    "not associated; cannot enumerate the LAN":
+        "当前未连接 Wi-Fi，无法枚举局域网设备",
+    "BLE unavailable (permission: denied) — run `diting setup` or grant Bluetooth access to diting-tianer.app in System Settings → Privacy & Security → Bluetooth":
+        "BLE 不可用（蓝牙权限：未授权）— 请运行 `diting setup`，或在「系统设置 → 隐私与安全性 → 蓝牙」中为 diting-tianer.app 授权",
+    "BLE unavailable (helper incompatible: missing ble-scan) — rebuild with `make helper` or reinstall diting":
+        "BLE 不可用（helper 不兼容：缺少 ble-scan）— 请执行 `make helper` 重新构建或重装 diting",
+    "BLE unavailable (permission: unavailable) — reinstall diting-tianer.app or run `diting setup`":
+        "BLE 不可用（权限不可用）— 请重新安装 diting-tianer.app 或运行 `diting setup`",
+    "BLE scan failed (Bluetooth may be powered off or helper exited with error)":
+        "BLE 扫描失败（蓝牙可能已关闭，或 helper 异常退出）",
+    "BLE unavailable (Bluetooth permission: {state}) — run `diting setup` to grant Bluetooth access to diting-tianer.app":
+        "BLE 不可用（蓝牙权限：{state}）— 请运行 `diting setup` 为 diting-tianer.app 授予蓝牙权限",
 }

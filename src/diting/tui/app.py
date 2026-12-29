@@ -444,6 +444,14 @@ class DitingApp(App):
             _perm = backend.permission_state()
         except Exception:
             _perm = None
+        _perms: dict[str, str] = {}
+        if _perm is not None:
+            _perms["location"] = _perm
+        if ble_helper_path is not None:
+            from .. import permission as _perm_mod
+            _bt_perm = _perm_mod.probe_bluetooth_readonly(ble_helper_path)
+            if _bt_perm is not None:
+                _perms["bluetooth"] = _bt_perm
         self._event_logger.emit_session_meta(
             scene=scene,
             scene_source=scene_source,
@@ -460,7 +468,7 @@ class DitingApp(App):
                 latency=enable_latency,
                 rf_stir=enable_environment,
             ),
-            permissions={"location": _perm} if _perm is not None else None,
+            permissions=_perms or None,
         )
         self._event_log_path = event_log_path
         # Per-(event_type, target) last-emit monotonic timestamp,
