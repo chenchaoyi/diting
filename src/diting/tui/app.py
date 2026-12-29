@@ -189,6 +189,7 @@ from .formatters import (
     _rssi_text,
     _scan_line,
     _scan_row_key,
+    _scan_row_keys,
     _score_line,
     _security_badge,
     _short_vendor,
@@ -268,6 +269,18 @@ class DitingApp(App):
 
     CSS = """
     Screen { layout: vertical; }
+    Screen.-short-screen ConnectionPanel {
+        max-height: 5;
+        overflow-y: auto;
+    }
+    Screen.-short-screen EnvironmentPanel {
+        min-height: 3;
+        max-height: 4;
+        overflow-y: auto;
+    }
+    Screen.-short-screen EventsPanel {
+        height: 4;
+    }
     """
     # Binding descriptions go through ``t()`` at class-define time so
     # the command palette (Ctrl+P) and any other Textual-driven UI sees
@@ -591,6 +604,8 @@ class DitingApp(App):
         self._lan_inventory_starting: bool = False
         self._latest_lan: object | None = None  # LANInventoryUpdate
         self._lan_selected_mac: str | None = None
+        # Persist the active EventsScreen category filter across reopens.
+        self._events_filter: str = "all"
         # Header shows `diting v<version>` so users always know the
         # running version without pressing a key. __version__ is
         # sourced from importlib.metadata at package import; falls
@@ -618,6 +633,7 @@ class DitingApp(App):
         self.query_one("#ble", BLEPanel).display = False
         self.query_one("#mdns", BonjourPanel).display = False
         self.query_one("#lan", LANPanel).display = False
+        self._sync_short_screen_class()
         # EnvironmentMonitor: instantiated on mount so tests can opt
         # out via enable_environment=False (preview captures, smoke
         # tests). Calibration is loaded lazily from the configured
@@ -1737,7 +1753,7 @@ class DitingApp(App):
     def _refresh_scan_panel(self) -> None:
         merged = _merge_current(self._cached_scan, self._latest_connection)
         if self._wifi_selected_key is not None:
-            keys = {_scan_row_key(r) for r in merged}
+            keys = set(self._wifi_ordered_keys())
             if self._wifi_selected_key not in keys:
                 self._wifi_selected_key = None
         panel = self.query_one("#scan", ScanPanel)
@@ -1993,6 +2009,18 @@ class DitingApp(App):
     def action_show_basics(self) -> None:
         self.push_screen(BasicsScreen())
 
+    def _sync_short_screen_class(self) -> None:
+        """Apply compact vertical caps on short terminals (< 38 rows, e.g. 80x24)
+        so the main Nearby list panel never collapses to zero height."""
+        try:
+            height = self.size.height
+            self.screen.set_class(0 < height < 38, "-short-screen")
+        except Exception:
+            pass
+
+    def on_resize(self) -> None:
+        self._sync_short_screen_class()
+
     def action_show_events(self) -> None:
         """Open the modal Events browser bound to the unified ring."""
         baselines: list[APBaseline] = []
@@ -2002,6 +2030,7 @@ class DitingApp(App):
             ring_snapshot=self._events_ring.snapshot(),
             baselines=baselines,
             sigma_history=list(self._sigma_history),
+            initial_filter=self._events_filter,
         ))
 
     # ------------------------------------------------------------------
@@ -2120,36 +2149,31 @@ class DitingApp(App):
     # re-sort and churn don't yank the cursor onto a different target.
     # ------------------------------------------------------------------
 
-    def _wifi_ordered_keys(self) -> list[str]:
-        """Order of selection keys for the Wi-Fi scan list, as the
-        ``ScanPanel`` would render them right now.
-
-        The list view itself walks the same ``_merge_current`` result;
-        we recompute it here once per navigation so the order matches
-        what the user sees (current AP pinned first in 'signal' mode,
-        or group-by-AP order in 'ap' mode).
-        """
+    def _wifi_ordered_rows_and_keys(self) -> list[tuple[ScanResult, str]]:
+        """Ordered ``(ScanResult, unique_key)`` pairs matching ``ScanPanel``."""
         merged = _merge_current(self._cached_scan, self._latest_connection)
         if self._sort_mode == "ap":
-            order: list[str] = []
+            ordered: list[ScanResult] = []
             for group in _group_by_ap(merged, self._latest_bssid, self._inv):
-                for r in group.rows:
-                    order.append(_scan_row_key(r))
-            return order
-        # Signal mode: associated AP pinned, then RSSI desc.
-        cur = (self._latest_bssid or "").lower()
-        current_rows = [r for r in merged if r.bssid and r.bssid.lower() == cur]
-        other_rows = [r for r in merged if not (r.bssid and r.bssid.lower() == cur)]
-        other_rows.sort(
-            key=lambda r: r.rssi_dbm if r.rssi_dbm is not None else -200,
-            reverse=True,
-        )
-        return [_scan_row_key(r) for r in current_rows + other_rows]
+                ordered.extend(group.rows)
+        else:
+            cur = (self._latest_bssid or "").lower()
+            current_rows = [r for r in merged if r.bssid and r.bssid.lower() == cur]
+            other_rows = [r for r in merged if not (r.bssid and r.bssid.lower() == cur)]
+            other_rows.sort(
+                key=lambda r: r.rssi_dbm if r.rssi_dbm is not None else -200,
+                reverse=True,
+            )
+            ordered = current_rows + other_rows
+        return list(zip(ordered, _scan_row_keys(ordered)))
+
+    def _wifi_ordered_keys(self) -> list[str]:
+        """Order of unique selection keys for the Wi-Fi scan list."""
+        return [key for _, key in self._wifi_ordered_rows_and_keys()]
 
     def _wifi_lookup(self, key: str) -> ScanResult | None:
-        merged = _merge_current(self._cached_scan, self._latest_connection)
-        for r in merged:
-            if _scan_row_key(r) == key:
+        for r, row_key in self._wifi_ordered_rows_and_keys():
+            if row_key == key:
                 return r
         return None
 

@@ -24,6 +24,7 @@ from ..events import (
     LatencySpikeEvent,
     LinkStateEvent,
     LossBurstEvent,
+    NetworkChangeEvent,
 )
 from ..i18n import fit_cells, pad_cells, t
 from ..insights import format_insight_summary
@@ -58,7 +59,7 @@ def _events_filter_match(event: object, mode: str) -> bool:
     if mode == "loss":
         return isinstance(event, LossBurstEvent)
     if mode == "link":
-        return isinstance(event, LinkStateEvent)
+        return isinstance(event, (LinkStateEvent, NetworkChangeEvent))
     if mode == "ble":
         return isinstance(event, (BLEDeviceSeenEvent, BLEDeviceLeftEvent))
     if mode == "bonjour":
@@ -70,6 +71,8 @@ def _events_filter_match(event: object, mode: str) -> bool:
             event,
             (LANHostSeenEvent, LANHostLeftEvent, LANHostDHCPRotationEvent),
         )
+    if mode == "insights":
+        return isinstance(event, InsightEvent)
     return True
 
 
@@ -310,6 +313,8 @@ def _event_format_line(event: object, inv: NetworkInventory) -> Text | None:
         return _format_loss_burst_event(event)
     if isinstance(event, LinkStateEvent):
         return _format_link_state_event(event)
+    if isinstance(event, NetworkChangeEvent):
+        return _format_network_change_event(event)
     if isinstance(event, BLEDeviceSeenEvent):
         return _format_ble_device_seen_event(event)
     if isinstance(event, BLEDeviceLeftEvent):
@@ -798,6 +803,19 @@ def _format_link_state_event(event: LinkStateEvent) -> Text:
         line.append(t("associated to {ssid}", ssid=event.ssid or "?"), style="white")
     else:
         line.append(t("disassociated"), style="white")
+    return line
+
+
+def _format_network_change_event(event: NetworkChangeEvent) -> Text:
+    ts = _ev_ts(event)
+    line = Text()
+    line.append(f"{ts}  ", style="dim")
+    line.append(t("[NET]") + "  ", style="bold cyan")
+    prev = event.previous_router_ip or "?"
+    new = event.new_router_ip or "?"
+    line.append(t("network changed: {prev} → {new}", prev=prev, new=new), style="white")
+    if event.new_ssid:
+        line.append("  ·  " + t("SSID: {ssid}", ssid=event.new_ssid), style="cyan")
     return line
 
 

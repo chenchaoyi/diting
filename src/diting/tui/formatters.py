@@ -81,7 +81,7 @@ def _lan_header_line() -> Text:
     Fing-inspired layout. The chip + star slots are blank cells in
     the header so the data rows line up underneath.
     """
-    line = Text()
+    line = Text(no_wrap=True, overflow="crop")
     line.append(pad_cells("", _COL_LAN_CHIP))
     line.append(pad_cells("", _COL_LAN_STAR))
     line.append(pad_cells(t("class"), _COL_LAN_CLASS) + "  ", style="bold dim")
@@ -196,7 +196,7 @@ def _lan_row_line(
     klass = getattr(host, "device_class", None)
     class_cell = t(klass) if klass else ""
 
-    line = Text()
+    line = Text(no_wrap=True, overflow="crop")
     line.append(
         pad_cells(chip_text, _COL_LAN_CHIP),
         style="dim cyan" if is_new else "dim",
@@ -267,7 +267,7 @@ def _group_header(group: _APGroup, inv: NetworkInventory) -> Text:
         else t("  ·  {n} SSIDs", n=len(ssids)) if ssids
         else ""
     )
-    line = Text()
+    line = Text(no_wrap=True, overflow="crop")
     line.append("  ── ", style="dim")
     name_style = "bold dim" if group.key.startswith("?") else "bold cyan"
     line.append(group.key, style=name_style)
@@ -917,7 +917,7 @@ def _header_line() -> Text:
     # str.ljust's one-byte-per-char accounting. The RSSI column is the
     # only right-aligned one and keeps str.format alignment because its
     # header "RSSI" is ASCII in both languages.
-    h = Text(style="bold dim")
+    h = Text(style="bold dim", no_wrap=True, overflow="crop")
     h.append(
         f" {'★':<2}{t('RSSI'):>{_COL_RSSI}}  "
         f"{pad_cells(t('signal'), _COL_SIGNAL)}  "
@@ -975,7 +975,7 @@ def _scan_line(r: ScanResult, current_bssid: str | None, inv: NetworkInventory) 
     # keeps subsequent columns aligned.
     band_short = _band_bucket(r) or "?"
 
-    line = Text()
+    line = Text(no_wrap=True, overflow="crop")
     line.append(f" {star:<2}", style="bold cyan" if is_current else "")
     line.append(f"{r.rssi_dbm if r.rssi_dbm is not None else '?':>{_COL_RSSI}}  ", style=rssi_color)
     line.append(_signal_bar(r.rssi_dbm, length=_COL_SIGNAL))
@@ -1175,7 +1175,7 @@ def _looks_like_rotating_id(name: str | None) -> bool:
 
 
 def _ble_header_line() -> Text:
-    h = Text(style="bold dim")
+    h = Text(style="bold dim", no_wrap=True, overflow="crop")
     h.append(
         f" {'★':<2}{t('RSSI'):>{_COL_BLE_RSSI}}  "
         f"{pad_cells(t('signal'), _COL_BLE_SIGNAL)}  "
@@ -1229,7 +1229,7 @@ def _ble_row_line(d: BLEDevice, now: datetime) -> Text:
     # column never carries the deep-ID highlight; dim throughout.
     label_style = "dim"
 
-    line = Text()
+    line = Text(no_wrap=True, overflow="crop")
     # Selection star reserved for future use; no devices are "current"
     # in the BLE view because BLE doesn't expose an association concept.
     line.append(f" {' ':<2}")
@@ -1282,7 +1282,7 @@ def _ble_connected_row_line(d: BLEDevice) -> Text:
     )
     dash = "—"
 
-    line = Text()
+    line = Text(no_wrap=True, overflow="crop")
     line.append(f" {' ':<2}")
     line.append(f"{dash:>{_COL_BLE_RSSI}}  ", style="dim")
     line.append(" " * _COL_BLE_SIGNAL)
@@ -1326,7 +1326,7 @@ def _ble_section_header(label: str, count: int, width: int = 80) -> Text:
     suffix_min = 4  # at least " ──" trailing
     used = cell_len(prefix) + cell_len(title) + 1  # +1 trailing space before fill
     fill_len = max(width - used - suffix_min, 4)
-    line = Text(style="dim")
+    line = Text(style="dim", no_wrap=True, overflow="crop")
     line.append(prefix)
     line.append(title, style="bold dim")
     line.append(" " + "─" * fill_len)
@@ -1436,7 +1436,7 @@ _COL_MDNS_HOST = 26
 
 
 def _bonjour_header_line() -> Text:
-    h = Text(style="bold dim")
+    h = Text(style="bold dim", no_wrap=True, overflow="crop")
     h.append(
         f"  {pad_cells(t('vendor'), _COL_MDNS_VENDOR)}  "
         f"{pad_cells(t('name'), _COL_MDNS_NAME)}  "
@@ -1566,7 +1566,7 @@ def _bonjour_row_line(
     if not host:
         host = "—"
 
-    line = Text()
+    line = Text(no_wrap=True, overflow="crop")
     line.append("  ")
     line.append(vendor_cell + "  ", style=vendor_style)
     line.append(fit_cells(name_text, _COL_MDNS_NAME, ellipsis=True) + "  ", style=name_style)
@@ -1581,13 +1581,14 @@ def _bonjour_age_text(d, now: datetime) -> str:
 
 
 def _bonjour_group_hosts(devices: list) -> list[tuple[str, list]]:
-    """Group Bonjour devices by normalized host display key, newest-host-first.
+    """Group Bonjour devices by case-folded host display key, newest-host-first.
 
     Shared by `_bonjour_by_host_rows()` and the app's `by-host` selection,
     click, lookup, and stale-selection pruning so rendered row keys and
     interaction keys stay 1:1.
     """
     groups: dict[str, list] = {}
+    display_host: dict[str, str] = {}
     for d in devices:
         # Same display normalisation as `_bonjour_row_line` so the
         # group key matches what the user sees in the host column.
@@ -1599,14 +1600,16 @@ def _bonjour_group_hosts(devices: list) -> list[tuple[str, list]]:
                 ",".join(d.addresses) if getattr(d, "addresses", None)
                 else _bonjour_row_key(d)
             )
-        groups.setdefault(host, []).append(d)
+        norm = host.lower()
+        display_host.setdefault(norm, host)
+        groups.setdefault(norm, []).append(d)
 
     host_order = sorted(
         groups.keys(),
         key=lambda h: max(d.last_seen for d in groups[h]),
         reverse=True,
     )
-    return [(host, groups[host]) for host in host_order]
+    return [(display_host[h], groups[h]) for h in host_order]
 
 
 def _bonjour_by_host_rows(
@@ -1672,11 +1675,12 @@ def _bonjour_by_host_rows(
 
         age_text = _bonjour_age_text(freshest, now)
 
-        line = Text()
+        line = Text(no_wrap=True, overflow="crop")
         line.append("  ")
         line.append(vendor_cell + "  ", style=vendor_style)
         line.append(
-            fit_cells(name_text, _COL_MDNS_NAME) + "  ", style=name_style,
+            fit_cells(name_text, _COL_MDNS_NAME, ellipsis=True) + "  ",
+            style=name_style,
         )
         line.append(services_cell + "  ", style="dim")
         line.append(
@@ -1900,17 +1904,33 @@ def _scan_row_key(r: ScanResult) -> str:
     Prefers the normalised BSSID (lowercase, separators stripped) so
     sort + churn never moves the cursor off the selected AP. When
     BSSID is redacted by TCC the key falls back to ``ssid#channel``
-    (or ``#channel`` for hidden SSIDs) — this keeps selection working
-    for users who haven't granted Location Services, at the cost of
-    collisions when the same SSID broadcasts on multiple physical APs
-    on the same channel (rare; documented as a limitation in the
-    capability spec).
+    (or ``#channel`` for hidden SSIDs). Duplicate redacted keys in a
+    rendered table are disambiguated by :func:`_scan_row_keys`.
     """
     if r.bssid:
         return r.bssid.lower().replace(":", "").replace("-", "")
     ssid = r.ssid or ""
     ch = r.channel if r.channel is not None else "?"
     return f"{ssid}#{ch}"
+
+
+def _scan_row_keys(rows: list[ScanResult]) -> list[str]:
+    """Return unique per-row selection keys for an ordered Wi-Fi scan list.
+
+    First occurrence of a base `_scan_row_key` keeps the bare key so
+    single-row and unredacted BSSID keys stay unchanged; subsequent
+    collisions (e.g. multiple TCC-redacted rows on the same channel)
+    receive `#2`, `#3`, ... suffixes so keyboard stepping and row
+    highlighting never trap or double-select.
+    """
+    counts: dict[str, int] = {}
+    out: list[str] = []
+    for r in rows:
+        base = _scan_row_key(r)
+        n = counts.get(base, 0) + 1
+        counts[base] = n
+        out.append(base if n == 1 else f"{base}#{n}")
+    return out
 
 
 def _bonjour_row_key(d) -> str:
