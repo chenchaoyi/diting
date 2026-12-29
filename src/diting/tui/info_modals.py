@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import time
 from datetime import datetime
 from typing import Any
 
@@ -820,6 +822,7 @@ class CompanionScreen(ModalScreen):
     # Connected-phone count poll cadence — one tiny GET while the
     # screen is open; the timer is scoped to the screen lifecycle.
     _PRESENCE_POLL_S = 4.0
+    _CONFIRM_WINDOW_S = 5.0
 
     def __init__(self) -> None:
         super().__init__()
@@ -830,6 +833,31 @@ class CompanionScreen(ModalScreen):
         self._presence_timer = None
         self._camera_busy = False
         self._camera_status = ""  # transient result line after a toggle
+        self._error_status = ""   # relay / pairing validation error
+        self._pending_confirm: tuple[str, float] | None = None
+
+    def _active_pending_confirm(self) -> str | None:
+        if self._pending_confirm is None:
+            return None
+        action, deadline = self._pending_confirm
+        if time.monotonic() > deadline:
+            self._pending_confirm = None
+            return None
+        return action
+
+    def on_key(self, event) -> None:
+        """Cancel any armed destructive confirmation when another key is pressed."""
+        pending = self._active_pending_confirm()
+        if pending is None:
+            return
+        if (pending == "unpair" and event.key == "u") or (
+            pending == "repair" and event.key == "r"
+        ):
+            return
+        self._pending_confirm = None
+        if event.key == "escape":
+            event.stop()
+        self._refresh()
 
     def compose(self) -> ComposeResult:
         body, footer = self._content()
@@ -856,6 +884,8 @@ class CompanionScreen(ModalScreen):
             self._presence_timer.stop()
 
     def _presence_text(self) -> Text:
+        if os.environ.get("DITING_COMPANION") == "0":
+            return Text("↔ " + t("companion muted (--no-companion)"), style="dim")
         return _format_presence_line(
             self._presence,
             errored=self._presence_errored,
@@ -922,7 +952,19 @@ class CompanionScreen(ModalScreen):
         from ..companion.protocol.errors import ProtocolError
 
         footer = Text()
-        footer.append(t("c camera · r re-pair · u unpair · esc close"), style="dim")
+        pending = self._active_pending_confirm()
+        if pending == "unpair":
+            footer.append(
+                t("Press u again to confirm unpair · Esc cancels"),
+                style="bold yellow",
+            )
+        elif pending == "repair":
+            footer.append(
+                t("Press r again to confirm re-pair · Esc cancels"),
+                style="bold yellow",
+            )
+        else:
+            footer.append(t("c camera · r re-pair · u unpair · esc close"), style="dim")
 
         try:
             st = cstate.load_state()
@@ -962,12 +1004,18 @@ class CompanionScreen(ModalScreen):
         )
         if self._camera_status:
             body.append("  ·  " + self._camera_status, style="dim italic")
+        if self._error_status:
+            body.append("\n" + self._error_status, style="bold red")
 
         return body, footer
 
     def action_repair(self) -> None:
-        import os
-
+        if self._active_pending_confirm() != "repair":
+            self._pending_confirm = ("repair", time.monotonic() + self._CONFIRM_WINDOW_S)
+            self._error_status = ""
+            self._refresh()
+            return
+        self._pending_confirm = None
         from ..companion import DEFAULT_RELAY_URL
         from ..companion import runtime as cruntime
         from ..companion import state as cstate
@@ -978,9 +1026,10 @@ class CompanionScreen(ModalScreen):
             fresh = cstate.PairingState.generate(relay)
             fresh.qr_uri()  # validate relay URL before deleting old channel
         except (ProtocolError, ValueError) as exc:
-            self._camera_status = str(exc)
+            self._error_status = str(exc)
             self._refresh()
             return
+        self._error_status = ""
         existing = cstate.load_state()
         if existing is not None:
             self.app.run_worker(
@@ -999,6 +1048,12 @@ class CompanionScreen(ModalScreen):
         self.call_after_refresh(self._poll_presence)
 
     def action_unpair(self) -> None:
+        if self._active_pending_confirm() != "unpair":
+            self._pending_confirm = ("unpair", time.monotonic() + self._CONFIRM_WINDOW_S)
+            self._error_status = ""
+            self._refresh()
+            return
+        self._pending_confirm = None
         from ..companion import runtime as cruntime
         from ..companion import state as cstate
 
@@ -1045,11 +1100,13 @@ class CompanionScreen(ModalScreen):
             self.app._reload_companion()  # type: ignore[attr-defined] — live
             self._camera_status = t("enabled")
         elif status == "unsupported":
-            self._camera_status = t("helper out of date — run make helper")
+            self._camera_status = t("helper out of date — run diting setup")
         elif status == "no_helper":
             self._camera_status = t("helper not found")
+        elif status == "denied":
+            self._camera_status = t("access denied — grant Camera in System Settings")
         else:
-            self._camera_status = t("access {status}", status=status)
+            self._camera_status = t("access {status}", status=t(status))
         if self.is_mounted:
             self._refresh()
 

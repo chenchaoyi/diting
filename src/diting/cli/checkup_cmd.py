@@ -9,7 +9,7 @@ import sys
 
 from ..camera_checkup import CheckupReport, report_to_dict, run_room_checkup
 from ..i18n import t
-from .registry import _arg_value, _parse_duration_seconds, _render_help
+from .registry import _parse_duration_seconds, _pop_arg_value, _render_help
 
 _RE_HIDDEN_CLOSE = re.compile(
     r"^hidden SSID at very close range \((-?\d+) dBm >= (-?\d+) dBm\)$"
@@ -127,9 +127,12 @@ def _localize_checkup_text(text: str) -> str:
 
 
 def _print_report_human(report: CheckupReport) -> None:
-    verdict_label = (
-        t("FINDINGS") if report.verdict == "findings" else t("CLEAR")
-    )
+    if report.verdict == "findings":
+        verdict_label = t("FINDINGS")
+    elif report.verdict == "unavailable":
+        verdict_label = t("UNAVAILABLE")
+    else:
+        verdict_label = t("CLEAR")
     print(
         t(
             "Room privacy checkup — Verdict: {verdict}",
@@ -254,6 +257,7 @@ def _print_report_human(report: CheckupReport) -> None:
         and not report.wifi_findings
         and not report.ble_findings
         and not gw_has_findings
+        and report.verdict != "unavailable"
     ):
         print()
         print(t("  No networked cameras or suspicious spy-camera APs detected."))
@@ -293,15 +297,13 @@ def _run_checkup(args: list[str] | None = None) -> None:
     include_gateway = True
     duration_s = 20.0
 
-    # Catch trailing `--duration` missing its value before `_arg_value` pops it.
-    if rest and rest[-1] == "--duration":
-        _usage_error(
-            t("checkup: invalid --duration {val!r}", val=""),
-            json_mode=json_mode,
-        )
-
-    raw_dur = _arg_value(rest, "--duration")
-    if raw_dur is not None:
+    dur_present, raw_dur = _pop_arg_value(rest, "--duration")
+    if dur_present:
+        if raw_dur is None or not raw_dur.strip() or raw_dur.strip().startswith("-"):
+            _usage_error(
+                t("checkup: invalid --duration {val!r}", val=raw_dur or ""),
+                json_mode=json_mode,
+            )
         try:
             duration_s = _parse_duration_seconds(raw_dur)
         except ValueError:

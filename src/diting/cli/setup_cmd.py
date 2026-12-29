@@ -303,7 +303,7 @@ def _run_setup(args: list[str]) -> None:
     except KeyboardInterrupt:
         _sprint()
         _sprint(t("Stopped. Re-run `diting setup` to finish granting."))
-        sys.exit(1)
+        sys.exit(130)
     _sprint()
     _sprint(t("Timed out waiting for grants. Current state:"))
     _print_setup_human(state)

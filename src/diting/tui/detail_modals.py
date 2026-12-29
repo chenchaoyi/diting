@@ -75,7 +75,7 @@ class BLEDetailScreen(ModalScreen):
     def compose(self) -> ComposeResult:
         body = Static(self._render_body(), id="ble-detail-content")
         footer = Static(
-            Text(t("Esc / i to close"), style="dim"),
+            Text(t("↑/↓ prev/next · PgUp/PgDn scroll · Esc / i to close"), style="dim"),
             id="ble-detail-footer",
         )
         yield Vertical(
@@ -526,10 +526,10 @@ class WifiDetailScreen(ModalScreen):
         # only to be told no.
         if _is_enterprise(self._scan):
             return t(
-                "Esc / i to close · j: join — Enterprise networks "
-                "must be joined from the system Wi-Fi menu"
+                "↑/↓ prev/next · PgUp/PgDn scroll · Esc / i to close · "
+                "j: Enterprise networks must be joined from the system Wi-Fi menu"
             )
-        return t("Esc / i to close · j to join")
+        return t("↑/↓ prev/next · PgUp/PgDn scroll · Esc / i to close · j to join")
 
     def _update_title(self) -> None:
         head = self._scan.ssid or t("(hidden)")
@@ -975,7 +975,7 @@ class BonjourDetailScreen(ModalScreen):
     def compose(self) -> ComposeResult:
         body = Static(self._render_body(), id="bonjour-detail-content")
         footer = Static(
-            Text(t("Esc / i to close"), style="dim"),
+            Text(t("↑/↓ prev/next · PgUp/PgDn scroll · Esc / i to close"), style="dim"),
             id="bonjour-detail-footer",
         )
         yield Vertical(
@@ -1394,7 +1394,7 @@ class LANDetailScreen(ModalScreen):
     def compose(self) -> ComposeResult:
         body = Static(self._render_body(), id="lan-detail-content")
         footer = Static(
-            Text(t("Esc / i to close"), style="dim"),
+            Text(t("↑/↓ prev/next · PgUp/PgDn scroll · Esc / i to close"), style="dim"),
             id="lan-detail-footer",
         )
         yield Vertical(
@@ -1618,6 +1618,7 @@ class LANProbeConsentScreen(ModalScreen):
     BINDINGS = [
         Binding("escape", "app.pop_screen", t("Cancel")),
         Binding("q", "app.pop_screen", t("Cancel")),
+        Binding("n", "app.pop_screen", t("Cancel")),
         Binding("y", "confirm", t("Confirm")),
     ]
 

@@ -994,7 +994,7 @@ def _render_day_x_hour(grid: tuple[tuple[int, ...], ...]) -> list[str]:
     names = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
     for i, row in enumerate(grid):
         cells = "".join(_density_char(v, max_cell) for v in row)
-        out.append(f"  {t(names[i])}  {cells}")
+        out.append(f"  {pad_cells(t(names[i]), 4)} {cells}")
     out.append("       0   6   12  18  23")
     out.append("")
     return out
@@ -1028,7 +1028,7 @@ def _render_per_network(
         bd = " · ".join(
             f"{k} {v}" for k, v in sorted(n.counts_by_type.items())
         )
-        out.append(f"  {label:<30} {n.total:>6} {t('events')}   {bd}")
+        out.append(f"  {pad_cells(label, 30)} {n.total:>6} {t('events')}   {bd}")
     out.append("")
     return out
 
@@ -1069,7 +1069,7 @@ def _render_top_contributors(
                 if anonymizer is not None else b.label
             )
             out.append(
-                f"    {lbl:<32} "
+                f"    {pad_cells(lbl, 32)} "
                 f"{b.roam_count + b.stir_count:>6}"
             )
         out.append("")
@@ -1080,7 +1080,7 @@ def _render_top_contributors(
                 anonymizer.map("ble", ble.identifier) or ble.label
                 if anonymizer is not None else ble.label
             )
-            out.append(f"    {lbl:<32} {ble.seen_count:>6}")
+            out.append(f"    {pad_cells(lbl, 32)} {ble.seen_count:>6}")
         out.append("")
     if top.lan_hosts:
         out.append(t("  LAN host                           dhcp rotations"))
@@ -1089,6 +1089,6 @@ def _render_top_contributors(
                 anonymizer.map("mac", lan.mac) or lan.label
                 if anonymizer is not None else lan.label
             )
-            out.append(f"    {lbl:<32} {lan.rotation_count:>6}")
+            out.append(f"    {pad_cells(lbl, 32)} {lan.rotation_count:>6}")
         out.append("")
     return out

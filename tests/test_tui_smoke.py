@@ -1518,8 +1518,8 @@ def test_lan_rows_clear_listening_mark():
 def test_companion_modal_renders_presence_line(tmp_path, monkeypatch):
     """The pairing modal carries a connected-count line under the QR.
     Under DITING_COMPANION=0 (self-test mute) the poll is skipped, so the
-    line stays in its dim 'checking…' rest state — and crucially makes no
-    real relay call during the test."""
+    line explicitly shows muted mode rather than staying stuck on
+    'checking…' — and makes no real relay call during the test."""
     import asyncio
     from diting.i18n import t
     monkeypatch.setenv("DITING_COMPANION_STATE", str(tmp_path / "companion.json"))
@@ -1534,7 +1534,7 @@ def test_companion_modal_renders_presence_line(tmp_path, monkeypatch):
             line = app.screen.query_one("#companion-presence")
             text = str(line.render())
             assert "↔" in text
-            assert t("checking connections…") in text
+            assert t("companion muted (--no-companion)") in text
             await pilot.press("escape")
 
     asyncio.run(go())

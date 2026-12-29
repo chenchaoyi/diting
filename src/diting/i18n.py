@@ -1428,7 +1428,7 @@ _ZH: dict[str, str] = {
     "co-located": "同位",
     "spatial channel": "邻信道",
     "ignored": "忽略",
-    "stirring": "抖动",
+    "stirring": "扰动",
     "({n} APs still collecting samples)":
         "({n} 个 AP 仍在采集样本)",
     "Last hour σ sparkline": "最近一小时 σ 走势",
@@ -1532,6 +1532,36 @@ _ZH: dict[str, str] = {
     "enabled": "已开启",
     "disabled": "已关闭",
     "helper out of date — run make helper": "helper 过旧 —— 请运行 make helper",
+    "helper out of date — run diting setup": "helper 过旧 —— 请运行 diting setup",
+    "access denied — grant Camera in System Settings":
+        "权限被拒 —— 请在「系统设置 → 隐私与安全性 → 摄像头」中授权",
+    "companion muted (--no-companion)": "桌面联动已静音（--no-companion）",
+    "Press u again to confirm unpair · Esc cancels":
+        "再按一次 u 确认解除配对 · Esc 取消",
+    "Press r again to confirm re-pair · Esc cancels":
+        "再按一次 r 确认重新配对 · Esc 取消",
+    "↑/↓ prev/next · PgUp/PgDn scroll · Esc / i to close":
+        "↑/↓ 上下条 · PgUp/PgDn 滚动 · Esc / i 关闭",
+    "↑/↓ prev/next · PgUp/PgDn scroll · Esc / i to close · j to join":
+        "↑/↓ 上下条 · PgUp/PgDn 滚动 · Esc / i 关闭 · j 连接",
+    "↑/↓ prev/next · PgUp/PgDn scroll · Esc / i to close · "
+    "j: Enterprise networks must be joined from the system Wi-Fi menu":
+        "↑/↓ 上下条 · PgUp/PgDn 滚动 · Esc / i 关闭 · "
+        "j：企业网需先从系统 Wi-Fi 菜单连接",
+    "Rescanning Wi-Fi…": "正在重扫 Wi-Fi…",
+    "Sweeping LAN…": "正在扫描局域网…",
+    "Joining {ssid}…": "正在连接 {ssid}…",
+    "UNAVAILABLE": "不可用",
+    "diting stream: --sensors requires at least one sensor ({valid})":
+        "diting stream：--sensors 至少需要一个传感器（{valid}）",
+    "diting calibrate: --duration expects a duration like 300 or 5m (got {raw!r})":
+        "diting calibrate：--duration 需要时长（如 300 或 5m，收到 {raw!r}）",
+    "diting calibrate: --duration must be a positive duration (got {raw!r})":
+        "diting calibrate：--duration 必须为正整数或正时长（收到 {raw!r}）",
+    "Low SNR (< 18 dB): move closer to the AP or eliminate physical obstructions.":
+        "SNR 偏低（< 18 dB）：请靠近 AP 或避开物理遮挡。",
+    "Moderate SNR (18–24 dB): move closer or switch to a less crowded band for better stability.":
+        "SNR 一般（18–24 dB）：靠近 AP 或切换到更空闲频段可提升稳定性。",
     "helper not found": "未找到 helper",
     "access {status}": "权限{status}",
 

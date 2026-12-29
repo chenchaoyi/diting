@@ -270,11 +270,17 @@ class CameraSessionDriver:
         finally:
             should_cleanup = False
             frames = 0
+            proc = getattr(stream, "_proc", None)
+            subprocess_exited = proc is not None and proc.poll() is not None
             with self._lock:
                 if (
                     self._stream is stream
                     and self._active
-                    and (stop_reason is not None or self._frame_seq == 0)
+                    and (
+                        stop_reason is not None
+                        or self._frame_seq == 0
+                        or subprocess_exited
+                    )
                 ):
                     should_cleanup = True
                     self._active = False

@@ -678,12 +678,14 @@ class GroupedFooter(Static):
     def on_mount(self) -> None:
         self.refresh_layout()
 
+    def on_resize(self) -> None:
+        self.refresh_layout()
+
     def refresh_layout(self) -> None:
         view_mode = getattr(self.app, "_view_mode", "wifi")
         # The label shows the literal name of the NEXT view in the
-        # cycle (wifi → ble → mdns → wifi). Sourced from the shared
-        # _VIEW_DISPLAY_NAMES map so adding a fourth view in the
-        # future only requires updating one place.
+        # cycle (wifi → ble → mdns → lan → wifi). Sourced from the shared
+        # _VIEW_DISPLAY_NAMES map so adding a view only touches one place.
         try:
             i = VIEW_CYCLE.index(view_mode)
         except ValueError:
@@ -692,14 +694,17 @@ class GroupedFooter(Static):
 
         scan_group: list[tuple[str, str]] = [
             ("r", t("Rescan")),
-            ("s", t("Sort")),
+        ]
+        # Sort (`s`) only applies to views with a sort cycle (`wifi` and
+        # `mdns`); omit on `ble` / `lan` so the footer never advertises a
+        # key that silently mutates another view.
+        if view_mode in ("wifi", "mdns"):
+            scan_group.append(("s", t("Sort")))
+        scan_group.extend([
             ("n", t("→ {view}", view=next_view)),
             ("z", t("Zoom")),
-        ]
+        ])
         # Re-roam bounces the Wi-Fi link — a Wi-Fi-view action only.
-        # Off-Wi-Fi the entry disappears (and check_action disables
-        # the key), so the footer never advertises a key that acts on
-        # something the user is not looking at.
         if view_mode == "wifi":
             scan_group.append(("c", t("Re-roam")))
         groups: list[list[tuple[str, str]]] = [
@@ -713,15 +718,28 @@ class GroupedFooter(Static):
             ],
         ]
 
+        # Adapt spacing on narrow terminals (<126 cols) so the right-hand
+        # Info group (`m Events`, `k Companion`, `? Help`, `b Basics`) stays
+        # visible instead of clipping off the right edge.
+        width = getattr(self.size, "width", 0) or getattr(
+            getattr(self.app, "size", None), "width", 160
+        )
+        compact = 0 < width < 126
+        sep = " │ " if compact else "  │  "
+        gap = " " if compact else "  "
         out = Text()
         for group_idx, group in enumerate(groups):
             if group_idx > 0:
-                out.append("  │  ", style="dim")
+                out.append(sep, style="dim")
             for binding_idx, (key, desc) in enumerate(group):
                 if binding_idx > 0:
-                    out.append("  ")
-                out.append(f" {key} ", style="reverse bold")
-                out.append(f" {desc}")
+                    out.append(gap)
+                if compact:
+                    out.append(f"{key}", style="reverse bold")
+                    out.append(f" {desc}")
+                else:
+                    out.append(f" {key} ", style="reverse bold")
+                    out.append(f" {desc}")
         self.update(out)
 
 

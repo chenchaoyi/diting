@@ -1338,11 +1338,23 @@ async def run_room_checkup(
     gw_has_findings = (
         gateway_audit is not None and gateway_audit.verdict == "findings"
     )
-    verdict = (
-        "findings"
-        if (lan_findings or wifi_findings or ble_findings or gw_has_findings)
-        else "clear"
+    gw_ok = (
+        gateway_audit is not None and gateway_audit.verdict != "unavailable"
     )
+    all_failed = (
+        len(hosts) == 0
+        and len(onvif_list) == 0
+        and (not include_wifi or len(wifi_list) == 0)
+        and (not run_ble or len(ble_list) == 0)
+        and (not run_gateway or not gw_ok)
+        and len(errors) > 0
+    )
+    if lan_findings or wifi_findings or ble_findings or gw_has_findings:
+        verdict = "findings"
+    elif all_failed:
+        verdict = "unavailable"
+    else:
+        verdict = "clear"
     return CheckupReport(
         timestamp=datetime.now(timezone.utc),
         verdict=verdict,

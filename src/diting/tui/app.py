@@ -557,6 +557,7 @@ class DitingApp(App):
         # `_dispatch_wifi_join` on a non-success outcome, and by
         # the modal's own render path past the deadline.
         self._app_joining_to: tuple[str, datetime] | None = None
+        self._reroam_inflight: bool = False
         self._paused = False
         # Cache the most recent *non-empty* scan. CoreWLAN's throttle
         # produces empty results periodically; replacing the panel with
@@ -1780,14 +1781,17 @@ class DitingApp(App):
         # 60 s cadence.
         if self._view_mode == "lan" and self._lan_inventory_poller is not None:
             self._lan_inventory_poller.force_now()
+            self.notify(t("Sweeping LAN…"))
+        elif self._view_mode == "wifi":
+            self.notify(t("Rescanning Wi-Fi…"))
 
     def action_cycle_sort(self) -> None:
         # The `s` key cycles a per-view sort mode. Wi-Fi flips between
         # `signal` and `ap` clustering; Bonjour flips between the
         # default `service`-row mode and `by-host` mode that folds a
         # host's multiple advertised services into one row's services
-        # column. BLE has no sort cycle today; pressing `s` there is
-        # a no-op rather than crashing.
+        # column. BLE and LAN have no sort cycle; pressing `s` there is
+        # a no-op and never mutates Wi-Fi sort in the background.
         if self._view_mode == "mdns":
             self._bonjour_sort_mode = (
                 "by-host" if self._bonjour_sort_mode == "service"
@@ -1796,6 +1800,8 @@ class DitingApp(App):
             self._bonjour_selected_key = None
             self.sub_title = self._build_subtitle()
             self._refresh_mdns_panel()
+            return
+        if self._view_mode != "wifi":
             return
         self._sort_mode = "ap" if self._sort_mode == "signal" else "signal"
         self.sub_title = self._build_subtitle()
@@ -1928,6 +1934,8 @@ class DitingApp(App):
             if action in self._DEFAULT_SCREEN_ONLY_ACTIONS:
                 return False
         if action == "reroam" and self._view_mode != "wifi":
+            return False
+        if action == "cycle_sort" and self._view_mode not in ("wifi", "mdns"):
             return False
         if action == "unzoom" and self.screen.maximized is None:
             return False
@@ -2460,8 +2468,14 @@ class DitingApp(App):
         credentials, works for both WPA personal and 802.1X Enterprise.
         Runs off the UI thread so its radio-cycle sleep never stalls TUI input.
         """
-        fn = getattr(self._backend, "force_reroam", None)
-        ok = bool(await run_daemon(fn)) if callable(fn) else False
+        if self._reroam_inflight:
+            return
+        self._reroam_inflight = True
+        try:
+            fn = getattr(self._backend, "force_reroam", None)
+            ok = bool(await run_daemon(fn)) if callable(fn) else False
+        finally:
+            self._reroam_inflight = False
         if ok:
             self.notify(
                 t("Wi-Fi off → on — reconnecting via auto-join (2-5 s)")
@@ -2474,17 +2488,10 @@ class DitingApp(App):
 
         Called from `WifiDetailScreen.action_wifi_join` after the
         user confirms in `JoinConfirmScreen`. Sets the
-        `(joining…)` annotation deadline ~10 s out so a hung helper
-        eventually unsticks the modal, then runs the blocking
-        subprocess call on a worker thread via `asyncio.to_thread`
-        — `subprocess.run` would otherwise stall the Textual event
-        loop for the full 90 s helper timeout.
-
-        Outcome notify rendering distinguishes every error class
-        the helper exposes (cancelled / auth_failed / Enterprise /
-        ssid_not_found / unknown) with appropriate severity, so
-        the user knows whether to retype, try the system menu, or
-        give up.
+        `(joining…)` annotation deadline 90 s out (matching the helper's
+        interactive Keychain/password-sheet timeout), notifies immediately,
+        and runs the blocking subprocess call on an exclusive worker thread
+        so duplicate presses cannot spawn concurrent associate helpers.
         """
         associate = getattr(self._backend, "associate", None)
         if associate is None:
@@ -2493,8 +2500,11 @@ class DitingApp(App):
                 severity="error",
             )
             return
-        self._app_joining_to = (ssid, datetime.now().astimezone() + timedelta(seconds=10))
+        self._app_joining_to = (
+            ssid, datetime.now().astimezone() + timedelta(seconds=90),
+        )
         self._sync_open_detail_modal()
+        self.notify(t("Joining {ssid}…", ssid=ssid), severity="information")
 
         async def _run() -> None:
             try:
@@ -2509,7 +2519,7 @@ class DitingApp(App):
                 return
             self._render_associate_outcome(ssid, result)
 
-        self.run_worker(_run(), exclusive=False, name="wifi-join")
+        self.run_worker(_run(), exclusive=True, name="wifi-join")
 
     def _render_associate_outcome(self, ssid: str, result) -> None:
         """Translate an `AssociateResult` into one user-facing notify.
