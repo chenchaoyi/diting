@@ -877,3 +877,104 @@ describe("Round 5 relay hardening", () => {
     expect(res).toEqual({ status: 0, reason: "ApnsUnconfigured", stale: false });
   });
 });
+
+describe("Wave 11 relay hardening", () => {
+  it("streams body limit and rejects oversized chunked payloads with 413 without Content-Length", async () => {
+    const bigChunk = new TextEncoder().encode("x".repeat(70 * 1024));
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bigChunk);
+        controller.close();
+      },
+    });
+    const ctx = createExecutionContext();
+    const req = new Request(`https://relay.test/v1/channel/${CH}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+      body: stream,
+    });
+    const res = await worker.fetch(req, env, ctx);
+    await waitOnExecutionContext(ctx);
+    expect(res.status).toBe(413);
+  });
+
+  it("blocks revoked channels on POST, GET, and WS upgrade even if channels row was re-inserted", async () => {
+    expect((await store(1)).status).toBe(200);
+    expect((await call("DELETE", `/v1/channel/${CH}`, { headers: AUTH })).status).toBe(200);
+    expect((await store(2)).status).toBe(403);
+    expect((await pull(0)).status).toBe(403);
+    // Simulate a stray channels row co-existing with revoked_channels: GET must still 403.
+    const h = await tokenHash(TOKEN);
+    await env.DB.prepare("INSERT INTO channels (channel, token_hash, created) VALUES (?, ?, ?)")
+      .bind(CH, h, 1)
+      .run();
+    expect((await pull(0)).status).toBe(403);
+    // ChannelHub must reject WS upgrade with 403 after unpair.
+    const wsRes = await call("GET", `/v1/channel/${CH}/ws?role=mobile`, {
+      headers: { authorization: `Bearer ${TOKEN}`, upgrade: "websocket" },
+    });
+    expect(wsRes.status).toBe(403);
+  });
+
+  it("lowercases APNs tokens and caps push_devices at 16 per channel", async () => {
+    const upper = "A".repeat(64);
+    const lower = "a".repeat(64);
+    expect((await call("POST", `/v1/channel/${CH}/apns`, { body: { token: upper }, headers: AUTH })).status).toBe(200);
+    expect((await call("POST", `/v1/channel/${CH}/apns`, { body: { token: lower }, headers: AUTH })).status).toBe(200);
+    const dedup = await env.DB.prepare("SELECT token FROM push_devices WHERE channel=?")
+      .bind(CH)
+      .all();
+    expect(dedup.results.map((r) => r.token)).toEqual([lower]);
+
+    for (let i = 0; i < 20; i++) {
+      const tok = i.toString(16).padStart(64, "b");
+      const res = await call("POST", `/v1/channel/${CH}/apns`, {
+        body: { token: tok },
+        headers: AUTH,
+      });
+      expect(res.status).toBe(200);
+    }
+    const capped = await env.DB.prepare("SELECT COUNT(*) AS n FROM push_devices WHERE channel=?")
+      .bind(CH)
+      .first();
+    expect(capped.n).toBeLessThanOrEqual(16);
+  });
+
+  it("overwrites expired (channel, seq) collisions, rejects unsafe seq, whitespace bearer, and oversized channelId", async () => {
+    expect((await store(1)).status).toBe(200);
+    // Expire seq 1 in D1 without running prune.
+    await env.DB.prepare("UPDATE envelopes SET expiry=1 WHERE channel=? AND seq=1")
+      .bind(CH)
+      .run();
+    const fresh = { ...envelope(1), ct: "bmV3X2NpcGhlcg" };
+    expect((await call("POST", `/v1/channel/${CH}`, { body: fresh, headers: AUTH })).status).toBe(200);
+    const pulled = await (await pull(0)).json();
+    expect(pulled.envelopes).toHaveLength(1);
+    expect(pulled.envelopes[0].ct).toBe("bmV3X2NpcGhlcg");
+
+    // Unsafe integer seq (> MAX_SAFE_INTEGER) rejected with 400
+    const badSeq = await call("POST", `/v1/channel/${CH}`, {
+      body: { ...envelope(1), seq: 1e20 },
+      headers: AUTH,
+    });
+    expect(badSeq.status).toBe(400);
+
+    // Whitespace-only bearer rejected with 401
+    const wsBearer = await call("GET", `/v1/channel/${CH}`, {
+      headers: { authorization: "Bearer    " },
+    });
+    expect(wsBearer.status).toBe(401);
+
+    // Oversized channel id (> 128 chars) rejected with 400
+    const longCh = "c".repeat(129);
+    const longRes = await call("GET", `/v1/channel/${longCh}`, { headers: AUTH });
+    expect(longRes.status).toBe(400);
+
+    // Surrogate-pair safe APNs push truncation (no lone surrogate)
+    const { buildPushPayload } = await import("../src/apns.js");
+    const emojiDetail = "😀".repeat(260);
+    const p = buildPushPayload(CH, "ble", emojiDetail);
+    expect([...p.aps.alert.body].length).toBe(256);
+    expect(/[\uD800-\uDFFF]/.test(p.aps.alert.body.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ""))).toBe(false);
+  });
+});

@@ -1053,6 +1053,11 @@ class BonjourDetailScreen(ModalScreen):
             != (self._device.name, self._device.service_type)
         )
         self._device = new_device
+        # Keep cross-surface snapshots fresh as the user steps across rows or
+        # as background pollers deliver new Bonjour/BLE/connection updates.
+        self._latest_mdns = list(getattr(self.app, "_latest_mdns", None) or ())
+        self._latest_ble = list(getattr(self.app, "_latest_ble", None) or ())
+        self._latest_connection = getattr(self.app, "_latest_connection", None)
         # Refresh the LAN cross-reference too — arrow-key navigation
         # walks the user to a different host's services, and the
         # `LAN host` section needs to follow.
@@ -1727,6 +1732,17 @@ class LANProbeConsentScreen(ModalScreen):
         except Exception:
             return
         footer.update(self._render_footer())
+        # Guard against sub-millisecond timer jitter: if the one-shot timer
+        # fired just shy of `_PROBE_CONSENT_COOLDOWN_S`, schedule a tiny
+        # follow-up so the affordance never stays stuck on `[ wait 2s ]`.
+        if not self._cooldown_elapsed() and self._opened_at is not None:
+            import asyncio as _asyncio
+            try:
+                elapsed = _asyncio.get_event_loop().time() - self._opened_at
+            except RuntimeError:
+                elapsed = _PROBE_CONSENT_COOLDOWN_S
+            remaining = max(0.05, _PROBE_CONSENT_COOLDOWN_S - elapsed + 0.02)
+            self.set_timer(remaining, self._refresh_footer)
 
     def _render_body(self) -> Group:
         ssid_display = self._ssid if self._ssid else t("(disassociated)")

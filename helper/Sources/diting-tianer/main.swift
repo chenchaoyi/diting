@@ -56,8 +56,20 @@ let knownSubcommands: Set<String> = [
     "associate", "camsnap", "camstream", "--help", "-h",
 ]
 
-if args.count > 1, knownSubcommands.contains(args[1]) {
-    switch args[1] {
+// Skip leading LaunchServices process-serial-number arguments (`-psn_*`)
+// before inspecting for a subcommand.
+let cliArgs = Array(args.dropFirst().drop(while: { $0.hasPrefix("-psn_") }))
+
+func isKnownCocoaGUIFlag(_ arg: String) -> Bool {
+    arg == "-AppleLanguages"
+        || arg.hasPrefix("-psn_")
+        || arg.hasPrefix("-NS")
+        || arg.hasPrefix("-Apple")
+}
+
+if let first = cliArgs.first, knownSubcommands.contains(first) {
+    let subArgs = Array(cliArgs.dropFirst())
+    switch first {
     case "scan":
         runScanAndDumpJSON()
     case "connection":
@@ -73,13 +85,13 @@ if args.count > 1, knownSubcommands.contains(args[1]) {
     case "notification-status":
         runNotificationStatusProbe()
     case "notify":
-        runNotifyAndExit(args: Array(args.dropFirst(2)))
+        runNotifyAndExit(args: subArgs)
     case "associate":
-        runAssociateAndExit(args: Array(args.dropFirst(2)))
+        runAssociateAndExit(args: subArgs)
     case "camsnap":
-        runCamSnapAndExit(args: Array(args.dropFirst(2)))
+        runCamSnapAndExit(args: subArgs)
     case "camstream":
-        runCamStreamAndExit(args: Array(args.dropFirst(2)))
+        runCamStreamAndExit(args: subArgs)
     case "--help", "-h":
         print("""
         diting-tianer
@@ -148,10 +160,10 @@ if args.count > 1, knownSubcommands.contains(args[1]) {
     default:
         break  // unreachable — guarded by knownSubcommands above
     }
-} else if args.count > 1, !args[1].hasPrefix("-") {
-    // A non-flag token that is not a known subcommand → a genuine typo.
-    // (Flags fall through to the GUI; see the knownSubcommands note.)
-    FileHandle.standardError.write("unknown subcommand \(args[1])\n".data(using: .utf8)!)
+} else if let first = cliArgs.first, !isKnownCocoaGUIFlag(first) {
+    // Any unknown subcommand or non-Cocoa flag (e.g. `--version`, `--badflag`)
+    // must fail cleanly with exit 64 instead of launching the GUI and hanging.
+    FileHandle.standardError.write("unknown subcommand \(first)\n".data(using: .utf8)!)
     exit(64)
 }
 

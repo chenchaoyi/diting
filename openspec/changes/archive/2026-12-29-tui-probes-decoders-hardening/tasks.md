@@ -1,0 +1,7 @@
+# Tasks: TUI, Gateway Audit, mDNS & Decoder Hardening (Wave 10)
+
+- [x] Fix `DitingApp._fire_network_change()` (`self._familiarity_store`, `#roam` append, worker isolation), add `FamiliarityStore.classify()`, override `_on_resize` targeting `screen_stack[0]`, drain transitions while paused, and handle `r` rescan on `mdns`/`lan` in `src/diting/tui/app.py`.
+- [x] Bound `_pending_transitions` (`deque(maxlen=2000)`) in `ble.py`, `mdns.py`, and `lan.py`, and prioritize oldest-`last_seen` services in `BonjourPoller._maybe_kick_active_probes()`.
+- [x] Harden `src/diting/gateway_audit.py` against link-local/IMDS and cross-host SSRF (`expected_ip`) and escape `service_type` via `quoteattr()`.
+- [x] Fix `src/diting/tui/formatters.py` (naive ISO timestamp in `_presence_age_text`, single `"WAN unreachable"`, `< -75`/`< -67` + `usable signal` in `_health_line`, band-aware `_channel_hint`), `src/diting/tui/info_modals.py` (`--no-companion` relay gating in `CompanionScreen`), `src/diting/tui/detail_modals.py` (`BonjourDetailScreen` cross-surface refresh + `LANProbeConsentScreen` early-timer reschedule), `src/diting/tui/panels.py` (`EventsPanel` 200-row cap + scroll preservation), `src/diting/decoders/mibeacon.py` (`0x1019` door timeout), and `src/diting/i18n.py` ZH parity.
+- [x] Update `tests/TESTING.md`, `docs/zh/TESTING.md`, and `tests/test_tui_helpers.py` (`-76 dBm` weak boundary), add `tests/test_tui_probes_decoders_wave10.py`, and run mutation sanity check + `make check`.

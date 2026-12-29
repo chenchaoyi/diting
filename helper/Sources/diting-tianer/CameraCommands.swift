@@ -7,6 +7,29 @@ import Foundation
 
 private var g_camSession: AVCaptureSession?
 private var g_camStreamer: CamStreamer?
+private var g_camObservers: [NSObjectProtocol] = []
+private var g_camWatchdog: DispatchSourceTimer?
+
+private func configureBestCameraPreset(
+    _ session: AVCaptureSession,
+    preferred: [AVCaptureSession.Preset]
+) {
+    for preset in preferred where session.canSetSessionPreset(preset) {
+        session.sessionPreset = preset
+        return
+    }
+}
+
+private func applyRequestedDownscale(
+    _ image: CGImage,
+    wantW: Int?,
+    wantH: Int?
+) -> CGImage {
+    guard wantW != nil || wantH != nil else { return image }
+    let maxW = wantW ?? Int.max
+    let maxH = wantH ?? Int.max
+    return camSnapDownscale(image, maxW, maxH) ?? image
+}
 
 // ---- camsnap: one-shot camera still (remote-camera session) ------------
 // Grabs a frame off an AVCaptureVideoDataOutput. AVFoundation's camera TCC
@@ -23,7 +46,7 @@ private final class CamSnapGrabber: NSObject, AVCaptureVideoDataOutputSampleBuff
     let ready = DispatchSemaphore(value: 0)
     private let ciContext = CIContext()
     private let warmup: TimeInterval
-    private var firstFrameAt: Date?
+    private var firstFrameUptime: TimeInterval?
     private(set) var image: CGImage?
 
     init(warmup: TimeInterval) {
@@ -38,10 +61,10 @@ private final class CamSnapGrabber: NSObject, AVCaptureVideoDataOutputSampleBuff
         guard image == nil,
             let pixels = CMSampleBufferGetImageBuffer(sampleBuffer)
         else { return }
-        let now = Date()
-        if firstFrameAt == nil { firstFrameAt = now }
+        let now = ProcessInfo.processInfo.systemUptime
+        if firstFrameUptime == nil { firstFrameUptime = now }
         // Let auto-exposure / white-balance settle before grabbing.
-        if now.timeIntervalSince(firstFrameAt!) < warmup { return }
+        if (now - firstFrameUptime!) < warmup { return }
         let ci = CIImage(cvPixelBuffer: pixels)
         if let cg = ciContext.createCGImage(ci, from: ci.extent) {
             image = cg
@@ -117,11 +140,11 @@ func runCamSnapAndExit(args: [String]) -> Never {
         emitBLEErrorAndExit("no camera device", code: 2)
     }
     let session = AVCaptureSession()
-    session.sessionPreset = .photo
     guard session.canAddInput(input) else {
         emitBLEErrorAndExit("cannot add camera input", code: 2)
     }
     session.addInput(input)
+    configureBestCameraPreset(session, preferred: [.photo, .high, .medium])
 
     let output = AVCaptureVideoDataOutput()
     output.videoSettings = [
@@ -145,9 +168,7 @@ func runCamSnapAndExit(args: [String]) -> Never {
     guard var cg = grabber.image else {
         emitBLEErrorAndExit("no frame captured", code: 2)
     }
-    if let tw = wantW, let th = wantH {
-        cg = camSnapDownscale(cg, tw, th) ?? cg
-    }
+    cg = applyRequestedDownscale(cg, wantW: wantW, wantH: wantH)
     let rep = NSBitmapImageRep(cgImage: cg)
     guard let jpeg = rep.representation(
         using: .jpeg, properties: [.compressionFactor: max(0.1, min(1.0, quality))]
@@ -182,15 +203,25 @@ private final class CamStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferD
     private let quality: Double
     private let wantW: Int?
     private let wantH: Int?
-    private var firstFrameAt: Date?
-    private var lastEmit: Date?
+    private var firstFrameUptime: TimeInterval?
+    private var lastEmitUptime: TimeInterval?
+    private var emittedFirst = false
+    private let onFirstFrame: (() -> Void)?
 
-    init(warmup: TimeInterval, interval: TimeInterval, quality: Double, wantW: Int?, wantH: Int?) {
+    init(
+        warmup: TimeInterval,
+        interval: TimeInterval,
+        quality: Double,
+        wantW: Int?,
+        wantH: Int?,
+        onFirstFrame: (() -> Void)? = nil
+    ) {
         self.warmup = warmup
         self.interval = interval
         self.quality = quality
         self.wantW = wantW
         self.wantH = wantH
+        self.onFirstFrame = onFirstFrame
     }
 
     func captureOutput(
@@ -200,13 +231,13 @@ private final class CamStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferD
     ) {
         autoreleasepool {
             guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-            let now = Date()
-            if firstFrameAt == nil { firstFrameAt = now }
-            if now.timeIntervalSince(firstFrameAt!) < warmup { return }  // warm up once
-            if let last = lastEmit, now.timeIntervalSince(last) < interval { return }  // throttle
+            let now = ProcessInfo.processInfo.systemUptime
+            if firstFrameUptime == nil { firstFrameUptime = now }
+            if (now - firstFrameUptime!) < warmup { return }  // warm up once
+            if let last = lastEmitUptime, (now - last) < interval { return }  // throttle
             let ci = CIImage(cvPixelBuffer: pixels)
             guard var cg = ciContext.createCGImage(ci, from: ci.extent) else { return }
-            if let tw = wantW, let th = wantH { cg = camSnapDownscale(cg, tw, th) ?? cg }
+            cg = applyRequestedDownscale(cg, wantW: wantW, wantH: wantH)
             let rep = NSBitmapImageRep(cgImage: cg)
             guard let jpeg = rep.representation(
                 using: .jpeg, properties: [.compressionFactor: max(0.1, min(1.0, quality))]
@@ -223,7 +254,11 @@ private final class CamStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferD
                     exit(0)
                 }
             }
-            lastEmit = now
+            if !emittedFirst {
+                emittedFirst = true
+                onFirstFrame?()
+            }
+            lastEmitUptime = now
         }
     }
 }
@@ -278,27 +313,65 @@ func runCamStreamAndExit(args: [String]) -> Never {
         emitBLEErrorAndExit("no camera device", code: 2)
     }
     let session = AVCaptureSession()
-    // A moderate preset streams far cheaper than full .photo resolution.
-    session.sessionPreset = .high
     guard session.canAddInput(input) else {
         emitBLEErrorAndExit("cannot add camera input", code: 2)
     }
     session.addInput(input)
+    // A moderate preset streams far cheaper than full .photo resolution,
+    // falling back cleanly on virtual or low-res webcams.
+    configureBestCameraPreset(session, preferred: [.high, .medium])
 
     let output = AVCaptureVideoDataOutput()
     output.videoSettings = [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
     ]
     output.alwaysDiscardsLateVideoFrames = true
+
+    let watchdog = DispatchSource.makeTimerSource(queue: .main)
+    watchdog.schedule(deadline: .now() + 10.0)
+    watchdog.setEventHandler {
+        session.stopRunning()
+        emitBLEErrorAndExit("camera stream startup timeout", code: 2)
+    }
+    watchdog.resume()
+    g_camWatchdog = watchdog
+
     let streamer = CamStreamer(
         warmup: kCamSnapWarmup, interval: interval, quality: quality,
-        wantW: wantW, wantH: wantH
+        wantW: wantW, wantH: wantH,
+        onFirstFrame: {
+            DispatchQueue.main.async {
+                g_camWatchdog?.cancel()
+                g_camWatchdog = nil
+            }
+        }
     )
     output.setSampleBufferDelegate(streamer, queue: DispatchQueue(label: "dev.diting.camstream"))
     guard session.canAddOutput(output) else {
         emitBLEErrorAndExit("cannot add camera output", code: 2)
     }
     session.addOutput(output)
+
+    let nc = NotificationCenter.default
+    let errObs = nc.addObserver(
+        forName: .AVCaptureSessionRuntimeError,
+        object: session,
+        queue: .main
+    ) { note in
+        let msg = (note.userInfo?[AVCaptureSessionErrorKey] as? NSError)?.localizedDescription
+            ?? "camera runtime error"
+        session.stopRunning()
+        emitBLEErrorAndExit(msg, code: 2)
+    }
+    let discObs = nc.addObserver(
+        forName: .AVCaptureDeviceWasDisconnected,
+        object: device,
+        queue: .main
+    ) { _ in
+        session.stopRunning()
+        emitBLEErrorAndExit("camera disconnected", code: 2)
+    }
+    g_camObservers = [errObs, discObs]
 
     g_camSession = session
     g_camStreamer = streamer

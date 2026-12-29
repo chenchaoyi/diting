@@ -18,7 +18,7 @@ function isValidSealedEnvelope(env, expectedChannel) {
   if (!SUPPORTED_VERSIONS.has(env.v)) return false;
   if (typeof env.ch !== "string" || !env.ch) return false;
   if (expectedChannel && env.ch !== expectedChannel) return false;
-  if (!Number.isInteger(env.seq) || env.seq < 1) return false;
+  if (!Number.isSafeInteger(env.seq) || env.seq < 1) return false;
   for (const k of ["ts", "n", "ct"]) {
     if (typeof env[k] !== "string" || !env[k]) return false;
   }
@@ -45,6 +45,12 @@ export class ChannelHub extends DurableObject {
   async fetch(request) {
     const url = new URL(request.url);
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      if (await this.ctx.storage.get("revoked")) {
+        return new Response(JSON.stringify({ error: "channel revoked" }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        });
+      }
       const rawRole = url.searchParams.get("role") || "mobile";
       const role = VALID_ROLES.has(rawRole) ? rawRole : "mobile";
       const channelId = extractChannelId(url);
@@ -86,21 +92,30 @@ export class ChannelHub extends DurableObject {
     return this.ctx.getWebSockets(role).length;
   }
 
-  /** Close every active socket on this channel (used on unpair). */
+  /** Close every active socket on this channel (used on unpair) and mark
+   * the hub revoked in durable storage so racing WS upgrades cannot attach. */
   async closeAll(reason = "channel unpaired") {
+    await this.ctx.storage.put("revoked", true);
     const sockets = this.ctx.getWebSockets();
+    const safeReason = typeof reason === "string" ? reason.slice(0, 100) : "";
     for (const ws of sockets) {
       try {
         ws.send(JSON.stringify({ kind: "unpair" }));
       } catch {}
       try {
-        ws.close(1000, reason);
+        ws.close(1000, safeReason);
       } catch {}
     }
     return sockets.length;
   }
 
   async webSocketMessage(ws, message) {
+    if (await this.ctx.storage.get("revoked")) {
+      try {
+        ws.close(1000, "channel unpaired");
+      } catch {}
+      return;
+    }
     if (typeof message !== "string") return;
     if (message.length > MAX_WS_MEDIA_BYTES + 2048) return;
     let msg;
@@ -141,8 +156,13 @@ export class ChannelHub extends DurableObject {
   }
 
   async webSocketClose(ws, code, reason) {
+    const safeCode =
+      code === 1000 || (Number.isInteger(code) && code >= 3000 && code <= 4999)
+        ? code
+        : 1000;
+    const safeReason = typeof reason === "string" ? reason.slice(0, 100) : "";
     try {
-      ws.close(code || 1000, reason || "");
+      ws.close(safeCode, safeReason);
     } catch {}
   }
 

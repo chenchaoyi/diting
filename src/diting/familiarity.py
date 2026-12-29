@@ -559,3 +559,14 @@ class FamiliarityStore:
     def record(self, key: str) -> _Record | None:
         with self._lock:
             return self._records.get(key)
+
+    def classify(
+        self, key: str | None, now: datetime | None = None,
+    ) -> str:
+        """Read-only familiarity tier lookup for ``key`` without mutating counts."""
+        if not isinstance(key, str) or not key:
+            return "unknown"
+        ts = _aware(now) if now is not None else datetime.now(timezone.utc)
+        with self._lock:
+            rec = self._records.get(key)
+            return _classify(rec, ts)

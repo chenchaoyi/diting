@@ -83,7 +83,11 @@ final class BLEScanner: NSObject, CBCentralManagerDelegate {
             emitBLEErrorAndExit("bluetooth powered off", code: 4)
         case .unsupported:
             emitBLEErrorAndExit("bluetooth unsupported on this hardware", code: 5)
-        case .resetting, .unknown:
+        case .resetting:
+            connectedTimer?.cancel()
+            connectedTimer = nil
+            return
+        case .unknown:
             // Transient — wait for the next state update.
             return
         @unknown default:
@@ -191,6 +195,8 @@ final class BLEScanner: NSObject, CBCentralManagerDelegate {
     /// of the user's active Bluetooth links. The list comes back without
     /// a signal reading; the Python panel renders `—` for that column.
     private func startConnectedSnapshotTimer() {
+        connectedTimer?.cancel()
+        connectedTimer = nil
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now(), repeating: 5.0)
         timer.setEventHandler { [weak self] in

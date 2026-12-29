@@ -20,12 +20,24 @@ echo "==> swift build -c release"
 # release tarballs. Release workflow sets this; local dev defaults
 # to native-only for a faster build.
 if [ "${DITING_HELPER_UNIVERSAL:-}" = "1" ]; then
+    readonly BIN_PATH=".build/apple/Products/Release/$BIN_NAME"
+    # SwiftPM does not track `-sectcreate __TEXT __info_plist Info.plist`;
+    # remove the linked binary when Info.plist is newer so it always relinks.
+    if [ -f "$BIN_PATH" ] && [ Info.plist -nt "$BIN_PATH" ]; then
+        rm -f "$BIN_PATH" \
+            ".build/arm64-apple-macosx/release/$BIN_NAME" \
+            ".build/x86_64-apple-macosx/release/$BIN_NAME"
+    fi
     echo "==> universal2 build (arm64 + x86_64)"
     swift build -c release --arch arm64 --arch x86_64 --product "$BIN_NAME"
-    readonly BIN_PATH=".build/apple/Products/Release/$BIN_NAME"
 else
-    swift build -c release --product "$BIN_NAME"
     readonly BIN_PATH=".build/release/$BIN_NAME"
+    if [ -f "$BIN_PATH" ] && [ Info.plist -nt "$BIN_PATH" ]; then
+        rm -f "$BIN_PATH" \
+            ".build/arm64-apple-macosx/release/$BIN_NAME" \
+            ".build/x86_64-apple-macosx/release/$BIN_NAME"
+    fi
+    swift build -c release --product "$BIN_NAME"
 fi
 if [ ! -f "$BIN_PATH" ]; then
     echo "build failed: $BIN_PATH does not exist" >&2
@@ -33,12 +45,18 @@ if [ ! -f "$BIN_PATH" ]; then
 fi
 
 echo "==> assembling $BUNDLE"
-rm -rf "$BUNDLE"
-mkdir -p "$BUNDLE/Contents/MacOS"
-mkdir -p "$BUNDLE/Contents/Resources"
-cp Info.plist "$BUNDLE/Contents/Info.plist"
-cp "$BIN_PATH" "$BUNDLE/Contents/MacOS/$BIN_NAME"
-chmod +x "$BUNDLE/Contents/MacOS/$BIN_NAME"
+STAGE="${BUNDLE}.tmp.$$"
+cleanup_stage() {
+    rm -rf "$STAGE"
+}
+trap cleanup_stage EXIT
+
+rm -rf "$STAGE"
+mkdir -p "$STAGE/Contents/MacOS"
+mkdir -p "$STAGE/Contents/Resources"
+cp Info.plist "$STAGE/Contents/Info.plist"
+cp "$BIN_PATH" "$STAGE/Contents/MacOS/$BIN_NAME"
+chmod +x "$STAGE/Contents/MacOS/$BIN_NAME"
 
 # Pack the AppIcon.iconset PNGs (committed under Resources/) into
 # a single .icns the bundle can advertise via CFBundleIconFile.
@@ -49,7 +67,7 @@ if [ -d Resources/AppIcon.iconset ]; then
     echo "==> iconutil --convert icns"
     iconutil --convert icns \
         Resources/AppIcon.iconset \
-        --output "$BUNDLE/Contents/Resources/AppIcon.icns"
+        --output "$STAGE/Contents/Resources/AppIcon.icns"
 else
     echo "warn: Resources/AppIcon.iconset not found; bundle will use" \
          "the generic .app icon" >&2
@@ -64,7 +82,7 @@ fi
 # different name sources across TCC prompt categories.
 for lproj in Resources/*.lproj; do
     if [ -d "$lproj" ]; then
-        cp -R "$lproj" "$BUNDLE/Contents/Resources/"
+        cp -R "$lproj" "$STAGE/Contents/Resources/"
     fi
 done
 
@@ -72,7 +90,21 @@ echo "==> ad-hoc code signing"
 # Ad-hoc signature is enough for local use; macOS still recognises the
 # bundle as a distinct TCC subject. For distribution, replace `-` with
 # a Developer ID identity.
-codesign --force --deep --sign - "$BUNDLE"
+codesign --force --deep --sign - "$STAGE"
+
+# Atomically swap the signed staging bundle into place so a mid-build failure
+# never leaves a broken or unsigned bundle on disk.
+rm -rf "${BUNDLE}.old"
+if [ -d "$BUNDLE" ]; then
+    mv "$BUNDLE" "${BUNDLE}.old"
+fi
+if ! mv "$STAGE" "$BUNDLE"; then
+    if [ -d "${BUNDLE}.old" ]; then
+        mv "${BUNDLE}.old" "$BUNDLE" || true
+    fi
+    exit 1
+fi
+rm -rf "${BUNDLE}.old"
 
 echo
 echo "Built $(pwd)/$BUNDLE"

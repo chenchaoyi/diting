@@ -98,13 +98,20 @@ def _safe_parse_xml(raw: bytes | str) -> ET.Element | None:
     return _safe_parse_xml_base(raw, max_bytes=_MAX_XML_BYTES)
 
 
-def is_lan_http_url(url: str) -> bool:
-    """Allow HTTP fetches only to private/link-local IPv4 LAN endpoints."""
+def is_lan_http_url(url: str, *, expected_ip: str | None = None) -> bool:
+    """Allow HTTP fetches only to RFC 1918 private IPv4 LAN endpoints.
+
+    Link-local addresses (``169.254.0.0/16``, including cloud IMDS) and URLs
+    with embedded credentials are rejected. When ``expected_ip`` is given, the
+    URL host must match it exactly to prevent cross-host LAN SSRF.
+    """
     try:
         parsed = urllib.parse.urlparse(url)
     except ValueError:
         return False
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if parsed.username is not None or parsed.password is not None:
         return False
     try:
         port = parsed.port
@@ -116,16 +123,25 @@ def is_lan_http_url(url: str) -> bool:
         addr = ipaddress.ip_address(parsed.hostname)
     except ValueError:
         return False
-    return (
+    if not (
         addr.version == 4
+        and addr.is_private
         and not addr.is_loopback
+        and not addr.is_link_local
         and not addr.is_multicast
         and not addr.is_unspecified
-        and (addr.is_private or addr.is_link_local)
-    )
+    ):
+        return False
+    if expected_ip is not None and str(addr) != expected_ip:
+        return False
+    return True
 
 
-def parse_ssdp_igd_location(datagram: bytes | str) -> str | None:
+def parse_ssdp_igd_location(
+    datagram: bytes | str,
+    *,
+    expected_ip: str | None = None,
+) -> str | None:
     """Extract a safe LAN ``LOCATION`` URL from an SSDP M-SEARCH reply."""
     text = (
         datagram.decode("utf-8", errors="replace")
@@ -141,7 +157,7 @@ def parse_ssdp_igd_location(datagram: bytes | str) -> str | None:
         k, v = line.split(":", 1)
         if k.strip().lower() == "location":
             url = v.strip()
-            if is_lan_http_url(url):
+            if is_lan_http_url(url, expected_ip=expected_ip):
                 return url
     return None
 
@@ -149,6 +165,8 @@ def parse_ssdp_igd_location(datagram: bytes | str) -> str | None:
 def parse_igd_control_url(
     xml_bytes: bytes | str,
     base_url: str,
+    *,
+    expected_ip: str | None = None,
 ) -> tuple[str, str] | None:
     """Find ``(service_type, absolute_control_url)`` for WANIPConnection /
     WANPPPConnection in a UPnP IGD device description XML.
@@ -156,6 +174,12 @@ def parse_igd_control_url(
     root = _safe_parse_xml(xml_bytes)
     if root is None:
         return None
+    pin_ip = expected_ip
+    if pin_ip is None:
+        try:
+            pin_ip = urllib.parse.urlparse(base_url).hostname
+        except ValueError:
+            pin_ip = None
     for elem in root.iter():
         if _local_tag(elem.tag) != "service":
             continue
@@ -175,20 +199,23 @@ def parse_igd_control_url(
             )
         ):
             resolved = urllib.parse.urljoin(base_url, ctrl_url)
-            if is_lan_http_url(resolved):
+            if is_lan_http_url(resolved, expected_ip=pin_ip):
                 return (svc_type, resolved)
     return None
 
 
 def build_upnp_port_mapping_soap(service_type: str, index: int) -> bytes:
     """Build a read-only ``GetGenericPortMappingEntry`` SOAP envelope."""
+    from xml.sax.saxutils import quoteattr
+
+    safe_svc = quoteattr(service_type)
     xml = (
         '<?xml version="1.0" encoding="utf-8"?>'
         '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
         's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">'
         "<s:Body>"
-        f'<u:GetGenericPortMappingEntry xmlns:u="{service_type}">'
-        f"<NewPortMappingIndex>{index}</NewPortMappingIndex>"
+        f"<u:GetGenericPortMappingEntry xmlns:u={safe_svc}>"
+        f"<NewPortMappingIndex>{int(index)}</NewPortMappingIndex>"
         "</u:GetGenericPortMappingEntry>"
         "</s:Body>"
         "</s:Envelope>"
@@ -413,7 +440,8 @@ async def probe_upnp_igd(
         def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
             if gateway_ip and addr[0] != gateway_ip:
                 return
-            loc = parse_ssdp_igd_location(data)
+            pin_ip = gateway_ip or addr[0]
+            loc = parse_ssdp_igd_location(data, expected_ip=pin_ip)
             if loc and loc not in locations:
                 locations.append(loc)
 
@@ -461,7 +489,7 @@ async def probe_upnp_igd(
         desc = await _http_exchange(loc, timeout_s=1.2)
         if desc is None or desc[0] != 200:
             continue
-        ctrl = parse_igd_control_url(desc[1], loc)
+        ctrl = parse_igd_control_url(desc[1], loc, expected_ip=gateway_ip)
         if ctrl is None:
             continue
         svc_type, ctrl_url = ctrl

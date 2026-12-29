@@ -24,7 +24,8 @@ export function timingSafeEqual(a, b) {
 
 /** Extract the Bearer token from an Authorization header, or null. */
 export function bearer(request) {
-  const h = request.headers.get("authorization") || "";
-  const m = h.match(/^Bearer\s+(.+)$/i);
-  return m ? m[1] : null;
+  const h = (request.headers.get("authorization") || "").trim();
+  const m = h.match(/^Bearer\s+(\S+)$/i);
+  if (!m || m[1].length > 512) return null;
+  return m[1];
 }

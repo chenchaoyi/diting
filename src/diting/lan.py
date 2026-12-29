@@ -34,6 +34,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
+from collections import deque
 from datetime import datetime, timezone
 
 from typing import TYPE_CHECKING, Any
@@ -808,7 +809,7 @@ class LANInventoryPoller:
         # LANHostDHCPRotationEvent) accumulated during each sweep.
         # Drained via ``drain_transitions()`` so `events()` stays
         # mono-typed (snapshots only) and existing tests keep working.
-        self._pending_transitions: list[Any] = []
+        self._pending_transitions: deque[Any] = deque(maxlen=2000)
         self._sweep_wakeup: asyncio.Event | None = None
         # Three-tier OUI registry. None until the first sweep loads it;
         # subsequent sweeps reuse the same dicts. The tuple shape is
@@ -830,8 +831,8 @@ class LANInventoryPoller:
     def drain_transitions(self) -> list[Any]:
         """Pop transition events accumulated during recent sweep
         ticks. Consumer calls this after each `LANInventoryUpdate`."""
-        out = self._pending_transitions
-        self._pending_transitions = []
+        out = list(self._pending_transitions)
+        self._pending_transitions.clear()
         return out
 
     async def events(self) -> AsyncIterator[LANInventoryUpdate]:

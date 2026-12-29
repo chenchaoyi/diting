@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+from collections import deque
 import json
 import os
 import re
@@ -2480,7 +2481,7 @@ class BLEPoller:
         # after receiving each `BLEScanUpdate` to pull them — keeps
         # `events()` mono-typed (snapshots only) so existing tests /
         # consumers don't have to filter the iterator.
-        self._pending_transitions: list[Any] = []
+        self._pending_transitions: deque[Any] = deque(maxlen=2000)
         # Wall-clock of the poller's first transition tick, anchored
         # lazily from the first snapshot's `now`. Seens within
         # `_LAUNCH_WARMUP_S` of it carry `at_launch=True`.
@@ -2499,8 +2500,8 @@ class BLEPoller:
         `BLEDeviceLeftEvent` for routing to the EventRing + JSONL
         log. Returning a list (not an iterator) makes the contract
         explicit: each call empties the queue."""
-        out = self._pending_transitions
-        self._pending_transitions = []
+        out = list(self._pending_transitions)
+        self._pending_transitions.clear()
         return out
 
     async def events(self) -> AsyncIterator[BLEScanUpdate]:

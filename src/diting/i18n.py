@@ -777,6 +777,7 @@ _ZH: dict[str, str] = {
     "Current link  ": "当前连接  ",
     "weak signal {dbm} dBm": "信号弱 {dbm} dBm",
     "fair signal {dbm} dBm": "信号一般 {dbm} dBm",
+    "usable signal {dbm} dBm": "信号可用 {dbm} dBm",
     "SNR {db} dB": "SNR {db} dB",
     "stronger same-name AP nearby: +{delta} dB ({label})":
         "附近有同名 AP 信号更强：+{delta} dB ({label})",
@@ -1564,6 +1565,9 @@ _ZH: dict[str, str] = {
     "access denied — grant Camera in System Settings":
         "权限被拒 —— 请在「系统设置 → 隐私与安全性 → 摄像头」中授权",
     "companion muted (--no-companion)": "桌面联动已静音（--no-companion）",
+    "LAN scanner starting…": "局域网扫描器正在启动…",
+    "Querying Bonjour services…": "正在查询 Bonjour 服务…",
+    "Bonjour browser starting…": "Bonjour 发现服务正在启动…",
     "Press u again to confirm unpair · Esc cancels":
         "再按一次 u 确认解除配对 · Esc 取消",
     "Press r again to confirm re-pair · Esc cancels":

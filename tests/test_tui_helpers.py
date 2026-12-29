@@ -263,15 +263,15 @@ def test_channel_hint_explains_channel_absent_from_scan_list():
 
 
 def test_health_line_explains_weak_signal_and_better_ap():
-    conn = _conn(bssid="aa:aa:aa:aa:aa:01", ssid="office", rssi=-75)
+    conn = _conn(bssid="aa:aa:aa:aa:aa:01", ssid="office", rssi=-76)
     rows = [
-        _scan("aa:aa:aa:aa:aa:01", ssid="office", rssi=-75),
+        _scan("aa:aa:aa:aa:aa:01", ssid="office", rssi=-76),
         _scan("aa:aa:aa:aa:aa:02", ssid="office", rssi=-50, channel=44),
     ]
     text = _health_line(rows, conn).plain
-    assert "weak signal -75 dBm" in text
-    assert "SNR 19 dB" in text
-    assert "stronger same-name AP nearby: +25 dB" in text
+    assert "weak signal -76 dBm" in text
+    assert "SNR 18 dB" in text
+    assert "stronger same-name AP nearby: +26 dB" in text
     assert "press c to re-roam" in text
 
 
