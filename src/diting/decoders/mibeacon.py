@@ -27,6 +27,9 @@ from . import register
 _MIBEACON_UUID = "FE95"
 _FC_ENCRYPTED = 0x0008
 _FC_MAC_INCLUDED = 0x0010
+_FC_CAPABILITY_INCLUDED = 0x0020
+_FC_OBJECT_INCLUDED = 0x0040
+_CAP_IO_INCLUDED = 0x20
 
 # Curated high-frequency Xiaomi / Mijia / Qingping / Aqara / Yeelight / Huami
 # MiBeacon 16-bit Product IDs.
@@ -132,4 +135,51 @@ def decode(d: BLEDevice) -> dict[str, Any] | None:
     if (fc & _FC_MAC_INCLUDED) and len(b) >= 11:
         mac = b[5:11][::-1]
         out["mibeacon.mac"] = ":".join(f"{x:02x}" for x in mac)
+    # Decode plaintext MiBeacon object payloads when present and unencrypted.
+    if not encrypted and (fc & _FC_OBJECT_INCLUDED):
+        pos = 5
+        if fc & _FC_MAC_INCLUDED:
+            pos += 6
+        if fc & _FC_CAPABILITY_INCLUDED:
+            if pos < len(b):
+                cap = b[pos]
+                pos += 1
+                if (cap & _CAP_IO_INCLUDED) and pos + 2 <= len(b):
+                    pos += 2
+        while pos + 3 <= len(b):
+            obj_id = int.from_bytes(b[pos : pos + 2], "little")
+            obj_len = b[pos + 2]
+            val_start = pos + 3
+            val_end = val_start + obj_len
+            if val_end > len(b) or obj_len == 0:
+                break
+            val = b[val_start:val_end]
+            if obj_id == 0x1004 and obj_len == 2:
+                out["mibeacon.temperature_c"] = round(
+                    int.from_bytes(val, "little", signed=True) / 10.0, 1
+                )
+            elif obj_id == 0x1006 and obj_len == 2:
+                out["mibeacon.humidity_pct"] = round(
+                    int.from_bytes(val, "little") / 10.0, 1
+                )
+            elif obj_id == 0x100D and obj_len == 4:
+                out["mibeacon.temperature_c"] = round(
+                    int.from_bytes(val[0:2], "little", signed=True) / 10.0, 1
+                )
+                out["mibeacon.humidity_pct"] = round(
+                    int.from_bytes(val[2:4], "little") / 10.0, 1
+                )
+            elif obj_id == 0x100A and obj_len == 1:
+                out["mibeacon.battery_pct"] = val[0]
+            elif obj_id == 0x1007 and obj_len == 3:
+                out["mibeacon.illuminance_lux"] = int.from_bytes(val, "little")
+            elif obj_id == 0x1008 and obj_len == 1:
+                out["mibeacon.moisture_pct"] = val[0]
+            elif obj_id == 0x1009 and obj_len == 2:
+                out["mibeacon.conductivity_us_cm"] = int.from_bytes(val, "little")
+            elif obj_id in (0x000F, 0x1017) and obj_len >= 1:
+                out["mibeacon.motion"] = bool(val[0])
+            elif obj_id == 0x1019 and obj_len == 1:
+                out["mibeacon.door_open"] = val[0] == 0
+            pos = val_end
     return out

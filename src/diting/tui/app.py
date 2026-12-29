@@ -517,6 +517,7 @@ class DitingApp(App):
         # selection inspects the strongest-signal advertising row as a
         # convenience default.
         self._ble_selected_id: str | None = None
+        self._ble_sort_mode: str = "rssi"
         # Selection cursor for the Wi-Fi scan list. Keyed by the value
         # _scan_row_key() returns (lowercase-stripped BSSID, falling back
         # to ssid#channel when BSSID is TCC-redacted). Same tracking
@@ -1445,6 +1446,7 @@ class DitingApp(App):
                 # sessions in busy environments.
                 self._ble_history.expire(snap_ids)
                 self._refresh_ble_panel()
+                self._sync_open_detail_modal()
         except Exception:
             # Don't let a poller hiccup tear down the whole TUI.
             pass
@@ -1677,21 +1679,56 @@ class DitingApp(App):
         if self._view_mode == "lan":
             self._refresh_environment_panel()
 
+    def _ble_sorted_advertising(self) -> list[BLEDevice]:
+        devs = list(self._latest_ble)
+        mode = getattr(self, "_ble_sort_mode", "rssi")
+        if mode == "seen":
+            devs.sort(
+                key=lambda d: (
+                    d.last_seen,
+                    d.rssi_smooth if d.rssi_smooth is not None else (d.rssi_dbm or -200),
+                ),
+                reverse=True,
+            )
+        elif mode == "vendor":
+            devs.sort(
+                key=lambda d: (
+                    0 if d.vendor else 1,
+                    (d.vendor or "").lower(),
+                    -(d.rssi_smooth if d.rssi_smooth is not None else (d.rssi_dbm or -200)),
+                ),
+            )
+        elif mode == "name":
+            devs.sort(
+                key=lambda d: (
+                    0 if (d.name or d.type or d.device_class) else 1,
+                    (d.name or d.type or d.device_class or "").lower(),
+                    -(d.rssi_smooth if d.rssi_smooth is not None else (d.rssi_dbm or -200)),
+                ),
+            )
+        return devs
+
     def _refresh_ble_panel(self) -> None:
         try:
             panel = self.query_one("#ble", BLEPanel)
         except Exception:
             return
+        ordered_adv = self._ble_sorted_advertising()
         if self._ble_selected_id is not None:
-            if self._ble_selected_id not in self._ble_ordered_ids():
+            valid_ids = (
+                {d.identifier for d in self._latest_ble_connected}
+                | {d.identifier for d in ordered_adv}
+            )
+            if self._ble_selected_id not in valid_ids:
                 self._ble_selected_id = None
         if not panel.display:
             return
         panel.update_devices(
-            self._latest_ble,
+            ordered_adv,
             self._latest_ble_connected,
             self._ble_permission_state,
             selected_id=self._ble_selected_id,
+            sort_mode=getattr(self, "_ble_sort_mode", "rssi"),
         )
         if self._view_mode == "ble":
             self._refresh_environment_panel()
@@ -1776,23 +1813,30 @@ class DitingApp(App):
         self.sub_title = self._build_subtitle()
 
     def action_rescan(self) -> None:
-        self._poller.force_rescan()
-        # When the user is on the LAN view, `r` also triggers an
-        # immediate LAN re-sweep so the panel updates faster than the
-        # 60 s cadence.
         if self._view_mode == "lan" and self._lan_inventory_poller is not None:
             self._lan_inventory_poller.force_now()
             self.notify(t("Sweeping LAN…"))
-        elif self._view_mode == "wifi":
+            return
+        if self._view_mode == "ble":
+            self._refresh_ble_panel()
+            self.notify(t("Refreshing BLE list…"))
+            return
+        self._poller.force_rescan()
+        if self._view_mode == "wifi":
             self.notify(t("Rescanning Wi-Fi…"))
 
     def action_cycle_sort(self) -> None:
         # The `s` key cycles a per-view sort mode. Wi-Fi flips between
-        # `signal` and `ap` clustering; Bonjour flips between the
-        # default `service`-row mode and `by-host` mode that folds a
-        # host's multiple advertised services into one row's services
-        # column. BLE and LAN have no sort cycle; pressing `s` there is
-        # a no-op and never mutates Wi-Fi sort in the background.
+        # `signal` and `ap` clustering; BLE cycles `rssi → seen → vendor → name`;
+        # Bonjour flips between `service` and `by-host`; LAN is a no-op.
+        if self._view_mode == "ble":
+            order = ("rssi", "seen", "vendor", "name")
+            cur = getattr(self, "_ble_sort_mode", "rssi")
+            nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "rssi"
+            self._ble_sort_mode = nxt
+            self._refresh_ble_panel()
+            self.notify(t("BLE sort: {mode}", mode=t(nxt)))
+            return
         if self._view_mode == "mdns":
             self._bonjour_sort_mode = (
                 "by-host" if self._bonjour_sort_mode == "service"
@@ -1936,7 +1980,7 @@ class DitingApp(App):
                 return False
         if action == "reroam" and self._view_mode != "wifi":
             return False
-        if action == "cycle_sort" and self._view_mode not in ("wifi", "mdns"):
+        if action == "cycle_sort" and self._view_mode not in ("wifi", "ble", "mdns"):
             return False
         if action == "unzoom" and self.screen.maximized is None:
             return False
@@ -1974,12 +2018,11 @@ class DitingApp(App):
         """The full identifier order rendered in the BLE panel right now.
 
         Connected peripherals first (matching the panel layout), then
-        advertising rows in their RSSI-sorted order. Both lists are
-        owned by the poller, the App caches the latest snapshot.
+        advertising rows in the active BLE sort order.
         """
         return (
             [d.identifier for d in self._latest_ble_connected]
-            + [d.identifier for d in self._latest_ble]
+            + [d.identifier for d in self._ble_sorted_advertising()]
         )
 
     def _ble_lookup(self, ident: str) -> BLEDevice | None:

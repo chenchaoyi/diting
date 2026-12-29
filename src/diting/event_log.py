@@ -874,6 +874,11 @@ class EventLogger:
     def _stable_id(self, key: str | None) -> str | None:
         if self._familiarity is None or not key:
             return None
+        # Coarse vendor-group keys (`ble:vg:<vendor>`) collapse all payload-less
+        # devices from a manufacturer for familiarity recurrence, NOT per-device
+        # identity — never emit `stable_id` from them.
+        if key.startswith("ble:vg:"):
+            return None
         return self._familiarity.stable_id_for(key)
 
     def _classify_seen(self, key: str | None, kind: str, now: datetime) -> str | None:

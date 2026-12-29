@@ -566,31 +566,19 @@ def _ble_categories_line(devices: list[BLEDevice]) -> Text:
     counts: Counter[str] = Counter()
     no_category = 0
     for d in devices:
-        # Each device may advertise multiple service UUIDs across
-        # categories; collapse to a set so a single Apple Watch
-        # appearing under both Heart Rate and HID counts once per
-        # bucket, never twice in the same one.
-        # ``category_only=True`` keeps vendor names from the SIG
-        # member-UUID layer (FDAA → "Xiaomi Inc.") OUT of this
-        # count — the row is a device-class breakdown, not a
-        # vendor breakdown (the latter is a separate diagnostic
-        # row right above). Without the strict flag, FDxx-bearing
-        # rows would surface as "Xiaomi Inc. 2" alongside real
-        # categories like "Audio" and "iBeacon".
+        # When a high-level class or type is known, count the device ONCE under
+        # its single primary bucket so e.g. `type="Amazfit / Zepp"` +
+        # `device_class="Wearable"` never double-counts. Only fall back to
+        # service-UUID categories when both `device_class` and `type` are absent.
+        primary_cat: str | None = d.device_class or d.type
+        if primary_cat:
+            counts[primary_cat] += 1
+            continue
         cats: set[str] = set()
         for s in d.services:
             cat = service_category(s, category_only=True)
             if cat:
                 cats.add(cat)
-        # Schema-3 deep-ID labels (iBeacon, AirTag, Eddystone-URL, …)
-        # contribute to the same bucket alongside service categories
-        # so the user sees a single "what's around me" breakdown.
-        # device_class is also surfaced — an iPhone among the rotating
-        # privacy beacons is informative.
-        if d.type:
-            cats.add(d.type)
-        if d.device_class:
-            cats.add(d.device_class)
         if cats:
             for c in cats:
                 counts[c] += 1
@@ -599,12 +587,6 @@ def _ble_categories_line(devices: list[BLEDevice]) -> Text:
     line = Text()
     line.append(t("Categories  "), style="bold dim")
     common = counts.most_common(5)
-    # Pass each category through t() so 'Audio' becomes '音频' in zh
-    # while 'iBeacon' stays English — matches the established service
-    # category translation policy.
-    # Count-first format ("8 iPhone") not name-first ("iPhone 8") to
-    # avoid reading like a model number ("iPhone 8") in either UI
-    # language, and to match the trailing `{n} other` pattern below.
     parts: list[str] = [f"{n} {t(c)}" for c, n in common]
     if no_category:
         parts.append(t("{n} other", n=no_category))
@@ -646,14 +628,16 @@ def _ble_closest_line(devices: list[BLEDevice]) -> Text:
     if not devices:
         line.append(t("(none)"), style="dim")
         return line
-    # Strongest RSSI = nearest. Devices with no RSSI reading sink to
-    # the bottom (-200 sentinel) so the labelled row is always one
-    # we have signal data for.
+    # Strongest smoothed RSSI = nearest, matching the BLE list's sort key so
+    # Diagnostics `Closest` always agrees with Row #1.
     closest = max(
         devices,
-        key=lambda d: d.rssi_dbm if d.rssi_dbm is not None else -200,
+        key=lambda d: (
+            d.rssi_smooth if d.rssi_smooth is not None
+            else (d.rssi_dbm if d.rssi_dbm is not None else -200)
+        ),
     )
-    rssi = closest.rssi_dbm
+    rssi = closest.rssi_smooth if closest.rssi_smooth is not None else closest.rssi_dbm
     vendor_disp = _short_vendor(closest.vendor) if closest.vendor else None
     primary = (
         closest.name
@@ -1280,7 +1264,14 @@ def _ble_connected_row_line(d: BLEDevice) -> Text:
         name_text = t("(unknown)")
         name_style = "dim italic"
     label_text = _ble_label_summary(d)
-    id_short = d.identifier[:8]
+    # Connected IOBluetoothDevice identifiers are BT MACs (`aa-bb-cc-dd-ee-ff`);
+    # slicing the first 8 chars shows only the OUI prefix (identical across
+    # same-brand peripherals). Show the trailing 8 chars (`dd-ee-ff`) for MACs.
+    id_short = (
+        d.identifier[-8:]
+        if len(d.identifier) == 17 and d.identifier.count("-") == 5
+        else d.identifier[:8]
+    )
     dash = "—"
 
     line = Text()

@@ -169,6 +169,10 @@ class BLEHistory:
         if buf is None:
             buf = self._deque(maxlen=self._maxlen)
             self._samples[identifier] = buf
+        elif buf and buf[-1][0] == ts:
+            # Skip duplicate stale snapshot timestamps so idle devices do not
+            # fill the sparkline with flat synthetic copies every 2 s.
+            return
         buf.append((ts, rssi_dbm))
 
     def get(self, identifier: str) -> list[tuple[datetime, int]]:
@@ -250,6 +254,9 @@ def is_silent_device(d: BLEDevice) -> bool:
         d.vendor is None
         and d.vendor_id is None
         and not d.services
+        and not d.service_data
+        and not d.solicited_service_uuids
+        and not d.overflow_service_uuids
         and not d.name
         and not d.type
         and not d.device_class
@@ -369,7 +376,7 @@ _SERVICE_CATEGORY: dict[str, str] = {
     "110E": "Audio",
     "110F": "Audio",
     "111E": "Audio",
-    "FE9F": "Find My",
+    "FE9F": "Google Nearby",
     "FD5A": "Find My",
     "FD44": "Find My",
 }
@@ -500,15 +507,18 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     (r"^Soundcore\b", "Anker (Soundcore)"),
     # Wearables / fitness
     (r"^Mi (Smart )?Band\b", "Xiaomi"),
+    (r"^Xiaomi Smart Band\b", "Xiaomi"),
+    (r"^Xiaomi (Buds|Watch|Pad)\b", "Xiaomi"),
     (r"^Mi Watch\b", "Xiaomi"),
-    (r"^Redmi (Watch|Buds)\b", "Xiaomi (Redmi)"),
+    (r"^Redmi (Watch|Buds|Note|K\d)\b", "Xiaomi (Redmi)"),
+    (r"^POCO\b", "Xiaomi (POCO)"),
     (r"^Polar\b", "Polar Electro Oy"),
     (r"^H10\b", "Polar Electro Oy"),
     (r"^Fitbit\b", "Google (Fitbit)"),
+    (r"^(Charge|Inspire|Sense|Luxe|Versa)\b", "Google (Fitbit)"),
     (r"^Garmin\b", "Garmin"),
     (r"^OURA\b", "Oura"),
     (r"^(Forerunner|Venu|Fenix|Epix|Instinct)\b", "Garmin"),
-    (r"^Versa\b", "Google (Fitbit)"),
     # Phones / tablets / Macs that surface a useful name (anchored prefix or
     # trailing model word so "AAAAiPhone" / "ccy MBP2024 M4 Office" match
     # without firing on arbitrary prose like "My iPhone is great").
@@ -527,16 +537,19 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     (r"\bApple TV\b", "Apple, Inc."),
     (r"\bAirPort\b", "Apple, Inc."),
     (r"\bHomePod\b", "Apple, Inc."),
-    (r"^HUAWEI\b", "Huawei"),
+    (r"\bApple Pencil\b", "Apple, Inc."),
+    (r"^HUAWEI\b|^FreeBuds\b", "Huawei"),
     (r"^Honor\b", "Honor"),
     (r"^OPPO\b", "OPPO"),
     (r"^OnePlus\b", "OnePlus"),
     (r"^vivo\b", "vivo"),
     (r"^realme\b", "realme"),
+    # Gaming / peripherals
+    (r"^Xbox\b", "Microsoft"),
+    (r"^DualSense\b", "Sony"),
+    (r"^Razer\b", "Razer"),
     # Charging accessories
     (r"^MOMAX\b", "MOMAX"),
-    (r"^Anker\b", "Anker"),
-    (r"^UGREEN\b", "UGREEN"),
     (r"^Belkin\b", "Belkin"),
     # Printers
     (r"^HP-\w", "HP"),
@@ -547,7 +560,6 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
     # Misc smart-home / IoT brands
     (r"^Tile\b", "Tile, Inc."),
     (r"^Chipolo\b", "Chipolo"),
-    (r"^Tracker\b", None),  # too generic; placeholder for future curation
     (r"^Yeelight\b", "Xiaomi (Yeelight)"),
     (r"^Aqara\b", "Aqara (Lumi)"),
     (r"^Mijia\b", "Xiaomi (Mijia)"),
@@ -589,12 +601,15 @@ _NAME_PATTERN_VENDORS: tuple[tuple[str, str], ...] = (
 
 
 _NAME_DEVICE_CLASSES: tuple[tuple[str, str], ...] = (
-    (r"\bMagic Keyboard\b|\bKeyboard\b|^Keychron\b|^NuPhy\b|^HHKB\b", "Keyboard"),
+    (r"\bMagic Keyboard\b|\bKeyboard\b|^Keychron\b|^NuPhy\b|^HHKB\b|^MX Keys\b", "Keyboard"),
     (r"\bTrackpad\b", "Trackpad"),
-    (r"\bMagic Mouse\b|^MX (?:Master|Anywhere|Vertical|Ergo)\b", "Mouse"),
-    (r"\b(?:HUAWEI|HONOR|Mi(?: Smart)?)\s+Band\b", "Fitness Band"),
+    (r"\bMagic Mouse\b|^MX (?:Master|Anywhere|Vertical|Ergo)\b|\bMouse\b", "Mouse"),
+    (r"\bApple Pencil\b", "Peripheral"),
+    (r"^Xbox\b|\bDualSense\b", "Gaming"),
+    (r"\b(?:HUAWEI|HONOR|Mi(?: Smart)?|Xiaomi Smart)\s+Band\b", "Fitness Band"),
+    (r"\b(?:HUAWEI|HONOR|Xiaomi(?: Smart)?|Mi)\s+Watch\b", "Wearable"),
     (r"\bMacBook\b|\bMBP\d*\b|的Mac\b|\biMac\b|\bMac (?:mini|Studio|Pro)\b", "Mac"),
-    (r"^Bowie\b|^EDIFIER\b|\bBuds\b|\bAirPods\b", "Audio"),
+    (r"^Bowie\b|^EDIFIER\b|\bBuds\b|\bAirPods\b|\bFreeBuds\b|\bEarbuds\b", "Audio"),
     (r"^Printer[_\d]", "Printer"),
 )
 
@@ -710,6 +725,10 @@ _LONG_MEMBER_UUIDS: dict[str, str] = {
     "96CC203E506846AD9F56F11C86A42E4C": "Sony Corporation",
     # Espressif BluFi / Provisioning
     "021A900403824AEAFFF06625E5E20000": "Espressif Inc.",
+    # Fitbit
+    "ADABFB006E7D4601BDA2BFFAA68956BA": "Google (Fitbit)",
+    # Nordic Semiconductor DFU
+    "8EC90001F3154F609FB8838830DAEA50": "Nordic Semiconductor ASA",
 }
 
 
@@ -882,6 +901,9 @@ def service_category(
     hit = member.get(short)
     if hit is not None:
         return hit
+    hit = _LONG_MEMBER_UUIDS.get(short)
+    if hit is not None:
+        return hit
     return short
 
 
@@ -953,6 +975,9 @@ _APPLE_CONTINUITY_TYPE: dict[int, str] = {
 _MS_CDP_TYPE: dict[int, str] = {
     0x01: "MS device beacon",
     0x03: "Swift Pair",
+    0x05: "Swift Pair",
+    0x06: "Swift Pair",
+    0x08: "Swift Pair",
 }
 
 
@@ -961,6 +986,8 @@ _EDDYSTONE_FRAME_TYPE: dict[int, str] = {
     0x10: "Eddystone-URL",
     0x20: "Eddystone-TLM",
     0x30: "Eddystone-EID",
+    0x40: "Google Find My tracker",
+    0x41: "Google Find My tracker",
 }
 
 
@@ -1079,22 +1106,46 @@ def detect_advertisement(obj: dict[str, Any]) -> tuple[str | None, str | None]:
             return "Aruba beacon", "Access Point"
         if company_id == 0x0087:  # Garmin International, Inc.
             return "Garmin wearable", "Wearable"
+        if company_id == 0x0157:  # Anhui Huami Information Technology Co., Ltd.
+            return "Amazfit / Zepp", "Wearable"
         if company_id == 0x012D:  # Sony Corporation
             return "Sony audio", "Audio"
+        if company_id == 0x009E:  # Bose Corporation
+            return "Bose audio", "Audio"
+        if company_id == 0x0057:  # Harman International (JBL / Harman Kardon)
+            return "JBL audio", "Audio"
+        if company_id == 0x0067:  # GN Audio (Jabra)
+            return "Jabra audio", "Audio"
+        if company_id in (0x0494, 0x0BA3):  # Sennheiser / Sonova
+            return "Sennheiser audio", "Audio"
         if company_id == 0x065A:  # Marshall Group AB
             return "Marshall audio", "Audio"
+        if company_id == 0x027D:  # Huawei Technologies Co., Ltd.
+            return "Huawei Nearby", None
+        if company_id == 0x09C6:  # Honor Device Co., Ltd.
+            return "Honor Nearby", None
         if company_id == 0x079A:  # GuangDong Oppo Mobile Telecommunications Corp.
             return "OPPO Nearby", None
+        if company_id == 0x0969:  # Woan Technology (SwitchBot)
+            return "SwitchBot", "Smart Home"
+        if company_id == 0x0B27:  # Lumi United Technology (Aqara)
+            return "Aqara smart home", "Smart Home"
+        if company_id == 0x07D0:  # Tuya Global Inc.
+            return "Tuya smart home", "Smart Home"
 
     # 2. Service-UUID & service-data detections.
     if "FEAA" in services:
         return _eddystone_subtype(obj), None
-    if "FEED" in services or "FEEC" in services:
+    if "FEED" in services or "FEEC" in services or "FD84" in services:
         return "Tile", None
+    if "FE33" in services or "FE65" in services:
+        return "Chipolo", "Tracker"
     if "FD5A" in services or "FD44" in services:
         return "Find My target", None
-    if "FDEE" in services:
+    if "FDEE" in services or "FD21" in services or "FD22" in services:
         return "Huawei Nearby", None
+    if "FCF7" in services or "FCF8" in services:
+        return "Honor Nearby", None
     if "FE95" in services:
         from .decoders.mibeacon import mibeacon_model_from_service_data
 
@@ -1116,15 +1167,38 @@ def detect_advertisement(obj: dict[str, Any]) -> tuple[str | None, str | None]:
         "5A310100000000000000000000000000" in services
         or "5A310200000000000000000000000000" in services
         or "5A310300000000000000000000000000" in services
+        or "FEE0" in services
+        or "FEE1" in services
     ):
         return "Amazfit / Zepp", "Wearable"
-    if "FEBE" in services or "FDD2" in services:
+    if "FE1F" in services:
+        return "Garmin wearable", "Wearable"
+    if "ADABFB006E7D4601BDA2BFFAA68956BA" in services:
+        return "Fitbit wearable", "Wearable"
+    if (
+        "FEBE" in services
+        or "FDD2" in services
+        or "FC8F" in services
+        or "FE21" in services
+    ):
         return "Bose audio", "Audio"
+    if (
+        "FDDF" in services
+        or "FC39" in services
+        or "FC69" in services
+        or "FC7E" in services
+    ):
+        return "JBL audio", "Audio"
     if "FCCD" in services:
         return "Marshall audio", "Audio"
-    if "FD2A" in services or "96CC203E506846AD9F56F11C86A42E4C" in services:
+    if (
+        "FD2A" in services
+        or "FD82" in services
+        or "FCE1" in services
+        or "96CC203E506846AD9F56F11C86A42E4C" in services
+    ):
         return "Sony audio", "Audio"
-    if "FDCE" in services:
+    if "FDCE" in services or "FCFE" in services:
         return "Sennheiser audio", "Audio"
     if "FE2C" in services:
         from .decoders.fast_pair import fast_pair_model_from_service_data
@@ -1135,8 +1209,12 @@ def detect_advertisement(obj: dict[str, Any]) -> tuple[str | None, str | None]:
         return "Matter device", None
     if "FCD2" in services:
         return "BTHome sensor", None
-    if "FD3D" in services:
+    if "FD3D" in services or "CBA20D00224D11E69FB80002A5D5C51B" in services:
         return "SwitchBot", None
+    if "FCB9" in services:
+        return "Aqara smart home", "Smart Home"
+    if "FD50" in services:
+        return "Tuya smart home", "Smart Home"
     if "FDCD" in services:
         return "Qingping sensor", None
     if "FD6F" in services:
@@ -1151,6 +1229,220 @@ def detect_advertisement(obj: dict[str, Any]) -> tuple[str | None, str | None]:
         return "LE Audio", None
 
     return None, None
+
+
+# ---------- multi-packet merge & classification helpers ----------
+
+_GENERIC_BLE_TYPES: frozenset[str] = frozenset({
+    "Apple Continuity",
+    "Apple Proximity",
+    "Find My target",
+    "MS device beacon",
+    "Swift Pair",
+    "Eddystone",
+    "Xiaomi HyperOS",
+    "Xiaomi MiBeacon",
+    "Google Fast Pair",
+    "Huawei Nearby",
+    "Honor Nearby",
+    "OPPO Nearby",
+    "Samsung Continuity",
+})
+
+_COARSE_MODEL_BLE_TYPES: frozenset[str] = frozenset({
+    "AirPods",
+    "Bose audio",
+    "Sony audio",
+    "JBL audio",
+    "Jabra audio",
+    "Marshall audio",
+    "Sennheiser audio",
+    "Garmin wearable",
+    "Fitbit wearable",
+    "Amazfit / Zepp",
+    "Aqara smart home",
+    "Tuya smart home",
+    "Aruba beacon",
+})
+
+_GOVEE_NAME_RE = re.compile(r"^(?:Govee|GVH\d)", re.IGNORECASE)
+
+
+def _merge_unique_uuids(
+    prior_uuids: tuple[str, ...],
+    new_uuids: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Union two UUID tuples preserving first-seen order without duplicates."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for s in (*prior_uuids, *new_uuids):
+        key = _normalize_uuid(s)
+        if key not in seen:
+            seen.add(key)
+            out.append(s)
+    return tuple(out)
+
+
+def _merge_service_data(
+    prior_sd: tuple[tuple[str, str], ...],
+    new_sd: tuple[tuple[str, str], ...],
+) -> tuple[tuple[str, str], ...]:
+    """Dict-merge service_data tuples by normalized UUID key (latest value wins)."""
+    if not prior_sd:
+        return new_sd
+    if not new_sd:
+        return prior_sd
+    merged: dict[str, tuple[str, str]] = {}
+    for k, v in prior_sd:
+        merged[_normalize_uuid(k)] = (k, v)
+    for k, v in new_sd:
+        merged[_normalize_uuid(k)] = (k, v)
+    return tuple(merged.values())
+
+
+def _pick_better_name(prior_name: str | None, new_name: str | None) -> str | None:
+    """Keep Complete Local Name over truncated Shortened Local Name, and real
+    names over ephemeral Base64 rotating tokens."""
+    if not new_name:
+        return prior_name
+    if not prior_name or prior_name == new_name:
+        return new_name
+    prior_eph = is_ephemeral_token_name(prior_name)
+    new_eph = is_ephemeral_token_name(new_name)
+    if new_eph and not prior_eph:
+        return prior_name
+    if prior_eph and not new_eph:
+        return new_name
+    # Preserve Complete Local Name when a later ADV_IND carries its shortened prefix.
+    if len(new_name) < len(prior_name) and prior_name.lower().startswith(new_name.lower()):
+        return prior_name
+    return new_name
+
+
+def _type_specificity_rank(dev_type: str | None) -> int:
+    """Rank BLE device type specificity so generic frames never downgrade a
+    resolved hardware model across alternating packets or merged rows."""
+    if not dev_type:
+        return 0
+    if dev_type in _GENERIC_BLE_TYPES:
+        return 1
+    if dev_type in _COARSE_MODEL_BLE_TYPES:
+        return 2
+    return 3
+
+
+def _pick_more_specific_type(
+    prior_type: str | None,
+    new_type: str | None,
+) -> str | None:
+    if not new_type:
+        return prior_type
+    if not prior_type:
+        return new_type
+    if _type_specificity_rank(new_type) < _type_specificity_rank(prior_type):
+        return prior_type
+    return new_type
+
+
+def _infer_device_class_from_type(dev_type: str | None) -> str | None:
+    """Derive a coarse UI/analytics `device_class` from a resolved BLE `type`."""
+    if not dev_type:
+        return None
+    low = dev_type.lower()
+    if (
+        low.startswith(("airpods", "beats", "powerbeats"))
+        or low.endswith(" audio")
+        or low == "le audio"
+    ):
+        return "Audio"
+    if low in ("airtag", "smarttag", "tile", "chipolo", "google find my tracker"):
+        return "Tracker"
+    if low in ("windows desktop", "windows laptop", "surface hub", "linux"):
+        return "Computer"
+    if low == "xbox":
+        return "Gaming"
+    if low in ("windows phone", "apple iphone", "android"):
+        return "Phone"
+    if low == "apple ipad":
+        return "Tablet"
+    if low == "windows iot":
+        return "IoT"
+    if low == "hid peripheral":
+        return "Peripheral"
+    if low in ("heart rate monitor", "fitness machine", "amazfit / zepp") or low.endswith(" wearable"):
+        return "Wearable"
+    if (
+        low in ("bthome sensor", "qingping sensor")
+        or "thermometer" in low
+        or "mi flora" in low
+        or "temp & humidity" in low
+        or "air monitor" in low
+    ):
+        return "Sensor"
+    if (
+        low in ("matter device", "switchbot", "homekit")
+        or low.endswith(" smart home")
+        or "door lock" in low
+        or "night light" in low
+        or "lamp" in low
+        or "kettle" in low
+    ):
+        return "Smart Home"
+    if low in ("aruba ap beacon", "aruba beacon"):
+        return "Access Point"
+    return None
+
+
+def _enrich_ble_classification(
+    detect_type: str | None,
+    detect_dc: str | None,
+    *,
+    vendor_id: int | None,
+    manufacturer_hex: str | None,
+    name: str | None,
+) -> tuple[str | None, str | None]:
+    """Promote decoded Microsoft CDP / Swift Pair hardware types and fill
+    missing `device_class` without altering `detect_advertisement()` golden vectors."""
+    if vendor_id == _COMPANY_MICROSOFT and manufacturer_hex:
+        try:
+            blob = bytes.fromhex(manufacturer_hex)
+        except ValueError:
+            blob = b""
+        if len(blob) >= 4:
+            sub = blob[2]
+            if sub == 0x01 and (detect_type is None or detect_type == "MS device beacon"):
+                from .decoders.microsoft_cdp import _CDP_DEVICE_TYPES
+
+                dt_name = _CDP_DEVICE_TYPES.get(blob[3])
+                if dt_name:
+                    detect_type = dt_name
+            elif sub in (0x03, 0x05, 0x06, 0x08) and (
+                detect_type is None or detect_type == "Swift Pair"
+            ):
+                from .decoders.microsoft_cdp import decode_swift_pair
+
+                probe_dev = BLEDevice(
+                    identifier="",
+                    name=name,
+                    vendor=None,
+                    vendor_id=vendor_id,
+                    services=(),
+                    rssi_dbm=None,
+                    is_connectable=False,
+                    first_seen=datetime.now(timezone.utc),
+                    last_seen=datetime.now(timezone.utc),
+                    ad_count=1,
+                    manufacturer_hex=manufacturer_hex,
+                )
+                sp = decode_swift_pair(probe_dev)
+                model = sp.get("swift_pair.model") if sp else None
+                if isinstance(model, str) and model.strip():
+                    detect_type = model.strip()
+    if detect_dc is None:
+        detect_dc = _infer_device_class_from_type(detect_type)
+    if detect_dc is None and name:
+        detect_dc = _infer_device_class_from_name(name)
+    return detect_type, detect_dc
 
 
 # ---------- line parsing ----------
@@ -1175,12 +1467,8 @@ def _build_device(
     identifier = identifier.lower()
 
     raw_name = obj.get("name") if isinstance(obj.get("name"), str) else None
-    name = (sanitize_text(raw_name) or None) if raw_name is not None else None
-    if name is None and prior is not None:
-        # macOS sometimes drops the local-name field on subsequent
-        # advertisements from the same device. Carry the prior name
-        # forward rather than blanking the row mid-session.
-        name = prior.name
+    parsed_name = (sanitize_text(raw_name) or None) if raw_name is not None else None
+    name = _pick_better_name(prior.name if prior is not None else None, parsed_name)
 
     rssi_raw = obj.get("rssi_dbm")
     rssi: int | None
@@ -1190,21 +1478,9 @@ def _build_device(
         rssi = int(rssi_raw)
     else:
         rssi = None
-    # CoreBluetooth's documented "RSSI unavailable" sentinel is 127, and
-    # any non-negative value is implausible for received signal strength.
-    # The new helper filters this out at the source, but we keep a
-    # defensive check here so older helper bundles or unusual data paths
-    # cannot leak the sentinel through and corrupt RSSI-sorted lists or
-    # the diagnostic-panel Closest line.
     if rssi is not None and (rssi >= 0 or rssi < -200):
         rssi = None
 
-    # Exponential moving average for the sort key. α = 0.4 weights the
-    # latest packet enough to react to genuine movement (the user
-    # walking with their phone) within ~3 advertisements, while
-    # damping the 5–15 dB single-packet jitter that BLE radios produce
-    # at rest. The first observed RSSI seeds the smoothed value so a
-    # device's first appearance sorts in its real bucket immediately.
     if rssi is None:
         rssi_smooth = prior.rssi_smooth if prior is not None else None
     elif prior is not None and prior.rssi_smooth is not None:
@@ -1212,15 +1488,35 @@ def _build_device(
     else:
         rssi_smooth = rssi
 
-    is_connectable = bool(obj.get("is_connectable", False))
+    is_connectable = bool(obj.get("is_connectable", False)) or (
+        prior.is_connectable if prior is not None else False
+    )
 
     services_raw = obj.get("service_uuids") or []
-    if isinstance(services_raw, list):
-        services = tuple(s for s in services_raw if isinstance(s, str))
-    else:
-        services = ()
-    if not services and prior is not None:
-        services = prior.services
+    new_services = (
+        tuple(s for s in services_raw if isinstance(s, str))
+        if isinstance(services_raw, list)
+        else ()
+    )
+    services = _merge_unique_uuids(
+        prior.services if prior is not None else (),
+        new_services,
+    )
+
+    raw_svc_data = obj.get("service_data")
+    new_service_data = (
+        tuple(
+            (k, v)
+            for k, v in raw_svc_data.items()
+            if isinstance(k, str) and isinstance(v, str)
+        )
+        if isinstance(raw_svc_data, dict)
+        else ()
+    )
+    service_data = _merge_service_data(
+        prior.service_data if prior is not None else (),
+        new_service_data,
+    )
 
     vendor_id_raw = obj.get("manufacturer_id")
     vendor_id: int | None
@@ -1230,62 +1526,42 @@ def _build_device(
         vendor_id = int(vendor_id_raw)
     else:
         vendor_id = None
-    # macOS / CoreBluetooth interleaves primary advertisements (which
-    # carry manufacturer-specific data) with scan-response packets that
-    # commonly omit it. Without this carry-forward the vendor_id flickers
-    # between e.g. 76 (Apple) and None across consecutive callbacks for
-    # the same device, which makes the vendor column flap and — more
-    # importantly — fragments merge_for_display's (vendor_id, name)
-    # bucketing across UUID rotations, breaking the (merged N) feature
-    # in the exact case it is meant to address.
     if vendor_id is None and prior is not None:
         vendor_id = prior.vendor_id
+
+    raw_mfg_hex = obj.get("manufacturer_hex")
+    if isinstance(raw_mfg_hex, str) and raw_mfg_hex:
+        mfg_hex: str | None = raw_mfg_hex
+    else:
+        mfg_hex = prior.manufacturer_hex if prior is not None else None
+
     vendor: str | None = None
-    # Brand-priority service UUIDs override non-SIG manufacturer prefixes that
-    # collide with unrelated SIG company IDs (e.g. Bose FEBE/FDD2 vs 0x0901).
-    for svc in services:
+    # Brand-priority service UUIDs (checked across BOTH services and service_data
+    # keys) override non-SIG manufacturer prefixes that collide with unrelated
+    # SIG company IDs (e.g. Bose FEBE/FDD2 vs 0x0901).
+    for svc in (*services, *(k for k, _ in service_data)):
         hit = _BRAND_PRIORITY_SERVICE_UUIDS.get(_normalize_uuid(svc))
         if hit is not None:
             vendor = hit
             break
+    # Govee thermometers/lights use non-SIG CID 0x0001 (SIG-assigned to Nokia)
+    # or 0xEC88; prefer Govee brand when the localName matches Govee/GVH.
+    if vendor is None and name and _GOVEE_NAME_RE.match(name) and vendor_id in (None, 0x0001, 0xEC88):
+        vendor = "Govee"
     if vendor is None:
         vendor = lookup_vendor(vendor_id, vendors)
-    # Fallback: if the advertisement has no manufacturer ID but does
-    # carry a SIG-assigned member UUID, use the company that owns
-    # that UUID. Resolves rows that would otherwise show "(unknown)"
-    # for known vendors like SIANA Systems / Audiodo / etc.
     if vendor is None and services:
         if member_uuids is None:
             member_uuids = load_member_uuids()
         vendor = lookup_member_vendor(services, member_uuids)
-    # Schema-4 fallback: many vendors (Xiaomi MiBeacon FE95, Google
-    # Fast Pair FCF1, Microsoft Find My FDEE) advertise their UUID
-    # only inside ``service_data`` keys, leaving ``service_uuids``
-    # empty. Those devices were unresolvable until we plumbed
-    # service_data through. The dict keys ARE service UUIDs in the
-    # SIG sense, so the same member-UUID table applies.
-    if vendor is None:
-        sd_keys: list[str] = []
-        raw_sd = obj.get("service_data")
-        if isinstance(raw_sd, dict):
-            sd_keys = [k for k in raw_sd.keys() if isinstance(k, str)]
-        if sd_keys:
-            if member_uuids is None:
-                member_uuids = load_member_uuids()
-            vendor = lookup_member_vendor(tuple(sd_keys), member_uuids)
+    if vendor is None and service_data:
+        sd_keys = tuple(k for k, _ in service_data)
+        if member_uuids is None:
+            member_uuids = load_member_uuids()
+        vendor = lookup_member_vendor(sd_keys, member_uuids)
     if vendor is None and name:
-        # Last resort before giving up: pattern-match the localName
-        # against known brand prefixes. Catches the common real-Mac
-        # cases where a device broadcasts a recognisable name but
-        # either uses a private cid (Jabra Elite 8 Active broadcasts
-        # cid 14666 which SIG hasn't published) or carries no
-        # manufacturer-data at all (Mi Smart Band only emits a
-        # localName + vendor-private 128-bit service UUID).
         vendor = lookup_name_vendor(name)
     if vendor is None and prior is not None:
-        # Same flicker-protection as vendor_id: a scan-response packet
-        # without manufacturer data should not blank out a name we
-        # already established for this device on a prior advertisement.
         vendor = prior.vendor
 
     if now is None:
@@ -1293,49 +1569,41 @@ def _build_device(
     first_seen = prior.first_seen if prior is not None else now
     ad_count = prior.ad_count + 1 if prior is not None else 1
 
-    # Schema-3 fields (helper-supplied) win over Python-side detection;
-    # the latter exists for back-compat with schema-2 bundles and as a
-    # testable mirror of the Swift parser. Carry forward from prior so
-    # that a scan-response line that omits these fields does not blank
-    # out a label we already established.
+    # Schema-3 fields (helper-supplied) win over Python-side detection; run
+    # Python detection on the MERGED view so split ADV_IND + SCAN_RSP packets
+    # (e.g. Samsung 0x0075 + FD5A SmartTag) classify accurately without flicker.
     raw_type = obj.get("type")
     raw_dc = obj.get("device_class")
     detect_type: str | None = raw_type if isinstance(raw_type, str) else None
     detect_dc: str | None = raw_dc if isinstance(raw_dc, str) else None
     if detect_type is None and detect_dc is None:
-        detect_type, detect_dc = detect_advertisement(obj)
-    if detect_type is None and prior is not None:
-        detect_type = prior.type
-    if detect_dc is None and prior is not None:
-        detect_dc = prior.device_class
-    if detect_dc is None and name:
-        detect_dc = _infer_device_class_from_name(name)
-
-    # Schema-4 raw passthrough fields. Same flicker-protection as the
-    # other optional fields: a scan-response packet that omits these
-    # carries the prior values forward rather than blanking them.
-    raw_mfg_hex = obj.get("manufacturer_hex")
-    if isinstance(raw_mfg_hex, str) and raw_mfg_hex:
-        mfg_hex: str | None = raw_mfg_hex
-    else:
-        mfg_hex = prior.manufacturer_hex if prior is not None else None
-
-    raw_svc_data = obj.get("service_data")
-    if isinstance(raw_svc_data, dict):
-        service_data = tuple(
-            (k, v) for k, v in raw_svc_data.items()
-            if isinstance(k, str) and isinstance(v, str)
-        )
-    else:
-        service_data = ()
-    if not service_data and prior is not None:
-        service_data = prior.service_data
+        merged_obj: dict[str, Any] = {
+            "name": name,
+            "manufacturer_id": vendor_id,
+            "manufacturer_hex": mfg_hex,
+            "service_uuids": list(services),
+            "service_data": dict(service_data),
+        }
+        detect_type, detect_dc = detect_advertisement(merged_obj)
+    detect_type, detect_dc = _enrich_ble_classification(
+        detect_type,
+        detect_dc,
+        vendor_id=vendor_id,
+        manufacturer_hex=mfg_hex,
+        name=name,
+    )
     if detect_type is None and service_data:
         from .decoders.xiaomi import xiaomi_fcc0_device_name
 
         fcc0_name = xiaomi_fcc0_device_name(service_data)
         if fcc0_name:
             detect_type = fcc0_name
+    if prior is not None:
+        detect_type = _pick_more_specific_type(prior.type, detect_type)
+        if detect_dc is None:
+            detect_dc = prior.device_class
+    if detect_dc is None:
+        detect_dc = _infer_device_class_from_type(detect_type) or _infer_device_class_from_name(name)
 
     raw_tx = obj.get("tx_power_dbm")
     if isinstance(raw_tx, bool):
@@ -1348,20 +1616,26 @@ def _build_device(
         tx_power = prior.tx_power_dbm
 
     raw_solicited = obj.get("solicited_service_uuids")
-    if isinstance(raw_solicited, list):
-        solicited = tuple(s for s in raw_solicited if isinstance(s, str))
-    else:
-        solicited = ()
-    if not solicited and prior is not None:
-        solicited = prior.solicited_service_uuids
+    new_solicited = (
+        tuple(s for s in raw_solicited if isinstance(s, str))
+        if isinstance(raw_solicited, list)
+        else ()
+    )
+    solicited = _merge_unique_uuids(
+        prior.solicited_service_uuids if prior is not None else (),
+        new_solicited,
+    )
 
     raw_overflow = obj.get("overflow_service_uuids")
-    if isinstance(raw_overflow, list):
-        overflow = tuple(s for s in raw_overflow if isinstance(s, str))
-    else:
-        overflow = ()
-    if not overflow and prior is not None:
-        overflow = prior.overflow_service_uuids
+    new_overflow = (
+        tuple(s for s in raw_overflow if isinstance(s, str))
+        if isinstance(raw_overflow, list)
+        else ()
+    )
+    overflow = _merge_unique_uuids(
+        prior.overflow_service_uuids if prior is not None else (),
+        new_overflow,
+    )
 
     return BLEDevice(
         identifier=identifier,
@@ -1565,7 +1839,96 @@ def expire_devices(
 # cluster-keyed events in sync — a future tuning pass touches one
 # place and both code paths follow.
 _RSSI_WINDOW_DB: int = 10
+_PERSONALIZED_NAME_RSSI_WINDOW_DB: int = 25
 _JACCARD_THRESHOLD: float = 0.5
+_CONCURRENT_OVERLAP_S: float = 2.0
+
+
+def _ble_static_identity(d: BLEDevice) -> str | None:
+    """Authoritative per-device static identity across MAC/UUID rotations."""
+    sd_id = service_data_identity(d.service_data)
+    if sd_id:
+        return sd_id
+    if not d.manufacturer_hex:
+        return None
+    try:
+        blob = bytes.fromhex(d.manufacturer_hex)
+    except ValueError:
+        return None
+    if d.vendor_id == 0x0499 and len(blob) >= 26 and blob[2] == 0x05:
+        mac = ":".join(f"{b:02x}" for b in blob[20:26])
+        return f"ruuvi:{mac}"
+    if d.vendor_id == _COMPANY_APPLE and len(blob) >= 25:
+        i = 2
+        while i + 1 < len(blob):
+            st, ln = blob[i], blob[i + 1]
+            start, end = i + 2, i + 2 + ln
+            if end > len(blob):
+                break
+            if st == 0x02 and ln == 0x15:
+                u = blob[start : start + 16].hex()
+                major = (blob[start + 16] << 8) | blob[start + 17]
+                minor = (blob[start + 18] << 8) | blob[start + 19]
+                return f"ibeacon:{u}:{major}:{minor}"
+            i = end
+    return None
+
+
+def _ble_discriminator(d: BLEDevice) -> str | None:
+    """Cryptographic/session discriminator proving two unnamed devices are
+    distinct physical radios when their discriminators disagree."""
+    if not d.manufacturer_hex:
+        return None
+    try:
+        blob = bytes.fromhex(d.manufacturer_hex)
+    except ValueError:
+        return None
+    # Microsoft CDP 0x01: 4-byte salt + device_hash (bytes 10..).
+    if d.vendor_id == _COMPANY_MICROSOFT and len(blob) >= 14 and blob[2] == 0x01:
+        return "mscdp:" + blob[10:].hex()
+    if d.vendor_id == _COMPANY_APPLE and len(blob) >= 4:
+        i = 2
+        appleid_hash: str | None = None
+        findmy_key: str | None = None
+        while i + 1 < len(blob):
+            st, ln = blob[i], blob[i + 1]
+            start, end = i + 2, i + 2 + ln
+            if end > len(blob):
+                break
+            if st == 0x10 and ln >= 5:
+                appleid_hash = "appleid:" + blob[start + 2 : end].hex()
+            elif st == 0x12 and ln >= 25:
+                findmy_key = "findmy:" + blob[start + 2 : start + 25].hex()
+            i = end
+        return findmy_key or appleid_hash
+    return None
+
+
+def _are_concurrently_active(a: BLEDevice, b: BLEDevice) -> bool:
+    """True when two unnamed identifiers are provably transmitting
+    simultaneously (overlapping multi-packet lifespans), which rules out a
+    sequential single-radio RPA rotation."""
+    if a.ad_count < 2 or b.ad_count < 2:
+        return False
+    lo = max(a.first_seen, b.first_seen)
+    hi = min(a.last_seen, b.last_seen)
+    overlap_s = (hi - lo).total_seconds()
+    if overlap_s >= _CONCURRENT_OVERLAP_S:
+        return True
+    return overlap_s >= 0.0 and abs((a.last_seen - b.last_seen).total_seconds()) <= 3.0
+
+
+def _services_jaccard_ok(
+    s1: set[str] | frozenset[str],
+    s2: set[str] | frozenset[str],
+    threshold: float = _JACCARD_THRESHOLD,
+) -> bool:
+    if not s1 and not s2:
+        return True
+    union = s1 | s2
+    if not union:
+        return True
+    return (len(s1 & s2) / len(union)) >= threshold
 
 # Payload-equality rotation fusion (v1.11.x). A privacy-rotating device
 # keeps its manufacturer-data payload across MAC/UUID rotations, while the
@@ -1653,7 +2016,8 @@ def _payload_fuses(
     max_active: int = _PAYLOAD_FUSE_MAX_ACTIVE,
 ) -> bool:
     """Strong same-physical-device test for rotation fusion: an identical,
-    non-trivial manufacturer payload under the same (vendor, name).
+    non-trivial manufacturer payload under the same vendor (allowing one side
+    to lack a SCAN_RSP name).
 
     Unlike `_fingerprint_matches`, this IGNORES RSSI — a rotation that
     drifts the signal past the window still fuses, because the payload is
@@ -1665,7 +2029,7 @@ def _payload_fuses(
         return False
     if state.vendor_id != anchor_vendor_id:
         return False
-    if state.name != anchor_name:
+    if state.name is not None and anchor_name is not None and state.name != anchor_name:
         return False
     if state.vendor_id == _COMPANY_APPLE:
         return False
@@ -1684,58 +2048,23 @@ def merge_for_display(
     *,
     rssi_window_db: int = _RSSI_WINDOW_DB,
 ) -> list[BLEDevice]:
-    """Fold rotated-UUID duplicates per the spec's fuzzy-merge rule.
+    """Fold rotated-UUID duplicates while preventing office over-aggregation.
 
-    Two records with the same ``(vendor_id, name)`` whose RSSIs sit
-    within ``±rssi_window_db`` of one another are merged into a single
-    representative device. ``ad_count`` is summed; ``merged_count``
-    records how many entries collapsed.
-
-    Devices with both ``vendor_id`` and ``name`` blank are never
-    merged — the heuristic is too risky on anonymous advertisers (the
-    spec calls this out under "lightweight, transparent").
+    Fusion priority:
+      1. Authoritative static identities (`service_data_identity()` such as
+         MiBeacon MAC, Ruuvi MAC, iBeacon UUID+major+minor) — RSSI-independent.
+      2. Connected devices sharing a non-empty normalized name.
+      3. Non-Apple identical non-trivial `manufacturer_hex` (capped at
+         `_PAYLOAD_FUSE_MAX_ACTIVE`, tolerating missing SCAN_RSP name on one side).
+      4. Same-vendor identical personalized names within `±25 dB` (left/right
+         earbuds and charging case).
+      5. Unnamed RSSI window (`±rssi_window_db`) guarded by service-UUID
+         Jaccard overlap, non-conflicting cryptographic discriminators
+         (`ms_cdp.device_hash`, `nearby_info.appleid_hash`, `find_my.key_fragment`),
+         and non-concurrent advertising lifespans.
     """
     out: list[BLEDevice] = []
-    # 1) Connected devices with the same non-empty name collapse together even
-    #    when one entry came from retrieveConnectedPeripherals (vendor_id=None)
-    #    and another from a live advertisement (vendor_id=76) or their RSSIs
-    #    differ by > 10 dB (e.g. left/right earbuds or case vs bud).
-    connected_names: set[str] = {
-        d.name.strip().lower()
-        for d in devices
-        if d.is_connected and d.name and d.name.strip()
-    }
-    connected_groups: dict[str, list[BLEDevice]] = {}
-    bucket_groups: dict[
-        tuple[int | None, str | None, str | None, str | None],
-        list[BLEDevice],
-    ] = {}
-    unmergeable: list[BLEDevice] = []
-    for d in devices:
-        norm_name = d.name.strip().lower() if d.name and d.name.strip() else None
-        if norm_name is not None and norm_name in connected_names:
-            connected_groups.setdefault(norm_name, []).append(d)
-            continue
-        if d.vendor_id is None and d.name is None:
-            unmergeable.append(d)
-            continue
-        # Unnamed devices (especially Apple 0x004C Continuity frames) also key
-        # on (type, device_class) so a single AirTag / Find My packet never
-        # absorbs dozens of unrelated iPhones/Macs within ±10 dB. Named devices
-        # still fold across alternating types (e.g. AirPods Pro Find My + 0x07).
-        if d.name is None:
-            bkey = (d.vendor_id, None, d.type, d.device_class)
-        else:
-            bkey = (d.vendor_id, d.name, None, None)
-        bucket_groups.setdefault(bkey, []).append(d)
 
-    for members in connected_groups.values():
-        out.append(_fold_cluster(members) if len(members) > 1 else members[0])
-
-    # Use the smoothed RSSI for both clustering and final sort so the
-    # row order is stable across snapshots. Falling back to rssi_dbm
-    # keeps tests written against a single-packet device working,
-    # since they never observe the EMA seed-and-update cycle.
     def _key(d: BLEDevice) -> int:
         if d.rssi_smooth is not None:
             return d.rssi_smooth
@@ -1743,44 +2072,122 @@ def merge_for_display(
             return d.rssi_dbm
         return -200
 
-    for group in bucket_groups.values():
-        # Payload-equality fusion first (RSSI-independent): a privacy-rotating
-        # non-Apple device keeps its manufacturer payload across MAC rotation,
-        # so adverts with an identical non-trivial payload are the SAME device
-        # regardless of signal drift. Excludes Apple (shared Continuity status
-        # frames) and caps active members at `_PAYLOAD_FUSE_MAX_ACTIVE`.
-        by_payload: dict[str, list[BLEDevice]] = {}
-        rest: list[BLEDevice] = []
-        for d in group:
-            h = d.manufacturer_hex
-            if (
-                d.vendor_id != _COMPANY_APPLE
-                and h is not None
-                and len(h) >= _PAYLOAD_FUSE_MIN_HEXLEN
-            ):
-                by_payload.setdefault(h, []).append(d)
-            else:
-                rest.append(d)
-        for members in by_payload.values():
-            if 2 <= len(members) <= _PAYLOAD_FUSE_MAX_ACTIVE:
-                out.append(_fold_cluster(members))
-            else:
-                rest.extend(members)
+    # 1) Authoritative static identity fusion first (before unmergeable check,
+    #    so payload-less MiBeacon FE95 / Ruuvi / iBeacon rows always fold).
+    static_groups: dict[str, list[BLEDevice]] = {}
+    after_static: list[BLEDevice] = []
+    for d in devices:
+        sid = _ble_static_identity(d)
+        if sid is not None:
+            static_groups.setdefault(sid, []).append(d)
+        else:
+            after_static.append(d)
+    for members in static_groups.values():
+        if len(members) > 1:
+            out.append(_fold_cluster(members))
+        else:
+            after_static.append(members[0])
 
-        remaining = sorted(rest, key=_key, reverse=True)
-        n = len(remaining)
-        i = 0
-        while i < n:
-            anchor = remaining[i]
-            anchor_rssi = _key(anchor)
-            j = i + 1
-            while j < n and (anchor_rssi - _key(remaining[j])) <= rssi_window_db:
-                j += 1
-            if j - i > 1:
-                out.append(_fold_cluster(remaining[i:j]))
-            else:
-                out.append(anchor)
-            i = j
+    # 2) Connected devices with the same non-empty name collapse together even
+    #    when one entry came from retrieveConnectedPeripherals (vendor_id=None)
+    #    and another from a live advertisement (vendor_id=76).
+    connected_names: set[str] = {
+        d.name.strip().lower()
+        for d in after_static
+        if d.is_connected and d.name and d.name.strip()
+    }
+    connected_groups: dict[str, list[BLEDevice]] = {}
+    after_connected: list[BLEDevice] = []
+    for d in after_static:
+        norm_name = d.name.strip().lower() if d.name and d.name.strip() else None
+        if norm_name is not None and norm_name in connected_names:
+            connected_groups.setdefault(norm_name, []).append(d)
+        else:
+            after_connected.append(d)
+
+    for members in connected_groups.values():
+        out.append(_fold_cluster(members) if len(members) > 1 else members[0])
+
+    # 3) Non-Apple identical manufacturer_hex fusion (RSSI-independent, allowing
+    #    one side to omit SCAN_RSP name).
+    by_payload: dict[tuple[int | None, str], list[BLEDevice]] = {}
+    after_payload: list[BLEDevice] = []
+    for d in after_connected:
+        h = d.manufacturer_hex
+        if (
+            d.vendor_id is not None
+            and d.vendor_id != _COMPANY_APPLE
+            and h is not None
+            and len(h) >= _PAYLOAD_FUSE_MIN_HEXLEN
+        ):
+            by_payload.setdefault((d.vendor_id, h), []).append(d)
+        else:
+            after_payload.append(d)
+    for members in by_payload.values():
+        distinct_names = {m.name for m in members if m.name}
+        if (
+            2 <= len(members) <= _PAYLOAD_FUSE_MAX_ACTIVE
+            and len(distinct_names) <= 1
+        ):
+            out.append(_fold_cluster(members))
+        else:
+            after_payload.extend(members)
+
+    # 4) Bucket remaining devices by (vendor_id, name, type, device_class).
+    bucket_groups: dict[
+        tuple[int | None, str | None, str | None, str | None],
+        list[BLEDevice],
+    ] = {}
+    unmergeable: list[BLEDevice] = []
+    for d in after_payload:
+        if d.vendor_id is None and d.name is None:
+            unmergeable.append(d)
+            continue
+        if d.name is None:
+            bkey = (d.vendor_id, None, d.type, d.device_class)
+        else:
+            bkey = (d.vendor_id, d.name, None, None)
+        bucket_groups.setdefault(bkey, []).append(d)
+
+    for bkey, group in bucket_groups.items():
+        is_named = bkey[1] is not None
+        is_personalized = is_named and not is_ephemeral_token_name(bkey[1])
+        effective_window = (
+            max(rssi_window_db, _PERSONALIZED_NAME_RSSI_WINDOW_DB)
+            if is_personalized
+            else rssi_window_db
+        )
+        remaining = sorted(group, key=_key, reverse=True)
+        # Partition greedily while respecting RSSI window, service-UUID Jaccard,
+        # cryptographic discriminator equality, and non-concurrent lifespans.
+        clusters: list[tuple[list[BLEDevice], int, set[str], str | None]] = []
+        for cand in remaining:
+            cand_rssi = _key(cand)
+            cand_svcs = set(cand.services)
+            cand_disc = None if is_named else _ble_discriminator(cand)
+            placed = False
+            for members, anchor_rssi, cluster_svcs, cluster_disc in clusters:
+                if abs(anchor_rssi - cand_rssi) > effective_window:
+                    continue
+                if not _services_jaccard_ok(cluster_svcs, cand_svcs):
+                    continue
+                if not is_named:
+                    if (
+                        cand_disc is not None
+                        and cluster_disc is not None
+                        and cand_disc != cluster_disc
+                    ):
+                        continue
+                    if any(_are_concurrently_active(cand, m) for m in members):
+                        continue
+                members.append(cand)
+                cluster_svcs.update(cand_svcs)
+                placed = True
+                break
+            if not placed:
+                clusters.append(([cand], cand_rssi, set(cand_svcs), cand_disc))
+        for members, _, _, _ in clusters:
+            out.append(_fold_cluster(members) if len(members) > 1 else members[0])
 
     out.extend(unmergeable)
     out.sort(key=_key, reverse=True)
@@ -1790,50 +2197,69 @@ def merge_for_display(
 def _fold_cluster(cluster: list[BLEDevice]) -> BLEDevice:
     """Combine cluster members into one merged BLEDevice.
 
-    The strongest-RSSI entry serves as the representative; service
-    UUIDs are unioned in first-seen order, ad_count is summed, and
-    first/last seen span the union. Identifier is taken from the
-    strongest entry — the rest are by definition rotated views of
-    "the same thing", so any of them is as good as another.
+    Uses the strongest-RSSI entry for signal metrics and the earliest-`first_seen`
+    member for a sticky `identifier` (with strongest-RSSI tie-break so synthetic
+    same-timestamp fixtures stay deterministic), preventing ±1 dB RSSI jitter
+    from wiping `BLEHistory` or jumping the TUI cursor.
     """
-    primary = max(
+    def _rssi_of(d: BLEDevice) -> int:
+        if d.rssi_smooth is not None:
+            return d.rssi_smooth
+        if d.rssi_dbm is not None:
+            return d.rssi_dbm
+        return -200
+
+    primary = max(cluster, key=_rssi_of)
+    sticky_id = min(
         cluster,
-        key=lambda d: (
-            d.rssi_smooth if d.rssi_smooth is not None
-            else (d.rssi_dbm if d.rssi_dbm is not None else -200)
-        ),
-    )
-    seen: set[str] = set()
-    services: list[str] = []
-    service_data_map: dict[str, str] = {}
+        key=lambda d: (d.first_seen, -_rssi_of(d), d.identifier),
+    ).identifier
+
+    services: tuple[str, ...] = ()
+    solicited: tuple[str, ...] = ()
+    overflow: tuple[str, ...] = ()
+    service_data: tuple[tuple[str, str], ...] = ()
+    best_name: str | None = primary.name
+    best_type: str | None = primary.type
     for d in cluster:
-        for s in d.services:
-            if s not in seen:
-                seen.add(s)
-                services.append(s)
-        for k, v in d.service_data:
-            service_data_map.setdefault(k, v)
+        services = _merge_unique_uuids(services, d.services)
+        solicited = _merge_unique_uuids(solicited, d.solicited_service_uuids)
+        overflow = _merge_unique_uuids(overflow, d.overflow_service_uuids)
+        service_data = _merge_service_data(service_data, d.service_data)
+        best_name = _pick_better_name(best_name, d.name)
+        best_type = _pick_more_specific_type(best_type, d.type)
     best_vendor = primary.vendor or next((d.vendor for d in cluster if d.vendor), None)
     best_vid = primary.vendor_id if primary.vendor_id is not None else next(
         (d.vendor_id for d in cluster if d.vendor_id is not None), None
     )
-    best_type = primary.type or next((d.type for d in cluster if d.type), None)
-    best_dc = primary.device_class or next(
-        (d.device_class for d in cluster if d.device_class), None
+    best_dc = (
+        primary.device_class
+        or next((d.device_class for d in cluster if d.device_class), None)
+        or _infer_device_class_from_type(best_type)
+        or _infer_device_class_from_name(best_name)
     )
     best_mfg = primary.manufacturer_hex or next(
         (d.manufacturer_hex for d in cluster if d.manufacturer_hex), None
     )
+    best_tx = primary.tx_power_dbm if primary.tx_power_dbm is not None else next(
+        (d.tx_power_dbm for d in cluster if d.tx_power_dbm is not None), None
+    )
     return replace(
         primary,
+        identifier=sticky_id,
+        name=best_name,
         vendor=best_vendor,
         vendor_id=best_vid,
         type=best_type,
         device_class=best_dc,
         manufacturer_hex=best_mfg,
+        tx_power_dbm=best_tx,
+        is_connectable=any(d.is_connectable for d in cluster),
         is_connected=any(d.is_connected for d in cluster),
-        services=tuple(services),
-        service_data=tuple(service_data_map.items()),
+        services=services,
+        solicited_service_uuids=solicited,
+        overflow_service_uuids=overflow,
+        service_data=service_data,
         ad_count=sum(d.ad_count for d in cluster),
         merged_count=len(cluster),
         first_seen=min(d.first_seen for d in cluster),
@@ -1873,6 +2299,10 @@ class _BLECluster:
     anchor_mfg_hex: str | None = None
     anchor_type: str | None = None
     anchor_device_class: str | None = None
+    anchor_static_id: str | None = None
+    anchor_discriminator: str | None = None
+    anchor_vendor: str | None = None
+    anchor_service_data_id: str | None = None
 
 
 # ---------- poller ----------
@@ -1959,6 +2389,9 @@ class BLEPoller:
         # rather than the advertising-side TTL, and (c) merge_for_display
         # never sees them — they have stable identities.
         self._connected: dict[str, BLEDevice] = {}
+        # Snapshot of previously seen connected peripherals so disconnecting a
+        # bonded peripheral emits BLEDeviceLeftEvent and reconnecting re-emits seen.
+        self._connected_active: dict[str, BLEDevice] = {}
         # Identifiers we've already emitted a `seen` event for this
         # session. Used to gate `BLEDeviceSeenEvent` so a single
         # advertisement → exactly one seen event regardless of how
@@ -2176,24 +2609,20 @@ class BLEPoller:
 
     def _assign_to_cluster(self, state: BLEDevice) -> str | None:
         """Return the existing cluster_id ``state`` joins per the
-        shared `_fingerprint_matches` heuristic, or None if no match
-        exists (caller creates a fresh cluster).
-
-        Devices where both ``vendor_id`` and ``name`` are None are
-        always unmergeable (per `merge_for_display`'s rule): the
-        function returns None for them so the caller gives them their
-        own single-member cluster.
+        shared clustering rules, or None if no match exists.
         """
         if not self._enable_cluster_merger:
             return None
+        state_static = _ble_static_identity(state)
+        if state_static is not None:
+            for cid, cluster in self._clusters.items():
+                if cluster.anchor_static_id == state_static:
+                    return cid
         if state.vendor_id is None and state.name is None:
             return None
+        state_disc = None if state.name else _ble_discriminator(state)
         for cid, cluster in self._clusters.items():
-            # Strong path first: identical manufacturer payload = the same
-            # device rotated (RSSI-independent), so a rotation that drifted
-            # the signal past the window still fuses instead of firing a
-            # spurious seen/left pair. Falls back to the RSSI/services
-            # heuristic for vendors with no stable payload (or Apple).
+            # Strong path first: identical non-Apple manufacturer payload.
             if _payload_fuses(
                 state,
                 anchor_vendor_id=cluster.vendor_id,
@@ -2202,7 +2631,13 @@ class BLEPoller:
                 active_members=len(cluster.active_members),
             ):
                 return cid
-            if _fingerprint_matches(
+            is_personalized = bool(state.name) and not is_ephemeral_token_name(state.name)
+            win = (
+                max(_RSSI_WINDOW_DB, _PERSONALIZED_NAME_RSSI_WINDOW_DB)
+                if is_personalized
+                else _RSSI_WINDOW_DB
+            )
+            if not _fingerprint_matches(
                 state,
                 anchor_vendor_id=cluster.vendor_id,
                 anchor_name=cluster.name,
@@ -2211,8 +2646,23 @@ class BLEPoller:
                 anchor_type=cluster.anchor_type,
                 anchor_device_class=cluster.anchor_device_class,
                 enforce_unnamed_type_match=True,
+                rssi_window_db=win,
             ):
-                return cid
+                continue
+            if state.name is None:
+                if (
+                    state_disc is not None
+                    and cluster.anchor_discriminator is not None
+                    and state_disc != cluster.anchor_discriminator
+                ):
+                    continue
+                if any(
+                    (active_dev := self._devices.get(mid)) is not None
+                    and _are_concurrently_active(state, active_dev)
+                    for mid in cluster.active_members
+                ):
+                    continue
+            return cid
         return None
 
     def _create_cluster(self, ident: str, dev: BLEDevice) -> str:
@@ -2236,6 +2686,10 @@ class BLEPoller:
             anchor_mfg_hex=dev.manufacturer_hex,
             anchor_type=dev.type,
             anchor_device_class=dev.device_class,
+            anchor_static_id=_ble_static_identity(dev),
+            anchor_discriminator=None if dev.name else _ble_discriminator(dev),
+            anchor_vendor=dev.vendor,
+            anchor_service_data_id=service_data_identity(dev.service_data),
         )
         self._identifier_to_cluster[ident] = cid
         return cid
@@ -2266,6 +2720,22 @@ class BLEPoller:
         if self._started_at is None:
             self._started_at = now
         at_launch = (now - self._started_at).total_seconds() < _LAUNCH_WARMUP_S
+        # Refresh active cluster anchors so moving devices or delayed SCAN_RSP
+        # names keep cluster metadata up to date for future rotations.
+        for ident, dev in self._devices.items():
+            cid = self._identifier_to_cluster.get(ident)
+            if cid is not None and cid in self._clusters:
+                cl = self._clusters[cid]
+                rssi_now = (
+                    dev.rssi_smooth if dev.rssi_smooth is not None
+                    else dev.rssi_dbm
+                )
+                if rssi_now is not None:
+                    cl.anchor_rssi = int(round(0.4 * rssi_now + 0.6 * cl.anchor_rssi))
+                if dev.name and not cl.name:
+                    cl.name = dev.name
+                cl.service_uuids |= set(dev.services)
+
         # Advertising-path graduation. Walk BEFORE the expire pass so
         # an identifier that graduates on this tick can still fire its
         # left event if TTL evicts it in the same tick (sub-snapshot
@@ -2286,14 +2756,18 @@ class BLEPoller:
             bypass = dev.name is not None or self._presence_gate_s <= 0
             first_seen_at = self._pending_seen.get(ident)
             if first_seen_at is None:
-                # First observation. Remember the wall-clock so a
-                # later tick can graduate this identifier.
                 first_seen_at = now
                 if not bypass:
                     self._pending_seen[ident] = first_seen_at
-            graduates = bypass or (
-                (now - first_seen_at).total_seconds() >= self._presence_gate_s
+            # Require actual sustained observation span (last_seen - first_seen)
+            # >= presence_gate_s so a single-packet ghost sitting idle inside
+            # the 30 s TTL never graduates to emit `seen` + `left (seen_for=0s)`.
+            observed_span_s = (
+                (dev.last_seen - dev.first_seen).total_seconds()
+                if dev.last_seen and dev.first_seen
+                else 0.0
             )
+            graduates = bypass or (observed_span_s >= self._presence_gate_s)
             if not graduates:
                 continue
             # v1.8.0 cluster merger: when an identifier graduates,
@@ -2340,13 +2814,12 @@ class BLEPoller:
             new_adv_seens.sort(key=lambda ev: ev.timestamp)
             self._pending_transitions.extend(new_adv_seens)
         # Connected peripherals always bypass the gate — they're
-        # bonded by definition. We also bypass the cluster merger
-        # for them: a connected peripheral has stable identity (no
-        # rotation), and each one is a real per-host pair worth
-        # surfacing on its own.
+        # bonded by definition. Emit `seen` on connect and `left` on
+        # disconnect, clearing `_seen_identifiers` on disconnect so a
+        # subsequent reconnect fires a fresh `seen`.
         for ident in list(self._connected.keys()):
+            dev = self._connected[ident]
             if ident not in self._seen_identifiers:
-                dev = self._connected[ident]
                 self._pending_transitions.append(BLEDeviceSeenEvent(
                     timestamp=now,
                     identifier=ident,
@@ -2362,6 +2835,31 @@ class BLEPoller:
                     service_data_id=service_data_identity(dev.service_data),
                 ))
                 self._seen_identifiers[ident] = None
+            self._connected_active[ident] = dev
+        for ident in list(self._connected_active.keys()):
+            if ident in self._connected:
+                continue
+            dev = self._connected_active.pop(ident)
+            self._seen_identifiers.pop(ident, None)
+            seen_for = (
+                max(0.0, (now - dev.first_seen).total_seconds())
+                if dev.first_seen
+                else 0.0
+            )
+            self._pending_transitions.append(BLEDeviceLeftEvent(
+                timestamp=now,
+                identifier=ident,
+                name=dev.name,
+                vendor=dev.vendor,
+                last_rssi_dbm=dev.rssi_dbm,
+                service_categories=_ble_service_categories(dev),
+                seen_for_seconds=seen_for,
+                device_type=dev.type,
+                device_class=dev.device_class,
+                vendor_id=dev.vendor_id,
+                manufacturer_hex=dev.manufacturer_hex,
+                service_data_id=service_data_identity(dev.service_data),
+            ))
         # Expire TTL'd advertising entries. Emit left ONLY for
         # identifiers that previously graduated to PRESENT — a
         # PENDING identifier that never made it past the gate
@@ -2413,18 +2911,21 @@ class BLEPoller:
                 self._pending_transitions.append(BLEDeviceLeftEvent(
                     timestamp=now,
                     identifier=rep_id,
-                    name=dev.name,
-                    vendor=dev.vendor,
+                    name=cluster.name or dev.name,
+                    vendor=cluster.anchor_vendor or dev.vendor,
                     last_rssi_dbm=dev.rssi_dbm,
                     service_categories=_ble_service_categories(dev),
                     seen_for_seconds=seen_for,
-                    device_type=dev.type,
-                    device_class=dev.device_class,
+                    device_type=cluster.anchor_type or dev.type,
+                    device_class=cluster.anchor_device_class or dev.device_class,
                     # Cluster anchor (not the evicting member) so the
                     # familiarity dwell folds under the seen event's key.
                     vendor_id=cluster.vendor_id,
                     manufacturer_hex=cluster.anchor_mfg_hex,
-                    service_data_id=service_data_identity(dev.service_data),
+                    service_data_id=(
+                        cluster.anchor_service_data_id
+                        or service_data_identity(dev.service_data)
+                    ),
                 ))
                 # Tear down the cluster so a future re-arrival
                 # under a fresh identifier creates a NEW cluster
@@ -2497,6 +2998,22 @@ class BLEPoller:
                     self._connected.values(),
                     key=lambda d: ((d.name or "").lower(), d.identifier),
                 )
+                # Suppress advertising duplicates whose exact normalized name
+                # matches a currently connected peripheral so bonded peripherals
+                # (Magic Keyboard, Bose, AirPods) do not appear twice.
+                connected_names = {
+                    d.name.strip().lower()
+                    for d in connected
+                    if d.name and d.name.strip()
+                }
+                if connected_names:
+                    merged = [
+                        d for d in merged
+                        if not (
+                            d.name
+                            and d.name.strip().lower() in connected_names
+                        )
+                    ]
                 put_bounded(
                     self._queue,
                     BLEScanUpdate(

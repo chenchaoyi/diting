@@ -17,6 +17,7 @@ from ..ble import BLEDevice
 from . import register
 
 _HUAWEI_FDEE_UUID = "FDEE"
+_HUAWEI_CID = 0x027D
 
 
 from .._ble_uuid import normalize_ble_uuid16 as _norm_short
@@ -24,7 +25,7 @@ from .._ble_uuid import normalize_ble_uuid16 as _norm_short
 
 @register
 def decode(d: BLEDevice) -> dict[str, Any] | None:
-    """Decode Huawei ``0xFDEE`` Nearby / HarmonyOS service-data frames."""
+    """Decode Huawei ``0xFDEE`` service-data and ``cid 0x027D`` manufacturer frames."""
     for uuid, hex_str in d.service_data:
         if _norm_short(uuid) != _HUAWEI_FDEE_UUID:
             continue
@@ -41,5 +42,20 @@ def decode(d: BLEDevice) -> dict[str, Any] | None:
         }
         if len(blob) >= 3:
             out["huawei.header_hex"] = blob[:3].hex()
+        return out
+    if d.vendor_id == _HUAWEI_CID and d.manufacturer_hex:
+        try:
+            blob = bytes.fromhex(d.manufacturer_hex)
+        except ValueError:
+            return None
+        if len(blob) < 3:
+            return None
+        body = blob[2:]
+        out = {
+            "huawei.cid": "0x027d",
+            "huawei.frame_type_hex": f"0x{body[0]:02x}",
+            "huawei.payload_hex": body.hex(),
+            "huawei.payload_len": len(body),
+        }
         return out
     return None
