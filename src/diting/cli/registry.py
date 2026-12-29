@@ -416,7 +416,7 @@ _COMMANDS: list[dict] = [
     {
         "name": "update",
         "summary": "check for and install the latest diting release",
-        "output": "text",
+        "output": "json-object",
         "flags": [
             {"name": "--check", "type": "bool", "default": False, "repeatable": False,
              "help": "report whether an update is available; do not install"},

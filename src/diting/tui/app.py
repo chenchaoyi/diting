@@ -557,6 +557,7 @@ class DitingApp(App):
         # `_dispatch_wifi_join` on a non-success outcome, and by
         # the modal's own render path past the deadline.
         self._app_joining_to: tuple[str, datetime] | None = None
+        self._wifi_join_inflight: bool = False
         self._reroam_inflight: bool = False
         self._paused = False
         # Cache the most recent *non-empty* scan. CoreWLAN's throttle
@@ -2493,6 +2494,8 @@ class DitingApp(App):
         and runs the blocking subprocess call on an exclusive worker thread
         so duplicate presses cannot spawn concurrent associate helpers.
         """
+        if self._wifi_join_inflight:
+            return
         associate = getattr(self._backend, "associate", None)
         if associate is None:
             self.notify(
@@ -2500,6 +2503,7 @@ class DitingApp(App):
                 severity="error",
             )
             return
+        self._wifi_join_inflight = True
         self._app_joining_to = (
             ssid, datetime.now().astimezone() + timedelta(seconds=90),
         )
@@ -2517,9 +2521,13 @@ class DitingApp(App):
                     severity="error",
                 )
                 return
+            finally:
+                self._wifi_join_inflight = False
             self._render_associate_outcome(ssid, result)
 
-        self.run_worker(_run(), exclusive=True, name="wifi-join")
+        self.run_worker(
+            _run(), exclusive=True, group="wifi-join", name="wifi-join",
+        )
 
     def _render_associate_outcome(self, ssid: str, result) -> None:
         """Translate an `AssociateResult` into one user-facing notify.

@@ -732,16 +732,7 @@ def has_bluetooth_authorization_subcommand(binary: str) -> bool:
     return _help_mentions(binary, "bluetooth-authorization")
 
 
-@functools.lru_cache(maxsize=16)
-def _help_blob_cached(binary: str, mtime_ns: int, size: int) -> bytes:
-    del mtime_ns, size
-    try:
-        proc = subprocess.run(
-            [binary, "--help"], capture_output=True, timeout=5, check=False
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return b""
-    return (proc.stdout or b"") + (proc.stderr or b"")
+_HELP_BLOB_CACHE: dict[tuple[str, int, int], bytes] = {}
 
 
 def _help_mentions(binary: str, token: str) -> bool:
@@ -749,9 +740,23 @@ def _help_mentions(binary: str, token: str) -> bool:
         try:
             st = os.stat(binary)
             if os.path.isfile(binary):
-                return token.encode() in _help_blob_cached(
-                    binary, st.st_mtime_ns, st.st_size,
-                )
+                cache_key = (binary, st.st_mtime_ns, st.st_size)
+                cached = _HELP_BLOB_CACHE.get(cache_key)
+                if cached is not None:
+                    return token.encode() in cached
+                try:
+                    proc = subprocess.run(
+                        [binary, "--help"], capture_output=True, timeout=5, check=False
+                    )
+                except (subprocess.TimeoutExpired, OSError):
+                    # Do not cache transient timeouts/errors.
+                    return False
+                blob = (proc.stdout or b"") + (proc.stderr or b"")
+                if blob:
+                    if len(_HELP_BLOB_CACHE) >= 16:
+                        _HELP_BLOB_CACHE.clear()
+                    _HELP_BLOB_CACHE[cache_key] = blob
+                return token.encode() in blob
         except OSError:
             pass
     try:

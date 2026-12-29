@@ -359,15 +359,15 @@ _HUMAN_CHECK_LABELS: dict[str, str] = {
     "band": "Band",
     "tx_rate": "Tx Rate",
     "phy_mode": "PHY Mode",
+    "telemetry": "Telemetry",
     "packet_loss": "Packet loss",
-    "latency": "Latency",
+    "latency_jitter": "Latency / jitter",
     "disassociations": "Disassociations",
-    "signal_snr": "Signal / SNR",
     "co_channel_crowding": "Co-channel crowding",
     "band_ping_pong": "Band ping-pong",
-    "roam_churn": "Roam churn",
+    "inter_ap_roams": "Inter-AP roams",
+    "roam_rate": "Roam rate",
     "sticky_rssi_floor": "Sticky RSSI floor",
-    "log_data": "Log data",
 }
 
 

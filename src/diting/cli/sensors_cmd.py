@@ -660,10 +660,14 @@ async def _run_calibrate(args: list[str]) -> None:
         stripped = raw.strip()
         try:
             if stripped.startswith("-"):
-                parsed_duration = int(round(float(stripped)))
+                import math
+                fval = float(stripped)
+                if not math.isfinite(fval):
+                    raise ValueError(stripped)
+                parsed_duration = int(round(fval))
             else:
                 parsed_duration = int(round(_parse_duration_seconds(stripped)))
-        except ValueError:
+        except (ValueError, OverflowError):
             print(
                 t("diting calibrate: --duration expects a duration like 300 or 5m (got {raw!r})", raw=raw),
                 file=sys.stderr,

@@ -42,7 +42,7 @@ _rich_cell_len = None
 
 def cell_len(text: str) -> int:
     """Terminal cell width of ``text`` (lazy-imports ``rich.cells`` on non-ASCII)."""
-    if text.isascii():
+    if text.isascii() and text.isprintable():
         return len(text)
     global _rich_cell_len
     if _rich_cell_len is None:
@@ -1562,6 +1562,22 @@ _ZH: dict[str, str] = {
         "SNR 偏低（< 18 dB）：请靠近 AP 或避开物理遮挡。",
     "Moderate SNR (18–24 dB): move closer or switch to a less crowded band for better stability.":
         "SNR 一般（18–24 dB）：靠近 AP 或切换到更空闲频段可提升稳定性。",
+    "one-shot Wi-Fi / BLE / Bonjour / LAN scan":
+        "单次扫描 Wi-Fi / BLE / Bonjour / 局域网",
+    "room privacy, hidden-camera & gateway security checkup":
+        "房间隐私、隐藏摄像头与网关安全体检",
+    "guided Wi-Fi diagnostics (zoom / slow / roam)":
+        "场景化 Wi-Fi 诊断（zoom / slow / roam）",
+    "replay a saved JSONL capture with filters":
+        "按条件回放已保存的 JSONL 采集日志",
+    "manage diting-mobile pairing & remote camera":
+        "管理 diting-mobile 配对与远程摄像头",
+    "manage detached background capture sessions":
+        "管理后台独立采集会话",
+    "drive & verify macOS helper permissions":
+        "引导并核验 macOS helper 权限",
+    "check for and install the latest release":
+        "检查并安装最新版本",
     "helper not found": "未找到 helper",
     "access {status}": "权限{status}",
 

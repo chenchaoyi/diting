@@ -227,3 +227,65 @@ def test_i18n_stirring_does_not_collide_with_jitter():
         assert i18n.t("stirring") != i18n.t("Jitter")
     finally:
         i18n.set_lang(prev)
+
+
+def test_wifi_join_worker_does_not_cancel_background_pollers():
+    """P0 regression: _dispatch_wifi_join must isolate its exclusive worker group
+    so joining a Wi-Fi network never cancels the live Wi-Fi / BLE pollers."""
+    from diting.backend import AssociateResult, WiFiBackend
+    from diting.network import NetworkInventory
+    from diting.tui import DitingApp
+
+    calls: list[str] = []
+
+    class _JoinBackend(WiFiBackend):
+        name = "fake-join"
+
+        def get_connection(self):
+            return None
+
+        def scan(self):
+            return []
+
+        def permission_state(self):
+            return "granted"
+
+        def associate(self, ssid: str, *, bssid: str | None = None):
+            calls.append(ssid)
+            time.sleep(0.05)
+            return AssociateResult(ok=True, ssid=ssid, bssid=bssid)
+
+    async def _run():
+        app = DitingApp(
+            _JoinBackend(),
+            NetworkInventory(),
+            ble_helper_path="",
+            enable_latency=False,
+            enable_environment=False,
+            enable_mdns=False,
+            enable_lan=False,
+        )
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause(0.1)
+            poller_workers = [w for w in app.workers if w.name == "poller"]
+            assert poller_workers and not poller_workers[0].is_cancelled
+            app._dispatch_wifi_join(ssid="CafeWiFi", bssid=None)
+            # Second concurrent call while in-flight must be ignored.
+            app._dispatch_wifi_join(ssid="CafeWiFi", bssid=None)
+            await pilot.pause(0.15)
+            assert not poller_workers[0].is_cancelled
+            assert calls == ["CafeWiFi"]
+
+    asyncio.run(_run())
+
+
+def test_calibrate_duration_rejects_non_finite_and_control_char_cell_len():
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(sensors_cmd._run_calibrate(["--duration", "-inf"]))
+    assert exc.value.code == 2
+    assert i18n.cell_len("\x07") == 0
+    assert troubleshoot_cmd._localize_check_name("telemetry") == "Telemetry"
+    assert troubleshoot_cmd._localize_check_name("latency_jitter") == "Latency / jitter"
+    assert troubleshoot_cmd._localize_check_name("inter_ap_roams") == "Inter-AP roams"
+    assert troubleshoot_cmd._localize_check_name("roam_rate") == "Roam rate"
+

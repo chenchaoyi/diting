@@ -718,13 +718,13 @@ class GroupedFooter(Static):
             ],
         ]
 
-        # Adapt spacing on narrow terminals (<126 cols) so the right-hand
-        # Info group (`m Events`, `k Companion`, `? Help`, `b Basics`) stays
-        # visible instead of clipping off the right edge.
+        # Adapt spacing on narrow terminals (<134 cols — full EN Wi-Fi footer
+        # is 132 cells including padding, ZH is 128) so the right-hand Info
+        # group (`m Events`, `k Companion`, `? Help`, `b Basics`) stays visible.
         width = getattr(self.size, "width", 0) or getattr(
             getattr(self.app, "size", None), "width", 160
         )
-        compact = 0 < width < 126
+        compact = 0 < width < 134
         sep = " │ " if compact else "  │  "
         gap = " " if compact else "  "
         out = Text()

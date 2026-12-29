@@ -190,6 +190,8 @@ class _CliPackage(_types.ModuleType):
         super().__setattr__(name, value)
         if name in _INTERNAL_ATTRS or name.startswith("__"):
             return
+        if isinstance(value, _types.ModuleType):
+            return
         # Ensure the owning submodule (if any) is loaded so patching an
         # attribute immediately propagates to it as well as any already-loaded
         # sibling submodules referencing the same name.
@@ -200,6 +202,10 @@ class _CliPackage(_types.ModuleType):
         for mod in _loaded_submodules():
             if hasattr(mod, name):
                 setattr(mod, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        super().__delattr__(name)
+        _OVERRIDES.pop(name, None)
 
 
 _sys.modules[__name__].__class__ = _CliPackage

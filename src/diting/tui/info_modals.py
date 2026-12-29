@@ -237,11 +237,18 @@ def _help_content() -> tuple[Text, Text]:
 
     section(t("Subcommands"))
     line(t("(no subcommand)"), t("launch the TUI dashboard (this view)"))
-    line("once",     t("print current connection details and exit"))
-    line("watch",    t("stream events as plain text until Ctrl+C"))
-    line("monitor",  t("headless JSONL events for long-runs / Home Assistant"))
-    line("calibrate", t("record an empty-room σ baseline (default 300 s)"))
-    line("analyze",  t("read a JSONL log and print rule-based insights"))
+    line("status",       t("print current connection details and exit"))
+    line("scan",         t("one-shot Wi-Fi / BLE / Bonjour / LAN scan"))
+    line("stream",       t("headless JSONL events for long-runs / Home Assistant"))
+    line("checkup",      t("room privacy, hidden-camera & gateway security checkup"))
+    line("troubleshoot", t("guided Wi-Fi diagnostics (zoom / slow / roam)"))
+    line("calibrate",    t("record an empty-room σ baseline (default 300 s)"))
+    line("analyze",      t("read a JSONL log and print rule-based insights"))
+    line("replay",       t("replay a saved JSONL capture with filters"))
+    line("companion",    t("manage diting-mobile pairing & remote camera"))
+    line("capture",      t("manage detached background capture sessions"))
+    line("setup",        t("drive & verify macOS helper permissions"))
+    line("update",       t("check for and install the latest release"))
 
     section(t("Event log (--log) — TUI + monitor share the schema"))
     body.append(
