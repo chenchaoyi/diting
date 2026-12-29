@@ -1463,7 +1463,7 @@ class DitingApp(App):
                 # sessions in busy environments.
                 self._ble_history.expire(snap_ids)
                 self._refresh_ble_panel()
-                self._sync_open_detail_modal()
+                self._sync_open_detail_modal(BLEDetailScreen)
         except Exception:
             # Don't let a poller hiccup tear down the whole TUI.
             pass
@@ -1650,7 +1650,7 @@ class DitingApp(App):
                     self._refresh_lan_panel()
                     # Modal-sync so the open detail tracks the latest
                     # snapshot (preserves selection across re-sort).
-                    self._sync_open_detail_modal()
+                    self._sync_open_detail_modal(LANDetailScreen)
                     # Refresh subtitle so the [probing] chip drops off
                     # after the consented one-shot sweep completes.
                     # The poller clears _one_shot_probe_armed inside
@@ -2517,12 +2517,15 @@ class DitingApp(App):
             if self._view_mode == "lan":
                 self.sub_title = self._build_subtitle()
 
-    def _sync_open_detail_modal(self) -> None:
+    def _sync_open_detail_modal(self, screen_type: type | None = None) -> None:
         """If a detail modal is currently on the screen stack, ask it
         to re-render against the App's latest selection. Walks the
         stack rather than peeking only at the top so future stacked
-        modals don't break the contract."""
+        modals don't break the contract. When ``screen_type`` is set,
+        only matching modal instances are refreshed."""
         for screen in self.screen_stack:
+            if screen_type is not None and not isinstance(screen, screen_type):
+                continue
             sync = getattr(screen, "sync_to_app_selection", None)
             if callable(sync):
                 sync()

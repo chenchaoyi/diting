@@ -392,6 +392,7 @@ _HUMAN_CHECK_LABELS: dict[str, str] = {
     "inter_ap_roams": "Inter-AP roams",
     "roam_rate": "Roam rate",
     "sticky_rssi_floor": "Sticky RSSI floor",
+    "network_changes": "Network changes",
 }
 
 

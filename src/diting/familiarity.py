@@ -169,13 +169,14 @@ def familiarity_key(
     NEVER uses a user-controllable display name as the key. The BLE ladder,
     strongest identity first:
 
-      1. ``ble:sd:<service_data_id>`` / static decoded sub-identity (MiBeacon
-         MAC, Ruuvi MAC, iBeacon UUID+major+minor) — immune to live sensor
-         counter churn.
+      1. Static decoded manufacturer sub-identity (Ruuvi MAC, iBeacon
+         UUID+major+minor) — immune to live sensor counter churn.
       2. ``ble:<manufacturer_hex>`` — the manufacturer payload (the per-device
          token the payload-fusion uses), non-Apple only.
-      3. ``ble:vn:<vendor_id>/<name>`` — the (company-id, name) fallback.
-      4. ``ble:vg:<vendor>`` — a coarse vendor GROUP, the last resort when a
+      3. ``ble:sd:<service_data_id>`` — static service-data identity (e.g.
+         MiBeacon MAC, Google FMDN EID).
+      4. ``ble:vn:<vendor_id>/<name>`` — the (company-id, name) fallback.
+      5. ``ble:vg:<vendor>`` — a coarse vendor GROUP, the last resort when a
          device was confidently attributed to a manufacturer (via OUI / SIG
          company-id / member-UUID / service-data UUID — all authoritative) but
          carries none of the above per-device tokens. It folds that vendor's

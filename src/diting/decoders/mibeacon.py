@@ -177,8 +177,15 @@ def decode(d: BLEDevice) -> dict[str, Any] | None:
                 out["mibeacon.moisture_pct"] = val[0]
             elif obj_id == 0x1009 and obj_len == 2:
                 out["mibeacon.conductivity_us_cm"] = int.from_bytes(val, "little")
-            elif obj_id in (0x000F, 0x1017) and obj_len >= 1:
-                out["mibeacon.motion"] = bool(val[0])
+            elif obj_id == 0x000F and obj_len >= 3:
+                # Motion-detected event carrying a 3-byte uint24 lux reading.
+                out["mibeacon.motion"] = True
+                out["mibeacon.illuminance_lux"] = int.from_bytes(val[:3], "little")
+            elif obj_id == 0x1017 and obj_len >= 4:
+                # Idle time without motion (uint32 seconds).
+                idle_s = int.from_bytes(val[:4], "little")
+                out["mibeacon.no_motion_s"] = idle_s
+                out["mibeacon.motion"] = idle_s == 0
             elif obj_id == 0x1019 and obj_len == 1:
                 out["mibeacon.door_open"] = val[0] == 0
             pos = val_end

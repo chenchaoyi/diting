@@ -93,7 +93,7 @@ _OBJECTS: dict[int, tuple[int, str, bool, float]] = {
     0x51: (2, "acceleration_m_s2", False, 0.001),
     0x52: (2, "gyroscope_deg_s", False, 0.001),
     0x55: (4, "volume_storage_l", False, 0.001),
-    0x56: (4, "conductivity_us_cm", False, 1.0),
+    0x56: (2, "conductivity_us_cm", False, 1.0),
     0x57: (1, "temperature_c", True, 1.0),
     0x58: (1, "temperature_c", True, 0.35),
     0x59: (1, "count", True, 1.0),
@@ -101,7 +101,7 @@ _OBJECTS: dict[int, tuple[int, str, bool, float]] = {
     0x5B: (4, "count", True, 1.0),
     0x5C: (4, "power_w", True, 0.01),
     0x5D: (2, "current_a", True, 0.001),
-    0x5E: (1, "direction_deg", False, 0.01),
+    0x5E: (2, "direction_deg", False, 0.01),
     0x5F: (2, "precipitation_mm", False, 0.1),
     0x60: (1, "channel", False, 1.0),
 }

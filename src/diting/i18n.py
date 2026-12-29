@@ -2331,6 +2331,7 @@ _ZH: dict[str, str] = {
     "inter_ap_roams": "跨 AP 漫游",
     "roam_rate": "漫游频率",
     "sticky_rssi_floor": "粘连弱信号下限",
+    "network_changes": "网络切换",
     "tx_rate": "协商速率",
     "phy_mode": "PHY 模式",
     "association": "Wi-Fi 关联",

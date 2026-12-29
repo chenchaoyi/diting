@@ -357,15 +357,17 @@ class BonjourPoller:
                 await run_daemon(self._start_browser)
             resolve_sem = asyncio.Semaphore(8)
 
-            async def _run_cb(item: tuple[str, str, str]) -> None:
+            async def _run_key_chain(items: list[tuple[str, str, str]]) -> None:
                 async with resolve_sem:
-                    await self._apply_callback(*item)
+                    for item in items:
+                        await self._apply_callback(*item)
 
             while not self._stopped:
                 # Drain queued callbacks (capped per tick so a burst never
-                # starves snapshot yields or stale eviction) and resolve
-                # add/update/probe requests concurrently under a bounded
-                # semaphore so unresponsive services do not stall the loop.
+                # starves snapshot yields or stale eviction). Group per
+                # (type_, name) so distinct services resolve concurrently
+                # while ops for the same service execute strictly in FIFO
+                # causal order (never resurrecting a removed service).
                 batch: list[tuple[str, str, str]] = []
                 while len(batch) < 32:
                     try:
@@ -373,17 +375,13 @@ class BonjourPoller:
                     except asyncio.QueueEmpty:
                         break
                 if batch:
-                    # Apply removals synchronously first so an immediately
-                    # following add/update does not race with a remove.
-                    removes = [it for it in batch if it[0] == "remove"]
-                    others = [it for it in batch if it[0] != "remove"]
-                    for it in removes:
-                        await self._apply_callback(*it)
-                    if others:
-                        await asyncio.gather(
-                            *(_run_cb(it) for it in others),
-                            return_exceptions=True,
-                        )
+                    by_key: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+                    for it in batch:
+                        by_key.setdefault((it[1], it[2]), []).append(it)
+                    await asyncio.gather(
+                        *(_run_key_chain(chain) for chain in by_key.values()),
+                        return_exceptions=True,
+                    )
                 now = datetime.now(timezone.utc)
                 self._maybe_kick_active_probes()
                 self._refresh_liveness_from_cache(now)
