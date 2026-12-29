@@ -143,6 +143,13 @@ def _pyinstaller_cmd() -> list[str]:
         "--collect-all", "nacl",
         "--collect-all", "cffi",
         "--hidden-import", "_cffi_backend",
+        # `diting.cli` lazy-loads subcommand modules via `importlib.import_module`
+        # for fast startup; PyInstaller's static analyzer misses dynamic imports
+        # and transitive lazy deps (`yaml`, `segno`). Collect the entire `diting`
+        # package tree and those lazy third-party packages explicitly.
+        "--collect-submodules", "diting",
+        "--collect-all", "yaml",
+        "--collect-all", "segno",
         # Ship the bundled OUI / service-type / Bonjour-category
         # data files. They live under src/diting/data/ and are read
         # via importlib.resources at runtime.

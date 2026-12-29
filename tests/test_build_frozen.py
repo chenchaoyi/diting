@@ -39,5 +39,13 @@ def test_frozen_cmd_keeps_core_collects():
     """A weak smoke that the rest of the lazy/data-file collection is intact
     (so this guard fails loudly if the command is gutted)."""
     pairs = set(zip(_cmd(), _cmd()[1:]))
-    for pkg in ("pyobjc_core", "pyobjc_framework_CoreWLAN", "textual", "zeroconf"):
+    for pkg in (
+        "pyobjc_core",
+        "pyobjc_framework_CoreWLAN",
+        "textual",
+        "zeroconf",
+        "yaml",
+        "segno",
+    ):
         assert ("--collect-all", pkg) in pairs, pkg
+    assert ("--collect-submodules", "diting") in pairs
