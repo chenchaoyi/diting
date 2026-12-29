@@ -416,6 +416,34 @@ def _format_scan_row(sensor: str, row: dict) -> str:
         else:
             suffix = f"  {_fmt(row.get('rssi_dbm'), ' dBm')}"
         return f"  {label}{suffix}"
+    if sensor == "lan":
+        ip = row.get("ip") or "?"
+        if row.get("is_self"):
+            name = t("this Mac")
+        elif row.get("is_gateway"):
+            name = t("gateway")
+        else:
+            name = (
+                row.get("bonjour_name")
+                or row.get("upnp_friendly_name")
+                or row.get("nbns_name")
+                or row.get("hostname")
+            )
+        dclass = row.get("device_class")
+        vendor = row.get("vendor")
+        mac = row.get("mac")
+        parts = [f"  {ip}"]
+        if name:
+            parts.append(str(name))
+        if dclass:
+            parts.append(f"[{t(str(dclass))}]")
+        if vendor:
+            parts.append(str(vendor))
+        elif row.get("is_randomised_mac"):
+            parts.append(t("(random MAC)"))
+        if mac and mac != "—":
+            parts.append(str(mac))
+        return "  ".join(parts)
     label = (
         row.get("ssid") or row.get("name")
         or row.get("hostname") or row.get("ip")

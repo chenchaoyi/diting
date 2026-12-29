@@ -457,8 +457,9 @@ def render_markdown(
         )
         lines.append(
             "- `ble_device_seen` / `ble_device_left` —— 一个 BLE 设备"
-            "（广播中或已连接）进入或老化出跟踪状态表。无去抖；连单条"
-            "广播的幽灵 MAC 也各发一个事件。"
+            "（广播中或已连接）进入或老化出跟踪状态表。匿名广播按场景执行"
+            "驻留门禁（home 5 s / office 15 s / public 30 s / audit 0 s），"
+            "同一设备的隐私轮换地址会聚簇合并。"
         )
         lines.append(
             "- `bonjour_service_seen` / `bonjour_service_left` —— 一个 "
@@ -496,8 +497,9 @@ def render_markdown(
         lines.append(
             "- `ble_device_seen` / `ble_device_left` — a BLE device "
             "(advertising OR connected) entered or aged out of the "
-            "tracked-state map. No debounce; even single-advertisement "
-            "ghost MACs fire one event each."
+            "tracked-state map. Anonymous adverts pass a scene-based "
+            "presence gate (home 5 s / office 15 s / public 30 s / "
+            "audit 0 s) and rotated addresses fold via the cluster merger."
         )
         lines.append(
             "- `bonjour_service_seen` / `bonjour_service_left` — an "

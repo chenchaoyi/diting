@@ -30,6 +30,8 @@ def _load_oui_cached(
         data = json.loads(Path(resolved_path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
+    if not isinstance(data, dict):
+        return {}
     return {
         str(k).lower(): str(v)
         for k, v in data.items()

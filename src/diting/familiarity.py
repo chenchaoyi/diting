@@ -24,7 +24,7 @@ import os
 import secrets
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -124,7 +124,7 @@ def _static_mfg_identity(
     brand-new familiarity key on every advertisement while letting real
     iBeacons and RuuviTags track reliably across sessions.
     """
-    if not manufacturer_hex:
+    if not isinstance(manufacturer_hex, str) or not manufacturer_hex:
         return None
     try:
         blob = bytes.fromhex(manufacturer_hex)
@@ -187,30 +187,34 @@ def familiarity_key(
     Never the rotating UUID.
     """
     if kind == "ble":
-        static_sub = _static_mfg_identity(vendor_id, manufacturer_hex)
+        mfg = manufacturer_hex if isinstance(manufacturer_hex, str) else None
+        sd_id = service_data_id if isinstance(service_data_id, str) else None
+        name_str = name if isinstance(name, str) else None
+        vendor_str = vendor if isinstance(vendor, str) else None
+        static_sub = _static_mfg_identity(vendor_id, mfg)
         if static_sub:
             return f"ble:{static_sub}"
         if (
             vendor_id != _COMPANY_APPLE
-            and manufacturer_hex
-            and len(manufacturer_hex) >= _PAYLOAD_KEY_MIN_HEXLEN
+            and mfg
+            and len(mfg) >= _PAYLOAD_KEY_MIN_HEXLEN
         ):
-            return f"ble:{manufacturer_hex}"
-        if service_data_id:
-            return f"ble:sd:{service_data_id}"
-        if name:
+            return f"ble:{mfg}"
+        if sd_id:
+            return f"ble:sd:{sd_id}"
+        if name_str:
             from .ble import is_ephemeral_token_name
-            if not is_ephemeral_token_name(name):
-                return f"ble:vn:{vendor_id}/{name}"
-        if vendor_id != _COMPANY_APPLE and vendor:
-            return f"ble:vg:{vendor}"
+            if not is_ephemeral_token_name(name_str):
+                return f"ble:vn:{vendor_id}/{name_str}"
+        if vendor_id != _COMPANY_APPLE and vendor_str:
+            return f"ble:vg:{vendor_str}"
         return None
     if kind == "ap":
-        return f"ap:{bssid.lower()}" if bssid else None
+        return f"ap:{bssid.lower()}" if isinstance(bssid, str) and bssid else None
     if kind == "lan":
-        return f"lan:{mac.lower()}" if mac else None
+        return f"lan:{mac.lower()}" if isinstance(mac, str) and mac else None
     if kind == "bonjour":
-        return f"bonjour:{service}" if service else None
+        return f"bonjour:{service}" if isinstance(service, str) and service else None
     return None
 
 
@@ -311,6 +315,7 @@ class FamiliarityStore:
     def __init__(self, path: Path | str) -> None:
         self._path = Path(path)
         self._lock = threading.RLock()
+        self._io_lock = threading.Lock()
         self._records: dict[str, _Record] = {}
         self._salt: bytes | None = None
         self._load()
@@ -497,20 +502,21 @@ class FamiliarityStore:
 
     def flush(self, now: datetime | None = None) -> None:
         now = _aware(now) if now is not None else datetime.now().astimezone()
-        with self._lock:
-            self._prune(now)
-            payload_text = json.dumps(
-                {k: r.to_json() for k, r in self._records.items()},
-                ensure_ascii=False,
-            )
-        try:
-            atomic_write_text(
-                self._path,
-                payload_text,
-                mode=0o600,
-            )
-        except OSError:
-            pass  # best-effort persistence; never crash the monitor
+        with self._io_lock:
+            with self._lock:
+                self._prune(now)
+                payload_text = json.dumps(
+                    {k: r.to_json() for k, r in self._records.items()},
+                    ensure_ascii=False,
+                )
+            try:
+                atomic_write_text(
+                    self._path,
+                    payload_text,
+                    mode=0o600,
+                )
+            except OSError:
+                pass  # best-effort persistence; never crash the monitor
 
     def _prune(self, now: datetime) -> None:
         with self._lock:
@@ -524,10 +530,12 @@ class FamiliarityStore:
                 return False
 
             # Age out stale entities, preserving trusted + actively muted rows.
+            # Unparseable last_seen falls back to epoch-0 (expired), never `now`.
+            epoch0 = datetime(1970, 1, 1, tzinfo=timezone.utc)
             cutoff = now - timedelta(days=_AGE_OUT_DAYS)
             live = {
                 k: r for k, r in self._records.items()
-                if _is_pinned(r) or (_parse(r.last_seen) or now) >= cutoff
+                if _is_pinned(r) or (_parse(r.last_seen) or epoch0) >= cutoff
             }
             if len(live) > _MAX_ENTITIES:
                 pinned = {k: r for k, r in live.items() if _is_pinned(r)}
@@ -535,7 +543,7 @@ class FamiliarityStore:
                     (k, r) for k, r in live.items() if k not in pinned
                 ]
                 unpinned.sort(
-                    key=lambda kv: _parse(kv[1].last_seen) or now,
+                    key=lambda kv: _parse(kv[1].last_seen) or epoch0,
                     reverse=True,
                 )
                 cap = max(0, _MAX_ENTITIES - len(pinned))

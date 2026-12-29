@@ -474,3 +474,10 @@ When `--anonymize` is active, `report_to_dict` and `render` SHALL redact local f
 #### Scenario: Neighbor rf_stir event does not fabricate a phantom network entry
 - **WHEN** a log records `link_state(associated, ssid="Home", bssid="aa:aa:aa:00:00:01")` followed by `rf_stir(bssid="bb:bb:bb:00:00:09")`
 - **THEN** `aggregate_per_network()` attributes the stir event to `Home (aa:aa:aa:00:00:01)` rather than creating a `Home (bb:bb:bb:00:00:09)` entry
+
+### Requirement: Analyzer SHALL rank yaml/auto scene sources above default and keep BLE glossary accurate
+`analyze()` SHALL rank `session_meta` scene sources `cli > env > yaml > auto > default` and `render_markdown()` SHALL describe scene-based BLE presence gating and cluster merging in its EN and ZH glossaries.
+
+#### Scenario: Auto-detected scene beats default across merged logs
+- **WHEN** `analyze()` merges a `default` `home` `session_meta` with an `auto` `office` `session_meta`
+- **THEN** the `auto` source outranks `default`

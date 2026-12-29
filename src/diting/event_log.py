@@ -186,12 +186,15 @@ class EventLogger:
         # we only emit on connect/disconnect transitions; BSSID-
         # to-BSSID changes go through emit_roam instead.
         self._last_assoc_bssid: str | None | object = _UNSET
+        self._last_associated: bool | object = _UNSET
         self._io_failed: bool = False
         self._closed: bool = False
         # Session-meta is written exactly once, on first call. The
         # idempotency flag lets callers ask for it unconditionally
-        # without double-writing if the codepath fires twice.
+        # without double-writing if the codepath fires twice. Cached
+        # so size-based log rotation can replay context into the new file.
         self._session_meta_written: bool = False
+        self._last_session_meta: dict[str, Any] | None = None
         # capture-sampling: last-emit wall-clock for the throttled local-only
         # periodic samples. None until the first emit.
         self._last_link_sample: datetime | None = None
@@ -325,6 +328,7 @@ class EventLogger:
             payload["monitors"] = monitors
         if permissions is not None:
             payload["permissions"] = permissions
+        self._last_session_meta = dict(payload)
         self._emit(payload)
         self._session_meta_written = True
 
@@ -352,14 +356,14 @@ class EventLogger:
             return
         if now is None:
             now = datetime.now(timezone.utc)
+        is_assoc = conn is not None
         new_bssid = conn.bssid.lower() if conn and conn.bssid else None
-        prev = self._last_assoc_bssid
-        if prev is _UNSET:
+        prev_assoc = self._last_associated
+        if prev_assoc is _UNSET:
             # First poll: emit a synthetic "associated" if we have
-            # a connection, else stay quiet (no point emitting
-            # "session started disassociated" — that's the boring
-            # case and it shows up in the next real event anyway).
-            if new_bssid is not None and conn is not None:
+            # a connection (even if BSSID is redacted by macOS TCC),
+            # else stay quiet.
+            if is_assoc and conn is not None:
                 payload = {
                     "ts": _iso(now),
                     "type": "link_state",
@@ -369,26 +373,22 @@ class EventLogger:
                 }
                 if vendor:
                     payload["vendor"] = vendor
-                # Desktop-local: the connection cipher, for the
-                # security_downgrade threat. Stripped before the wire
-                # (LOCAL_ONLY_FIELDS) — it is not part of the link_state wire
-                # vocabulary — but the threat engine reads it off the observed
-                # payload, and it stays in the JSONL log.
                 if conn.security:
                     payload["security"] = conn.security
                 q = _link_quality(conn)
                 if q:
                     payload["quality"] = q  # local-only nested object
                 self._emit(payload)
+            self._last_associated = is_assoc
             self._last_assoc_bssid = new_bssid
             return
-        if (prev is None) == (new_bssid is None):
-            # Either both None (still disassociated) or both set
-            # (still associated, possibly on a different BSSID
-            # which roam handles). No link_state edge.
+        if prev_assoc == is_assoc:
+            # Either still disassociated or still associated (possibly on a
+            # different BSSID which roam handles, or transient BSSID redaction
+            # which must NOT fire false disassociated / deauth_storm).
             self._last_assoc_bssid = new_bssid
             return
-        if new_bssid is None:
+        if not is_assoc:
             self._emit({
                 "ts": _iso(now),
                 "type": "link_state",
@@ -397,7 +397,7 @@ class EventLogger:
                 "bssid": None,
             })
         else:
-            assert conn is not None  # for type checker; new_bssid → conn
+            assert conn is not None
             payload = {
                 "ts": _iso(now),
                 "type": "link_state",
@@ -413,6 +413,7 @@ class EventLogger:
             if q:
                 payload["quality"] = q  # local-only nested object
             self._emit(payload)
+        self._last_associated = is_assoc
         self._last_assoc_bssid = new_bssid
 
     def emit_link_state(self, event: LinkStateEvent) -> None:
@@ -874,10 +875,11 @@ class EventLogger:
     def _stable_id(self, key: str | None) -> str | None:
         if self._familiarity is None or not key:
             return None
-        # Coarse vendor-group keys (`ble:vg:<vendor>`) collapse all payload-less
-        # devices from a manufacturer for familiarity recurrence, NOT per-device
-        # identity — never emit `stable_id` from them.
-        if key.startswith("ble:vg:"):
+        # Coarse vendor-group (`ble:vg:`) and shared model-name (`ble:vn:`)
+        # keys are NOT hardware-unique per-device tokens — emitting a
+        # `stable_id` for them would make unrelated people's headphones
+        # (e.g. "WH-1000XM5") look like the same tracker across locations.
+        if key.startswith(("ble:vg:", "ble:vn:")):
             return None
         return self._familiarity.stable_id_for(key)
 
@@ -1045,13 +1047,33 @@ class EventLogger:
                     os.replace(src, dst)
                 except OSError:
                     pass
+        rotated = False
         if base.exists():
             try:
                 os.replace(base, Path(f"{base}.1"))
+                rotated = True
             except OSError:
                 pass
         self._sink = open_private_append(base, mode=0o600)
-        self._bytes_written = 0
+        if rotated:
+            self._bytes_written = 0
+            # Replay session_meta directly into the fresh rotated file (without
+            # notifying observers) so post-rotation logs retain scene/coverage context.
+            if self._last_session_meta is not None:
+                meta = dict(self._last_session_meta)
+                meta["ts"] = _iso(datetime.now().astimezone())
+                meta_line = json.dumps(meta, ensure_ascii=False, separators=(",", ":")) + "\n"
+                try:
+                    self._sink.write(meta_line)
+                    self._sink.flush()
+                    self._bytes_written = len(meta_line.encode("utf-8"))
+                except OSError:
+                    pass
+        else:
+            try:
+                self._bytes_written = base.stat().st_size if base.exists() else 0
+            except OSError:
+                self._bytes_written = 0
 
     def _write(self, payload: dict[str, Any]) -> None:
         sink = self._sink

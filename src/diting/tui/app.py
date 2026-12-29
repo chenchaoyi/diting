@@ -1405,6 +1405,35 @@ class DitingApp(App):
         )
         self._events_ring.push(ev)
         self._event_logger.emit_network_change(ev)
+        # Re-record currently-active BLE devices in the new location epoch so a
+        # continuously carried tracker triggers `follows_you` without needing
+        # to TTL-expire and re-appear.
+        if self._threat_engine is not None and self._latest_ble:
+            from ..ble import service_data_identity
+            from ..familiarity import familiarity_key
+            active_payloads: list[dict[str, object]] = []
+            for d in self._latest_ble:
+                fkey = familiarity_key(
+                    "ble",
+                    manufacturer_hex=d.manufacturer_hex,
+                    vendor_id=d.vendor_id,
+                    name=d.name,
+                    service_data_id=service_data_identity(d.service_data),
+                    vendor=d.vendor,
+                )
+                sid = self._event_logger._stable_id(fkey)
+                p: dict[str, object] = {
+                    "identifier": d.identifier,
+                    "device_type": d.type,
+                    "name": d.name,
+                    "vendor": d.vendor,
+                }
+                if sid:
+                    p["stable_id"] = sid
+                if self._familiarity is not None and fkey:
+                    p["familiarity"] = self._familiarity.classify(fkey)
+                active_payloads.append(p)
+            self._threat_engine.observe_active_ble(active_payloads)
         # Reset latency aggregates so the diagnostics line does
         # not keep showing the old network's RTT until the new
         # poller produces samples.
