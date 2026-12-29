@@ -85,7 +85,6 @@ def _run_status(args: list[str] | None = None) -> None:
         )
         sys.exit(2)
     backend = _backend.get_wifi_backend()()
-    inv = load_inventory()
     conn = backend.get_connection()
     state = backend.permission_state()
     if json_mode:
@@ -98,6 +97,7 @@ def _run_status(args: list[str] | None = None) -> None:
         }
         print(json.dumps(payload, ensure_ascii=False))
         sys.exit(0 if conn is not None else 1)
+    inv = load_inventory()
     print(t("backend:    {name}", name=backend.name))
     if conn is None:
         print(t("status:     not associated"))

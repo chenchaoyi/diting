@@ -283,6 +283,7 @@ class BLEScanUpdate:
 # ---------- vendor lookup ----------
 
 _VENDORS_PATH = Path(__file__).resolve().parent / "data" / "bluetooth_vendors.json"
+_VENDORS_DEFAULT_CACHE: dict[int, str] | None = None
 
 
 def load_vendors(path: Path | None = None) -> dict[int, str]:
@@ -294,12 +295,15 @@ def load_vendors(path: Path | None = None) -> dict[int, str]:
     resolution then falls through to ``None`` and the UI shows the
     raw company ID.
     """
-    if path is None:
-        path = _VENDORS_PATH
-    if not path.is_file():
+    global _VENDORS_DEFAULT_CACHE
+    is_default = path is None or path == _VENDORS_PATH
+    if is_default and _VENDORS_DEFAULT_CACHE is not None:
+        return _VENDORS_DEFAULT_CACHE
+    target = _VENDORS_PATH if path is None else path
+    if not target.is_file():
         return {}
     try:
-        data = json.loads(path.read_text())
+        data = json.loads(target.read_text())
     except (OSError, json.JSONDecodeError):
         return {}
     out: dict[int, str] = {}
@@ -310,6 +314,8 @@ def load_vendors(path: Path | None = None) -> dict[int, str]:
             out[int(k)] = str(v)
         except (TypeError, ValueError):
             continue
+    if is_default:
+        _VENDORS_DEFAULT_CACHE = out
     return out
 
 
@@ -446,12 +452,19 @@ def load_member_uuids(path: Path | None = None) -> dict[str, str]:
     return _load_uuid_table(path or _MEMBER_UUIDS_PATH)
 
 
+_APPEARANCES_DEFAULT_CACHE: dict[int, str] | None = None
+
+
 def load_appearances(path: Path | None = None) -> dict[int, str]:
     """Load the bundled SIG 16-bit GATT Appearance → category/subcategory map.
 
     Source: ``assigned_numbers/core/appearance_values.yaml``. Maps decimal
     16-bit appearance codes (e.g. 961 → "Keyboard", 962 → "Mouse").
     """
+    global _APPEARANCES_DEFAULT_CACHE
+    is_default = path is None or path == _APPEARANCES_PATH
+    if is_default and _APPEARANCES_DEFAULT_CACHE is not None:
+        return _APPEARANCES_DEFAULT_CACHE
     target = path or _APPEARANCES_PATH
     raw = _load_uuid_table(target)
     out: dict[int, str] = {}
@@ -460,6 +473,8 @@ def load_appearances(path: Path | None = None) -> dict[int, str]:
             out[int(k)] = v
         except ValueError:
             continue
+    if is_default:
+        _APPEARANCES_DEFAULT_CACHE = out
     return out
 
 
@@ -647,6 +662,13 @@ def is_ephemeral_token_name(name: str | None) -> bool:
     return True
 
 
+_COMPILED_NAME_PATTERN_VENDORS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern, re.IGNORECASE), vendor)
+    for pattern, vendor in _NAME_PATTERN_VENDORS
+    if vendor is not None
+)
+
+
 def lookup_name_vendor(name: str | None) -> str | None:
     """Heuristic vendor inference from a localName prefix.
 
@@ -660,15 +682,13 @@ def lookup_name_vendor(name: str | None) -> str | None:
     """
     if not name:
         return None
-    for pattern, vendor in _NAME_PATTERN_VENDORS:
-        if vendor is None:
-            continue
+    for regex, vendor in _COMPILED_NAME_PATTERN_VENDORS:
         # Use search rather than match so patterns without a leading
         # ``^`` anchor can fire on substrings — `Magic Keyboard` shows
         # up in user-renamed peripherals like "ccy's Magic Keyboard"
         # which a strict prefix match would miss. Patterns that DO want
         # to anchor at the start keep their explicit ``^``.
-        if re.search(pattern, name, re.IGNORECASE):
+        if regex.search(name):
             return vendor
     return None
 
@@ -1758,18 +1778,19 @@ def merge_for_display(
                 rest.extend(members)
 
         remaining = sorted(rest, key=_key, reverse=True)
-        while remaining:
-            anchor = remaining[0]
+        n = len(remaining)
+        i = 0
+        while i < n:
+            anchor = remaining[i]
             anchor_rssi = _key(anchor)
-            cluster = [anchor]
-            kept: list[BLEDevice] = []
-            for d in remaining[1:]:
-                if abs(_key(d) - anchor_rssi) <= rssi_window_db:
-                    cluster.append(d)
-                else:
-                    kept.append(d)
-            out.append(_fold_cluster(cluster) if len(cluster) > 1 else anchor)
-            remaining = kept
+            j = i + 1
+            while j < n and (anchor_rssi - _key(remaining[j])) <= rssi_window_db:
+                j += 1
+            if j - i > 1:
+                out.append(_fold_cluster(remaining[i:j]))
+            else:
+                out.append(anchor)
+            i = j
 
     out.extend(unmergeable)
     out.sort(key=_key, reverse=True)
@@ -1937,17 +1958,9 @@ class BLEPoller:
         # in O(1) without scanning every cluster's members set.
         self._clusters: dict[str, _BLECluster] = {}
         self._identifier_to_cluster: dict[str, str] = {}
-        self._vendors = vendors if vendors is not None else load_vendors()
-        # OUI lookup is only consulted for connected peripherals (which
-        # arrive without manufacturer_data). Lazy-load on first use; the
-        # bundled JSON parses in well under a millisecond.
-        self._ouis = ouis if ouis is not None else load_ouis()
-        # SIG-assigned member service UUIDs. Used as a vendor fallback
-        # when the advertisement omits manufacturer_data, plus for
-        # service-column labelling.
-        self._member_uuids = (
-            member_uuids if member_uuids is not None else load_member_uuids()
-        )
+        self._vendors: dict[int, str] | None = vendors
+        self._ouis: dict[str, str] | None = ouis
+        self._member_uuids: dict[str, str] | None = member_uuids
         self._devices: dict[str, BLEDevice] = {}
         # Currently-connected peripherals from the helper's
         # retrieveConnectedPeripherals snapshot. Lives in a parallel
@@ -2022,6 +2035,23 @@ class BLEPoller:
         finally:
             self.stop()
             await asyncio.gather(*self._tasks, return_exceptions=True)
+            proc = self._proc
+            if proc is not None and getattr(proc, "returncode", None) is None:
+                wait_fn = getattr(proc, "wait", None)
+                if callable(wait_fn):
+                    try:
+                        await asyncio.wait_for(wait_fn(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        try:
+                            proc.kill()
+                        except (ProcessLookupError, OSError, AttributeError):
+                            pass
+                        try:
+                            await asyncio.wait_for(wait_fn(), timeout=0.5)
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
 
     @property
     def permission_state(self) -> str:
@@ -2039,7 +2069,21 @@ class BLEPoller:
             except (ProcessLookupError, OSError):
                 pass
 
+    def _ensure_tables(self) -> None:
+        if self._vendors is None:
+            self._vendors = load_vendors()
+        if self._ouis is None:
+            self._ouis = load_ouis()
+        if self._member_uuids is None:
+            self._member_uuids = load_member_uuids()
+
     async def _reader_loop(self) -> None:
+        if (
+            self._vendors is None
+            or self._ouis is None
+            or self._member_uuids is None
+        ):
+            await asyncio.to_thread(self._ensure_tables)
         try:
             if self._spawn_override is not None:
                 self._proc = await self._spawn_override()

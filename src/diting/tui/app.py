@@ -16,6 +16,7 @@ Bindings: q quit · p pause · r force-rescan.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import os
 import re
 import time
@@ -1918,7 +1919,8 @@ class EventsPanel(RichLog):
         # Backdated arrival (e.g. presence-gated BLEDeviceSeenEvent stamped
         # with first_seen): insert in chronological order and repaint so the
         # bottom strip never displays timestamps moving backwards.
-        ordered = sorted((*self._entries, entry), key=lambda item: (item[0], item[1]))
+        ordered = list(self._entries)
+        bisect.insort(ordered, entry, key=lambda item: (item[0], item[1]))
         maxlen = self._entries.maxlen
         if maxlen is not None and len(ordered) > maxlen:
             ordered = ordered[-maxlen:]
@@ -6594,6 +6596,8 @@ class DitingApp(App):
         scene_source: str = "default",
         enable_latency: bool = True,
         enable_environment: bool = True,
+        enable_mdns: bool = True,
+        enable_lan: bool = True,
         calibration_path: str | None = None,
         event_log_path: str | None = None,
         notify: bool = False,
@@ -6607,6 +6611,8 @@ class DitingApp(App):
         self._poller = WiFiPoller(backend, scan_interval=scan_interval)
         self._enable_latency = enable_latency
         self._enable_environment = enable_environment
+        self._enable_mdns = enable_mdns
+        self._enable_lan = enable_lan
         self._calibration_path = calibration_path
         self._notify_enabled = notify
         self._watchdog_cfg: WatchdogConfig | None = (
@@ -7062,7 +7068,9 @@ class DitingApp(App):
             self._camera_timer.stop()
             self._camera_timer = None
         if self.is_mounted:
-            self.sub_title = self._build_subtitle()
+            new_sub = self._build_subtitle()
+            if new_sub != self.sub_title:
+                self.sub_title = new_sub
 
     def _is_companion_revoked(self, sink) -> bool:
         if getattr(sink, "is_unpaired", None) and sink.is_unpaired():
@@ -7089,7 +7097,9 @@ class DitingApp(App):
             self._apply_companion_sink(None)
             return
         if self.is_mounted:
-            self.sub_title = self._build_subtitle()
+            new_sub = self._build_subtitle()
+            if new_sub != self.sub_title:
+                self.sub_title = new_sub
 
     async def _companion_camera_tick(self) -> None:
         """One remote-camera driver step (drain commands + capture/forward a
@@ -7283,7 +7293,9 @@ class DitingApp(App):
                         event.connection.timestamp,
                         ssid=event.connection.ssid,
                     )
-                    await self._collect_environment_events(event.connection.timestamp)
+                    await self._collect_environment_events(
+                        event.connection.timestamp, refresh_env=False,
+                    )
                 # Refresh the scan panel too so the synthesised row for
                 # the current AP picks up live RSSI / channel changes
                 # between scans (1 Hz vs 7 Hz).
@@ -7316,7 +7328,7 @@ class DitingApp(App):
                                 r.bssid, r.rssi_dbm, r.timestamp,
                                 ssid=r.ssid,
                             )
-                    await self._collect_environment_events(now)
+                    await self._collect_environment_events(now, refresh_env=False)
                 self._refresh_scan_panel()
             elif isinstance(event, RoamEvent):
                 self._events_ring.push(event)
@@ -7350,7 +7362,9 @@ class DitingApp(App):
                     ),
                 )
 
-    async def _collect_environment_events(self, now: datetime) -> None:
+    async def _collect_environment_events(
+        self, now: datetime, *, refresh_env: bool = True,
+    ) -> None:
         """Fire any pending stir events into the ring buffer + panel.
 
         Called on every connection/scan update; the monitor itself
@@ -7406,7 +7420,8 @@ class DitingApp(App):
             self._sigma_history = [
                 e for e in self._sigma_history if e[0] >= cutoff
             ]
-        self._refresh_environment_panel()
+        if refresh_env and self._view_mode == "wifi":
+            self._refresh_environment_panel()
 
     async def _consume_latency_events(self) -> None:
         """Drive a LatencyPoller, rebuilding it on network change.
@@ -7492,7 +7507,8 @@ class DitingApp(App):
                         if not live_gw:
                             self._latency_gw_agg = None
                             self._latency_wan_agg = None
-                            self._refresh_environment_panel()
+                            if self._view_mode == "wifi":
+                                self._refresh_environment_panel()
                         break
                     if self._latest_connection is not None:
                         if self._latest_connection.ssid is not None:
@@ -7561,7 +7577,8 @@ class DitingApp(App):
                                 },
                                 target=ev.target,
                             )
-                    self._refresh_environment_panel()
+                    if self._view_mode == "wifi":
+                        self._refresh_environment_panel()
             except Exception:
                 # Same pattern as the BLE consumer — a poller
                 # hiccup must not tear down the TUI. Back off briefly before
@@ -7722,7 +7739,7 @@ class DitingApp(App):
         thread via `asyncio.to_thread`, so this method returns to the
         UI thread synchronously.
         """
-        if self._mdns_poller is not None or self._mdns_starting:
+        if not self._enable_mdns or self._mdns_poller is not None or self._mdns_starting:
             return
         self._mdns_starting = True
         self.run_worker(
@@ -7809,7 +7826,11 @@ class DitingApp(App):
         LAN view (fourth `n` press). Idempotent — second + call is a
         no-op once the poller is constructed.
         """
-        if self._lan_inventory_poller is not None or self._lan_inventory_starting:
+        if (
+            not self._enable_lan
+            or self._lan_inventory_poller is not None
+            or self._lan_inventory_starting
+        ):
             return
         self._lan_inventory_starting = True
         self.run_worker(

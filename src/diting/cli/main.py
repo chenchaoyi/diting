@@ -2,25 +2,38 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 import sys
 from collections.abc import Callable
 
 from .. import i18n
 from ..i18n import t
-from . import (
-    analyze_cmd as _analyze_cmd,
-    args as _args,
-    capture_cmd as _capture_cmd,
-    checkup_cmd as _checkup_cmd,
-    companion_cmd as _companion_cmd,
-    registry as _registry,
-    replay_cmd as _replay_cmd,
-    sensors_cmd as _sensors_cmd,
-    setup_cmd as _setup_cmd,
-    troubleshoot_cmd as _troubleshoot_cmd,
-)
+from . import args as _args, registry as _registry
+
+
+def _cmd_module(name: str):
+    """Load a CLI command submodule through ``diting.cli`` so any active
+    monkeypatch overrides on the package are applied before dispatch."""
+    from . import _load_submodule
+    return _load_submodule(name)
+
+
+_LAZY_SUBMODULE_ALIASES = frozenset({
+    "_analyze_cmd",
+    "_capture_cmd",
+    "_checkup_cmd",
+    "_companion_cmd",
+    "_replay_cmd",
+    "_sensors_cmd",
+    "_setup_cmd",
+    "_troubleshoot_cmd",
+})
+
+
+def __getattr__(name: str):
+    if name in _LAZY_SUBMODULE_ALIASES:
+        return _cmd_module(name[1:])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _resolve_scene_and_lan(
@@ -57,11 +70,12 @@ def _resolve_scene_and_lan(
 
 
 def _dispatch_status(rest: list[str], _scene_cli: str | None) -> None:
-    _sensors_cmd._run_status(rest)
+    _cmd_module("sensors_cmd")._run_status(rest)
 
 
 def _dispatch_scan(rest: list[str], _scene_cli: str | None) -> None:
-    asyncio.run(_sensors_cmd._run_scan(rest))
+    import asyncio
+    asyncio.run(_cmd_module("sensors_cmd")._run_scan(rest))
 
 
 def _dispatch_stream(
@@ -71,6 +85,7 @@ def _dispatch_stream(
     ble_gate_cli: float | None = None,
     notify_cli: bool = False,
 ) -> None:
+    import asyncio
     (
         _scene_name,
         scene_source,
@@ -78,7 +93,7 @@ def _dispatch_stream(
         lan_active_probe,
         lan_upnp_fetch,
     ) = _resolve_scene_and_lan(scene_cli)
-    asyncio.run(_sensors_cmd._run_stream(
+    asyncio.run(_cmd_module("sensors_cmd")._run_stream(
         rest,
         scene_source=scene_source,
         ble_presence_gate_s=_args._resolve_ble_presence_gate(
@@ -91,43 +106,44 @@ def _dispatch_stream(
 
 
 def _dispatch_calibrate(rest: list[str], _scene_cli: str | None) -> None:
+    import asyncio
     try:
-        asyncio.run(_sensors_cmd._run_calibrate(rest))
+        asyncio.run(_cmd_module("sensors_cmd")._run_calibrate(rest))
     except KeyboardInterrupt:
         print(t("Calibration cancelled."))
         sys.exit(130)
 
 
 def _dispatch_analyze(rest: list[str], _scene_cli: str | None) -> None:
-    _analyze_cmd._run_analyze(rest)
+    _cmd_module("analyze_cmd")._run_analyze(rest)
 
 
 def _dispatch_replay(rest: list[str], _scene_cli: str | None) -> None:
-    _replay_cmd._run_replay(rest)
+    _cmd_module("replay_cmd")._run_replay(rest)
 
 
 def _dispatch_troubleshoot(rest: list[str], _scene_cli: str | None) -> None:
-    _troubleshoot_cmd._run_troubleshoot(rest)
+    _cmd_module("troubleshoot_cmd")._run_troubleshoot(rest)
 
 
 def _dispatch_checkup(rest: list[str], _scene_cli: str | None) -> None:
-    _checkup_cmd._run_checkup(rest)
+    _cmd_module("checkup_cmd")._run_checkup(rest)
 
 
 def _dispatch_companion(rest: list[str], _scene_cli: str | None) -> None:
-    _companion_cmd._run_companion(rest)
+    _cmd_module("companion_cmd")._run_companion(rest)
 
 
 def _dispatch_capture(rest: list[str], scene_cli: str | None) -> None:
-    _capture_cmd._run_capture(rest, scene=scene_cli)
+    _cmd_module("capture_cmd")._run_capture(rest, scene=scene_cli)
 
 
 def _dispatch_setup(rest: list[str], _scene_cli: str | None) -> None:
-    _setup_cmd._run_setup(rest)
+    _cmd_module("setup_cmd")._run_setup(rest)
 
 
 def _dispatch_update(rest: list[str], _scene_cli: str | None) -> None:
-    _setup_cmd._run_update(rest)
+    _cmd_module("setup_cmd")._run_update(rest)
 
 
 def _dispatch_capabilities(rest: list[str], _scene_cli: str | None) -> None:
@@ -217,7 +233,7 @@ def _dispatch() -> None:
             lan_active_probe,
             lan_upnp_fetch,
         ) = _resolve_scene_and_lan(scene_cli)
-        _setup_cmd._run_tui(
+        _cmd_module("setup_cmd")._run_tui(
             log_path=log_path,
             notify=tui_notify,
             ble_presence_gate_s=_args._resolve_ble_presence_gate(

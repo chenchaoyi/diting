@@ -34,6 +34,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+_ORIG_SUBPROCESS_RUN = subprocess.run
+
 from .backend import AssociateResult
 from .models import ScanResult, normalize_bssid
 from .sanitize import sanitize_text
@@ -129,8 +131,9 @@ def _is_rosetta_on_arm64() -> bool:
         return False
 
 
-def _is_universal_with_arm64(binary: str) -> bool:
-    """True iff ``binary`` is a Mach-O universal (fat) binary carrying an arm64 slice."""
+@functools.lru_cache(maxsize=8)
+def _is_universal_with_arm64_cached(binary: str, mtime_ns: int, size: int) -> bool:
+    del mtime_ns, size  # cache invalidation keys only
     try:
         with open(binary, "rb") as fh:
             hdr = fh.read(8)
@@ -154,6 +157,15 @@ def _is_universal_with_arm64(binary: str) -> bool:
             return False
     except OSError:
         return False
+
+
+def _is_universal_with_arm64(binary: str) -> bool:
+    """True iff ``binary`` is a Mach-O universal (fat) binary carrying an arm64 slice."""
+    try:
+        st = os.stat(binary)
+    except OSError:
+        return False
+    return _is_universal_with_arm64_cached(binary, st.st_mtime_ns, st.st_size)
 
 
 def _helper_argv(binary: str, *args: str) -> list[str]:
@@ -536,24 +548,23 @@ def _dedup_by_bssid(rows: list[ScanResult]) -> list[ScanResult]:
     # strongest RSSI; preserve first-seen order across distinct BSSIDs.
     # Rows with bssid=None (TCC-redacted path) bypass dedup — every
     # such row is its own anonymous scan result.
-    seen: dict[str, ScanResult] = {}
+    seen_idx: dict[str, int] = {}
     out: list[ScanResult] = []
     for r in rows:
         if r.bssid is None:
             out.append(r)
             continue
-        prev = seen.get(r.bssid)
-        if prev is None:
-            seen[r.bssid] = r
+        idx = seen_idx.get(r.bssid)
+        if idx is None:
+            seen_idx[r.bssid] = len(out)
             out.append(r)
             continue
+        prev = out[idx]
         prev_rssi = prev.rssi_dbm if prev.rssi_dbm is not None else -200
         new_rssi = r.rssi_dbm if r.rssi_dbm is not None else -200
         if new_rssi > prev_rssi:
             # Replace in-place at the prev position to keep order stable.
-            idx = out.index(prev)
             out[idx] = r
-            seen[r.bssid] = r
     return out
 
 
@@ -721,7 +732,28 @@ def has_bluetooth_authorization_subcommand(binary: str) -> bool:
     return _help_mentions(binary, "bluetooth-authorization")
 
 
+@functools.lru_cache(maxsize=16)
+def _help_blob_cached(binary: str, mtime_ns: int, size: int) -> bytes:
+    del mtime_ns, size
+    try:
+        proc = subprocess.run(
+            [binary, "--help"], capture_output=True, timeout=5, check=False
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return b""
+    return (proc.stdout or b"") + (proc.stderr or b"")
+
+
 def _help_mentions(binary: str, token: str) -> bool:
+    if subprocess.run is _ORIG_SUBPROCESS_RUN:
+        try:
+            st = os.stat(binary)
+            if os.path.isfile(binary):
+                return token.encode() in _help_blob_cached(
+                    binary, st.st_mtime_ns, st.st_size,
+                )
+        except OSError:
+            pass
     try:
         proc = subprocess.run(
             [binary, "--help"], capture_output=True, timeout=5, check=False
@@ -761,14 +793,7 @@ def has_notification_status_subcommand(binary: str) -> bool:
     than a false negative. Detected by grepping ``--help`` (cheap, no
     permissions), the same trick as :func:`has_ble_scan_subcommand`.
     """
-    try:
-        proc = subprocess.run(
-            [binary, "--help"], capture_output=True, timeout=5, check=False
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return False
-    blob = (proc.stdout or b"") + (proc.stderr or b"")
-    return b"notification-status" in blob
+    return _help_mentions(binary, "notification-status")
 
 
 def has_ble_scan_subcommand(binary: str) -> bool:
@@ -784,14 +809,7 @@ def has_ble_scan_subcommand(binary: str) -> bool:
     the subcommand in the output. The 0.5.0+ helper lists ``ble-scan``
     in its --help text; older builds do not.
     """
-    try:
-        proc = subprocess.run(
-            [binary, "--help"], capture_output=True, timeout=5, check=False
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return False
-    blob = (proc.stdout or b"") + (proc.stderr or b"")
-    return b"ble-scan" in blob
+    return _help_mentions(binary, "ble-scan")
 
 
 def bundle_path(binary: str) -> str | None:

@@ -37,24 +37,36 @@ def _load_oui_cached(
     }
 
 
+_DEFAULT_CACHE: dict[Path, dict[str, str]] = {}
+
+
 def load_ouis(path: Path | None = None) -> dict[str, str]:
     """Load the bundled IEEE OUI prefix → vendor-name map.
 
     Keys are normalised to ``aa:bb:cc`` (lower-case, colon-separated 3
     octets). ``_meta`` is filtered out. Results are cached in-process by
     ``(resolved_path, mtime_ns, size)`` so hot lookup paths never re-parse
-    the multi-megabyte JSON file. A missing / unreadable file yields an
-    empty dict; vendor lookup then falls through to None.
+    the multi-megabyte JSON file. Bundled default paths additionally hit a
+    process-lifetime singleton cache to avoid repeated ``stat()``/``resolve()``
+    syscalls on 1 Hz UI ticks. A missing / unreadable file yields an empty
+    dict; vendor lookup then falls through to None.
     """
-    if path is None:
-        path = _OUIS_PATH
+    is_default = path is None or path in (_OUIS_PATH, _OUIS_MA_M_PATH, _OUIS_MA_S_PATH)
+    target = _OUIS_PATH if path is None else path
+    if is_default:
+        cached = _DEFAULT_CACHE.get(target)
+        if cached is not None:
+            return cached
     try:
-        st = path.stat()
+        st = target.stat()
     except OSError:
         return {}
-    if not path.is_file():
+    if not target.is_file():
         return {}
-    return _load_oui_cached(str(path.resolve()), st.st_mtime_ns, st.st_size)
+    result = _load_oui_cached(str(target.resolve()), st.st_mtime_ns, st.st_size)
+    if is_default:
+        _DEFAULT_CACHE[target] = result
+    return result
 
 
 def load_ouis_layered(

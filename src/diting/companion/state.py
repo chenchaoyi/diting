@@ -22,8 +22,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from nacl.utils import random as nacl_random
-
 from ..paths import atomic_write_text, resolve_user_file
 from .protocol import auth, pairing
 from .protocol.version import PROTOCOL_VERSION
@@ -87,7 +85,7 @@ class PairingState:
         return cls(
             version=PROTOCOL_VERSION,
             channel=secrets.token_urlsafe(18),
-            key_b64=pairing.encode_key(nacl_random(KEY_BYTES)),
+            key_b64=pairing.encode_key(secrets.token_bytes(KEY_BYTES)),
             relay_url=relay_url,
             fingerprint=fingerprint,
             created=datetime.now().astimezone().isoformat(),

@@ -105,9 +105,14 @@ class Anonymizer:
         "name": "NAME",
     }
 
+    _SCRUB_KINDS = frozenset(("ssid", "host", "location", "name", "ble"))
+
     def __init__(self) -> None:
         self._maps: dict[str, dict[str, str]] = {k: {} for k in self._PREFIXES}
         self._counters: dict[str, int] = {k: 0 for k in self._PREFIXES}
+        self._scrub_rx: re.Pattern[str] | None = None
+        self._scrub_lookup: dict[str, str] = {}
+        self._scrub_dirty: bool = False
 
     def _format_handle(self, kind: str, index: int, original: str) -> str:
         return f"{self._PREFIXES[kind]}_{index}"
@@ -133,6 +138,8 @@ class Anonymizer:
         self._counters[kind] += 1
         handle = self._format_handle(kind, self._counters[kind], value)
         bucket[value] = handle
+        if kind in self._SCRUB_KINDS:
+            self._scrub_dirty = True
         return handle
 
     def scrub_text(self, text: str) -> str:
@@ -174,22 +181,32 @@ class Anonymizer:
         out = _IPV6_IN_TEXT_RE.sub(_repl_ipv6, out)
 
         # Also redact any previously mapped non-IP/MAC strings (SSIDs,
-        # hostnames, room locations, device names, BLE ids), longest first.
-        pairs: list[tuple[str, str]] = []
-        for kind in ("ssid", "host", "location", "name", "ble"):
-            for orig, handle in self._maps[kind].items():
-                if orig:
-                    pairs.append((orig, handle))
-        pairs.sort(key=lambda kv: len(kv[0]), reverse=True)
-        for orig, handle in pairs:
-            if len(orig) <= 3 and orig.isascii() and orig.isalnum():
-                out = re.sub(
-                    rf"(?<![A-Za-z0-9_]){re.escape(orig)}(?![A-Za-z0-9_])",
-                    handle,
-                    out,
-                )
-            else:
-                out = out.replace(orig, handle)
+        # hostnames, room locations, device names, BLE ids), longest first,
+        # using a cached alternation regex rebuilt only when new handles land.
+        if self._scrub_dirty:
+            pairs: list[tuple[str, str]] = []
+            for kind in ("ssid", "host", "location", "name", "ble"):
+                for orig, handle in self._maps[kind].items():
+                    if orig:
+                        pairs.append((orig, handle))
+            pairs.sort(key=lambda kv: len(kv[0]), reverse=True)
+            lookup: dict[str, str] = {}
+            parts: list[str] = []
+            for orig, handle in pairs:
+                if orig in lookup:
+                    continue
+                lookup[orig] = handle
+                escaped = re.escape(orig)
+                if len(orig) <= 3 and orig.isascii() and orig.isalnum():
+                    parts.append(rf"(?<![A-Za-z0-9_]){escaped}(?![A-Za-z0-9_])")
+                else:
+                    parts.append(escaped)
+            self._scrub_lookup = lookup
+            self._scrub_rx = re.compile("|".join(parts)) if parts else None
+            self._scrub_dirty = False
+        if self._scrub_rx is not None:
+            lookup = self._scrub_lookup
+            out = self._scrub_rx.sub(lambda m: lookup[m.group(0)], out)
         return out
 
     def mapping(self) -> list[tuple[str, str]]:

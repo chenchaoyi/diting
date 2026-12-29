@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -526,6 +527,7 @@ def _regression_scenarios() -> list[Scenario]:
             _GoodBackend(), _INVENTORY,
             ble_helper_path="",
             enable_latency=False, enable_environment=False,
+            enable_mdns=False, enable_lan=False,
         )
 
     def _build_disassociated() -> "Any":
@@ -534,6 +536,7 @@ def _regression_scenarios() -> list[Scenario]:
             _DisassociatedBackend(), _INVENTORY,
             ble_helper_path="",
             enable_latency=False, enable_environment=False,
+            enable_mdns=False, enable_lan=False,
         )
 
     def _build_redacted() -> "Any":
@@ -542,7 +545,22 @@ def _regression_scenarios() -> list[Scenario]:
             _RedactedBackend(), _INVENTORY,
             ble_helper_path="",
             enable_latency=False, enable_environment=False,
+            enable_mdns=False, enable_lan=False,
         )
+
+    async def _wait_synthetic_ready(pilot, *, max_s: float = 2.0) -> None:
+        """Wait until the synthetic Wi-Fi poller delivers its first tick.
+
+        In-memory mock backends respond in <20 ms; polling in 50 ms steps
+        instead of sleeping a fixed 2.0 s saves ~25 s across regression runs
+        while preserving a 2.0 s ceiling for slow CI runners.
+        """
+        deadline = time.monotonic() + max_s
+        while time.monotonic() < deadline:
+            if pilot.app._cached_scan or pilot.app._latest_connection is not None:
+                await pilot.pause(0.05)
+                return
+            await pilot.pause(0.05)
 
     async def _seed_link_and_events(pilot, ble_devices=None):
         """Common after-mount: inject link aggregates + a sample
@@ -557,7 +575,7 @@ def _regression_scenarios() -> list[Scenario]:
         refresh re-renders with the seeded tuples.
         """
         from diting.tui import EnvironmentPanel, EventsPanel
-        await pilot.pause(2.0)
+        await _wait_synthetic_ready(pilot)
         env_panel = pilot.app.query_one("#env", EnvironmentPanel)
         link = (
             LatencyAggregate(
@@ -1491,7 +1509,13 @@ def _explore_scenarios() -> list[Scenario]:
     ]
 
 
-async def _capture_one(scenario: Scenario, out_dir: Path) -> dict:
+async def _capture_one(
+    scenario: Scenario,
+    out_dir: Path,
+    *,
+    mode: str = "regression",
+    render_png: bool = True,
+) -> dict:
     """Run one scenario end-to-end, return its report row."""
     app = scenario.setup()
     svg_path = out_dir / f"{scenario.id}.svg"
@@ -1501,6 +1525,23 @@ async def _capture_one(scenario: Scenario, out_dir: Path) -> dict:
     async with app.run_test(size=(160, 60)) as pilot:
         if scenario.after_mount is not None:
             await scenario.after_mount(pilot)
+        elif mode == "regression":
+            # Poll until synthetic first tick settles (or 0.4 s for
+            # disassociated mocks where both scan and connection are empty).
+            deadline = time.monotonic() + 2.0
+            min_settle = time.monotonic() + 0.35
+            while time.monotonic() < deadline:
+                if (
+                    pilot.app._cached_scan
+                    or pilot.app._latest_connection is not None
+                ):
+                    await pilot.pause(0.05)
+                    break
+                if time.monotonic() >= min_settle and not getattr(
+                    pilot.app._backend, "is_real", False
+                ):
+                    break
+                await pilot.pause(0.05)
         else:
             await pilot.pause(2.0)
         out = pilot.app.export_screenshot(title=f"diting · {scenario.id}")
@@ -1518,8 +1559,9 @@ async def _capture_one(scenario: Scenario, out_dir: Path) -> dict:
         passed = bool(predicate(text_for_assertions))
         assertion_rows.append({"label": label, "passed": passed})
 
-    # Best-effort PNG render for human inspection.
-    png_path = _maybe_render_png(svg_path)
+    # Render PNG when requested or when any assertion failed (for triage).
+    any_failed = any(not a["passed"] for a in assertion_rows)
+    png_path = _maybe_render_png(svg_path) if (render_png or any_failed) else None
 
     return {
         "id": scenario.id,
@@ -1612,6 +1654,7 @@ async def run_async(
     *,
     mode: str = "regression",
     scenario_ids: list[str] | None = None,
+    render_png: bool = True,
 ) -> dict:
     """Run scenarios (or a subset by id), return the report dict.
 
@@ -1637,7 +1680,9 @@ async def run_async(
         scenarios = [s for s in scenarios if s.id in set(scenario_ids)]
     rows: list[dict] = []
     for s in scenarios:
-        rows.append(await _capture_one(s, out_dir))
+        rows.append(
+            await _capture_one(s, out_dir, mode=mode, render_png=render_png)
+        )
     summary = {
         "mode": mode,
         "total": len(rows),
@@ -1663,6 +1708,7 @@ def run(
     *,
     mode: str = "regression",
     scenario_ids: list[str] | None = None,
+    render_png: bool = True,
 ) -> dict:
     """Sync wrapper around :func:`run_async`."""
     # A snapshot capture is ALWAYS a self-test — regression and explore both
@@ -1673,7 +1719,9 @@ def run(
     # Mute it for the whole process (both modes) before any app is built.
     os.environ["DITING_COMPANION"] = "0"
     return asyncio.run(
-        run_async(out_dir, mode=mode, scenario_ids=scenario_ids),
+        run_async(
+            out_dir, mode=mode, scenario_ids=scenario_ids, render_png=render_png,
+        ),
     )
 
 
@@ -1786,8 +1834,18 @@ def _main(argv: list[str]) -> int:
     )
     json_only = "--json" in argv
     check_mode = "--check" in argv
+    if "--png" in argv:
+        render_png = True
+    elif "--no-png" in argv:
+        render_png = False
+    else:
+        # In CI `--check` mode, skip expensive `qlmanage` PNG renders for
+        # passing scenarios (failing scenarios still emit PNGs for triage).
+        render_png = not check_mode
 
-    report = run(out_dir, mode=mode, scenario_ids=scenario_ids)
+    report = run(
+        out_dir, mode=mode, scenario_ids=scenario_ids, render_png=render_png,
+    )
 
     report_path = out_dir / "snapshot-report.json"
     report_path.write_text(

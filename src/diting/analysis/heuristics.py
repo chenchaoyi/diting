@@ -53,7 +53,12 @@ def _run_heuristics(
     #     local + UTC labelling. Surface as a warning since the
     #     analysis below treats timestamps at face value.
     if parsed_timestamps is not None:
-        sorted_ts = sorted(parsed_timestamps)
+        # Fast path: avoid O(N log N) sort when timestamps are already ordered.
+        is_sorted = all(
+            parsed_timestamps[i] >= parsed_timestamps[i - 1]
+            for i in range(1, len(parsed_timestamps))
+        )
+        sorted_ts = parsed_timestamps if is_sorted else sorted(parsed_timestamps)
     else:
         sorted_ts = sorted(
             ts for ts in (
@@ -63,12 +68,9 @@ def _run_heuristics(
     suspicious_jump = False
     for i in range(1, len(sorted_ts)):
         gap = (sorted_ts[i] - sorted_ts[i - 1]).total_seconds()
-        # Specifically: gap is N hours within 5 s (likely local/UTC tz mislabel).
-        for hours in range(1, 24):
-            if abs(gap - hours * 3600) < 5:
-                suspicious_jump = True
-                break
-        if suspicious_jump:
+        # Specifically: gap is N hours (1..23) within 5 s (likely local/UTC tz mislabel).
+        if 3595.0 < gap < 82805.0 and abs(gap - round(gap / 3600.0) * 3600.0) < 5.0:
+            suspicious_jump = True
             break
     if suspicious_jump:
         out.append(Insight(

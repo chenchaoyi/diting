@@ -18,17 +18,21 @@ def parse_jsonl(path: Path) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     if not path.is_file():
         return out
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        out.append(obj)
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                out.append(obj)
+    except OSError:
+        return out
     return out
 
 
@@ -38,12 +42,11 @@ def _parse_ts(s: str) -> datetime | None:
     rather than blowing up the whole report. Naive timestamps (missing
     a timezone offset) are normalized to UTC so mixed naive+aware logs
     never raise ``TypeError`` on subtraction or comparison."""
-    if not isinstance(s, str):
+    if not isinstance(s, str) or not s:
         return None
     try:
-        # Accept the trailing 'Z' shortcut too; fromisoformat in
-        # Python 3.11+ handles it natively.
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        # Python 3.11+ handles trailing 'Z' natively in fromisoformat.
+        dt = datetime.fromisoformat(s)
     except ValueError:
         return None
     if dt.tzinfo is None:

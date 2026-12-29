@@ -727,21 +727,27 @@ async def probe_host_banners(
     open_ports: tuple[int, ...],
     timeout_s: float = 0.8,
 ) -> tuple[str | None, str | None]:
-    """Run read-only RTSP/HTTP banner verification on already-open ports."""
-    rtsp_banner: str | None = None
-    http_banner: str | None = None
-    for port in _RTSP_BANNER_PORTS:
-        if port in open_ports:
-            rtsp_banner = await probe_rtsp_options(ip, port=port, timeout_s=timeout_s)
-            if rtsp_banner:
-                break
-    for port in _HTTP_BANNER_PORTS:
-        if port in open_ports:
-            http_banner = await probe_http_camera_banner(
-                ip, port=port, timeout_s=timeout_s
-            )
-            if http_banner:
-                break
+    """Run read-only RTSP/HTTP banner verification concurrently on open ports."""
+
+    async def _rtsp() -> str | None:
+        for port in _RTSP_BANNER_PORTS:
+            if port in open_ports:
+                banner = await probe_rtsp_options(ip, port=port, timeout_s=timeout_s)
+                if banner:
+                    return banner
+        return None
+
+    async def _http() -> str | None:
+        for port in _HTTP_BANNER_PORTS:
+            if port in open_ports:
+                banner = await probe_http_camera_banner(
+                    ip, port=port, timeout_s=timeout_s
+                )
+                if banner:
+                    return banner
+        return None
+
+    rtsp_banner, http_banner = await asyncio.gather(_rtsp(), _http())
     return rtsp_banner, http_banner
 
 
@@ -1162,6 +1168,25 @@ async def run_room_checkup(
     run_ble = include_ble or ble_devices is not None
     run_gateway = include_gateway or gateway_auditor is not None
 
+    # Resolve gateway IP upfront when possible so the gateway audit overlaps
+    # with the LAN sweep, Wi-Fi scan, ONVIF discovery, and BLE scan instead
+    # of adding 2–6 s of serial wall time at the end.
+    upfront_gw_ip: str | None = None
+    if run_gateway:
+        if lan_hosts is not None:
+            upfront_gw_ip = next(
+                (h.ip for h in lan_hosts if h.is_gateway and h.ip), None
+            )
+        else:
+            try:
+                from .cli import _backend
+
+                conn = _backend.get_wifi_backend()().get_connection()
+                if conn is not None and conn.router_ip:
+                    upfront_gw_ip = conn.router_ip
+            except Exception:  # noqa: BLE001
+                upfront_gw_ip = None
+
     async def _get_lan() -> tuple[list[LANHost], str | None]:
         if lan_hosts is not None:
             return list(lan_hosts), None
@@ -1186,13 +1211,27 @@ async def run_room_checkup(
             return list(ble_devices), None
         return await _collect_ble_devices(ble_duration_s)
 
-    (hosts, lan_err), onvif_list, (wifi_list, wifi_err), (ble_list, ble_err) = (
-        await asyncio.gather(
-            _get_lan(),
-            _get_onvif(),
-            _get_wifi(),
-            _get_ble(),
-        )
+    async def _get_gateway_upfront() -> tuple[GatewayAuditReport | None, str | None]:
+        if not run_gateway or upfront_gw_ip is None:
+            return None, None
+        auditor = gateway_auditor or run_gateway_audit
+        try:
+            return await auditor(upfront_gw_ip), None
+        except Exception as exc:  # noqa: BLE001
+            return None, f"Gateway audit unavailable: {exc}"
+
+    (
+        (hosts, lan_err),
+        onvif_list,
+        (wifi_list, wifi_err),
+        (ble_list, ble_err),
+        (gateway_audit, gw_err),
+    ) = await asyncio.gather(
+        _get_lan(),
+        _get_onvif(),
+        _get_wifi(),
+        _get_ble(),
+        _get_gateway_upfront(),
     )
     if lan_err:
         errors.append(lan_err)
@@ -1200,6 +1239,8 @@ async def run_room_checkup(
         errors.append(wifi_err)
     if ble_err:
         errors.append(ble_err)
+    if gw_err:
+        errors.append(gw_err)
     onvif_by_ip = {c.ip: c for c in onvif_list}
 
     # Probe camera TCP ports only when explicitly enabled, bounded concurrency.
@@ -1333,18 +1374,8 @@ async def run_room_checkup(
             )
         )
 
-    gateway_audit: GatewayAuditReport | None = None
-    if run_gateway:
+    if run_gateway and gateway_audit is None and gw_err is None:
         gw_ip = next((h.ip for h in hosts if h.is_gateway and h.ip), None)
-        if gw_ip is None and lan_hosts is None:
-            try:
-                from .cli import _backend
-
-                conn = _backend.get_wifi_backend()().get_connection()
-                if conn is not None and conn.router_ip:
-                    gw_ip = conn.router_ip
-            except Exception:  # noqa: BLE001
-                gw_ip = None
         auditor = gateway_auditor or run_gateway_audit
         try:
             gateway_audit = await auditor(gw_ip)
