@@ -121,9 +121,12 @@ export class ChannelHub extends DurableObject {
     const meta = typeof ws.deserializeAttachment === "function"
       ? ws.deserializeAttachment()
       : null;
-    const expectedChannel = meta && typeof meta.channelId === "string"
+    const expectedChannel = meta && typeof meta.channelId === "string" && meta.channelId
       ? meta.channelId
       : null;
+    // Fail closed if the socket lacks a channel attachment so an unattached
+    // hibernated socket can never bypass per-channel envelope verification.
+    if (!expectedChannel) return;
     if (
       (msg.kind === "media" || msg.kind === "command") &&
       isValidSealedEnvelope(msg.envelope, expectedChannel)

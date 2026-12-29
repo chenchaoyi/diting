@@ -30,9 +30,10 @@ function pemToDer(pem) {
 // Sign (and cache ~50 min) the APNs provider JWT (ES256 / P-256).
 async function providerJwt(env) {
   const now = Math.floor(Date.now() / 1000);
+  const cacheKey = `${env.APNS_TEAM_ID || ""}:${env.APNS_KEY_ID || ""}`;
   if (
     _cachedJwt &&
-    _cachedJwt.keyId === env.APNS_KEY_ID &&
+    _cachedJwt.cacheKey === cacheKey &&
     now - _cachedJwt.iat < 3000
   ) {
     return _cachedJwt.token;
@@ -54,7 +55,7 @@ async function providerJwt(env) {
     new TextEncoder().encode(signingInput),
   );
   const jwt = `${signingInput}.${b64url(new Uint8Array(sig))}`;
-  _cachedJwt = { token: jwt, iat: now, keyId: env.APNS_KEY_ID };
+  _cachedJwt = { token: jwt, iat: now, cacheKey };
   return jwt;
 }
 
@@ -102,6 +103,9 @@ export function isValidDeviceToken(token) {
 export async function sendPush(env, deviceToken, sandbox, payload, opts = {}) {
   if (!isValidDeviceToken(deviceToken)) {
     return { status: 0, reason: "InvalidToken", stale: true };
+  }
+  if (!env?.APNS_KEY || !env?.APNS_KEY_ID || !env?.APNS_TEAM_ID || !env?.APNS_BUNDLE_ID) {
+    return { status: 0, reason: "ApnsUnconfigured", stale: false };
   }
   const host = sandbox
     ? "https://api.sandbox.push.apple.com"

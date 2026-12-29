@@ -119,21 +119,6 @@ class APBaseline:
     last_rssi: int | None
 
 
-@dataclass(frozen=True, slots=True)
-class _APState:
-    """Mutable per-AP rolling state. Stored in a normal dict on the
-    monitor — frozen so the renderer cannot accidentally mutate
-    things it reads."""
-    bssid: str
-    history: deque                 # of (datetime, rssi)
-    last_event_at: datetime | None
-    last_above_threshold_at: datetime | None
-    last_rssi: int | None
-    armed: bool                    # False right after firing; re-arms on σ drop
-    rearm_below_since: datetime | None  # start of the sustained-quiet streak,
-    #                                     or None while σ is elevated/uncomputable
-
-
 class EnvironmentMonitor:
     """Rolling-σ tracker + event firer.
 

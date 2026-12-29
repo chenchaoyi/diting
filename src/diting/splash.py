@@ -20,8 +20,7 @@ See `openspec/changes/startup-splash/` for the full design + spec.
 from __future__ import annotations
 
 import time
-from contextlib import contextmanager
-from typing import Callable, Iterator, Sequence
+from typing import Callable, Sequence
 
 from rich.console import Console
 from rich.live import Live
@@ -322,17 +321,6 @@ def _cells_differ(a: str, b: str) -> int:
             if ca != cb:
                 diff += 1
     return diff
-
-
-@contextmanager
-def _suppress(exc_types: tuple[type[BaseException], ...]) -> Iterator[None]:
-    """Tiny helper. Unused in the public API; kept for future use
-    if the splash gains a sub-flow that should swallow specific
-    exceptions without the Live re-raise dance."""
-    try:
-        yield
-    except exc_types:
-        pass
 
 
 __all__ = ["run_with_splash"]

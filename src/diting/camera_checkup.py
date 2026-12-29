@@ -33,9 +33,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
-from xml.etree import ElementTree as ET
 
+from ._net_probes import check_tcp_port as _check_tcp_port
+from ._net_probes import local_tag as _local_tag
+from ._net_probes import safe_parse_xml as _safe_parse_xml
 from .ble import BLEDevice
+from ._ble_uuid import normalize_ble_uuid16 as _normalize_ble_uuid16
 from .gateway_audit import (
     GatewayAuditReport,
     gateway_audit_to_dict,
@@ -365,13 +368,6 @@ def build_onvif_probe_packet(message_id: str | None = None) -> bytes:
     return xml.encode("utf-8")
 
 
-def _local_tag(tag: str) -> str:
-    """Strip XML namespace URI from ``{ns}LocalName``."""
-    if "}" in tag:
-        return tag.rsplit("}", 1)[1]
-    return tag
-
-
 def _extract_onvif_scope_value(scopes: tuple[str, ...], key: str) -> str | None:
     """Extract ``onvif://www.onvif.org/<key>/<value>`` from WS-Discovery scopes."""
     needle = f"/{key}/"
@@ -396,25 +392,8 @@ def parse_onvif_probe_match(
     """
     if not xml_bytes or not source_ip:
         return None
-    raw_bytes = (
-        xml_bytes
-        if isinstance(xml_bytes, (bytes, bytearray))
-        else xml_bytes.encode("utf-8", errors="replace")
-    )
-    if len(raw_bytes) > _ONVIF_MAX_XML_BYTES:
-        return None
-    lowered = raw_bytes.lower()
-    if b"<!doctype" in lowered or b"<!entity" in lowered:
-        return None
-    try:
-        parser = ET.XMLParser()
-        expat_parser = getattr(parser, "parser", None)
-        if expat_parser is not None:
-            def _forbid_entity(*_args: object) -> None:
-                raise ValueError("XML entity declarations are disallowed")
-            expat_parser.EntityDeclHandler = _forbid_entity
-        root = ET.fromstring(raw_bytes, parser=parser)
-    except (ET.ParseError, ValueError):
+    root = _safe_parse_xml(xml_bytes, max_bytes=_ONVIF_MAX_XML_BYTES)
+    if root is None:
         return None
 
     xaddrs: list[str] = []
@@ -510,22 +489,6 @@ async def probe_onvif_ws_discovery(
 
 
 # ---------- bounded camera TCP port probing ----------
-
-
-async def _check_tcp_port(ip: str, port: int, timeout_s: float) -> bool:
-    try:
-        _, writer = await asyncio.wait_for(
-            asyncio.open_connection(ip, port),
-            timeout=timeout_s,
-        )
-    except (OSError, asyncio.TimeoutError):
-        return False
-    try:
-        writer.close()
-        await asyncio.wait_for(writer.wait_closed(), timeout=0.1)
-    except Exception:  # noqa: BLE001
-        pass
-    return True
 
 
 async def probe_camera_ports(
@@ -927,16 +890,6 @@ def assess_wifi_ap_spycam(ap: ScanResult) -> WifiCameraFinding | None:
     )
 
 
-def _normalize_ble_uuid16(raw_uuid: str) -> str:
-    """Normalize a 16-bit or 128-bit Bluetooth base UUID to uppercase 4-hex."""
-    u = raw_uuid.strip().upper()
-    if len(u) == 4:
-        return u
-    if len(u) == 36 and u.startswith("0000") and u.endswith("-0000-1000-8000-00805F9B34FB"):
-        return u[4:8]
-    return u
-
-
 def assess_ble_surveillance(device: BLEDevice) -> BleSurveillanceFinding | None:
     """Evaluate a single ``BLEDevice`` for personal trackers or BLE spy-cams.
 
@@ -1075,7 +1028,7 @@ async def _collect_lan_hosts(duration_s: float) -> tuple[list[LANHost], str | No
         except Exception:  # noqa: BLE001
             pass
     if timed_out and not hosts:
-        partial = list(getattr(poller, "_state", {}).values())
+        partial = poller.snapshot_hosts()
         if partial:
             return (
                 partial,

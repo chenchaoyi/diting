@@ -17,11 +17,7 @@ from . import register
 _MATTER_UUID = "FFF6"
 
 
-def _normalize_uuid(raw: str) -> str:
-    s = raw.upper().replace("-", "")
-    if len(s) == 32 and s.endswith("00805F9B34FB") and s.startswith("0000"):
-        return s[4:8]
-    return s
+from .._ble_uuid import normalize_ble_uuid16 as _normalize_uuid
 
 
 @register

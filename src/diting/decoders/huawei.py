@@ -19,11 +19,7 @@ from . import register
 _HUAWEI_FDEE_UUID = "FDEE"
 
 
-def _norm_short(uuid: str) -> str:
-    u = uuid.upper().replace("-", "")
-    if len(u) == 32 and u.endswith("00001000800000805F9B34FB") and u.startswith("0000"):
-        return u[4:8]
-    return u
+from .._ble_uuid import normalize_ble_uuid16 as _norm_short
 
 
 @register
