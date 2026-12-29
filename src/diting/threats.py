@@ -151,19 +151,34 @@ class ThreatEngine:
             if not same_router and not same_ap:
                 self._epoch += 1
         elif etype == "ble_device_seen":
-            fam = payload.get("familiarity")
-            dtype = (payload.get("device_type") or "").strip().lower()
-            is_unfamiliar = fam in _UNFAMILIAR
-            # Track separated personal trackers (e.g. unnamed Apple AirTags
-            # whose familiarity is None because Apple 0x004C omits ble:vg:)
-            # unless the user explicitly trusted/habitualized them.
-            is_untrusted_tracker = (
-                dtype in _TRACKER_TYPES and fam not in ("habitual", "returning")
-            )
-            if is_unfamiliar or is_untrusted_tracker:
-                ident = payload.get("stable_id") or payload.get("identifier")
-                if isinstance(ident, str) and ident and not ident.startswith("ble:vg:"):
-                    self._track_device(ident, payload)
+            self._observe_ble_sighting(payload)
+
+    def _observe_ble_sighting(self, payload: dict[str, Any]) -> None:
+        fam = payload.get("familiarity")
+        raw_dtype = payload.get("device_type")
+        dtype = raw_dtype.strip().lower() if isinstance(raw_dtype, str) else ""
+        is_unfamiliar = fam in _UNFAMILIAR
+        # Track separated personal trackers (e.g. unnamed Apple AirTags
+        # whose familiarity is None because Apple 0x004C omits ble:vg:)
+        # unless the user explicitly trusted/habitualized them.
+        is_untrusted_tracker = (
+            dtype in _TRACKER_TYPES and fam not in ("habitual", "returning")
+        )
+        if is_unfamiliar or is_untrusted_tracker:
+            ident = payload.get("stable_id") or payload.get("identifier")
+            if isinstance(ident, str) and ident and not ident.startswith(("ble:vg:", "ble:vn:")):
+                self._track_device(ident, payload)
+
+    def observe_active_ble(self, payloads: Any) -> None:
+        """Record currently-active BLE devices in the current location epoch
+        (invoked by live consumers after a genuine ``network_change`` so a
+        continuously carried tracker that never TTL-expired still trips
+        ``follows_you`` across locations)."""
+        if not payloads:
+            return
+        for payload in payloads:
+            if isinstance(payload, dict):
+                self._observe_ble_sighting(payload)
 
     def _note_association(
         self, ssid: Any, bssid: Any, vendor: Any,

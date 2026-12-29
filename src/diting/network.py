@@ -272,10 +272,12 @@ def lookup_ap_vendor(
     """
     if not bssid:
         return None
+    if ouis is None:
+        from .oui import load_ouis_layered, lookup_oui_vendor
+        ma_l, ma_m, ma_s = load_ouis_layered()
+        return lookup_oui_vendor(bssid, ma_l=ma_l, ma_m=ma_m, ma_s=ma_s)
     parts = bssid.lower().split(":")
     if len(parts) < 3:
         return None
     prefix = ":".join(parts[:3])
-    if ouis is None:
-        ouis = load_wifi_ouis()
     return ouis.get(prefix)

@@ -117,23 +117,9 @@ class LatencyAggregate:
     sample_count: int
 
 
-def _resolve_dns_anchor(
-    gateway_ip: str | None,
-    *,
-    env: dict[str, str] | None = None,
+def _pick_wan_target(
+    addresses: list[str], gateway_ip: str | None,
 ) -> str | None:
-    """Pick the WAN anchor IP, applying the documented resolution order.
-
-    Pure function; no side effects on the dynamic store. ``env`` is
-    plumbed in so tests can inject a synthetic environment without
-    touching ``os.environ``.
-    """
-    src = os.environ if env is None else env
-    override = (src.get("DITING_LATENCY_WAN_TARGET") or "").strip()
-    if override:
-        return override
-
-    addresses = _read_dns_server_addresses()
     if not addresses:
         return None
     gw = (gateway_ip or "").strip()
@@ -152,6 +138,26 @@ def _resolve_dns_anchor(
         if ipv6_fallback is None:
             ipv6_fallback = addr
     return ipv6_fallback
+
+
+def _resolve_dns_anchor(
+    gateway_ip: str | None,
+    *,
+    env: dict[str, str] | None = None,
+) -> str | None:
+    """Pick the WAN anchor IP, applying the documented resolution order.
+
+    Pure function; no side effects on the dynamic store. ``env`` is
+    plumbed in so tests can inject a synthetic environment without
+    touching ``os.environ``.
+    """
+    src = os.environ if env is None else env
+    override = (src.get("DITING_LATENCY_WAN_TARGET") or "").strip()
+    if override:
+        return override
+
+    addresses = _read_dns_server_addresses()
+    return _pick_wan_target(addresses, gateway_ip)
 
 
 _DNS_DYNAMIC_STORE: object | None = None
@@ -296,7 +302,9 @@ class LatencyPoller:
         clock: Callable[[], float] | None = None,
         dns_resolver: Callable[[str | None], str | None] | None = None,
     ) -> None:
-        self._gateway_ip = gateway_ip
+        self._gateway_ip = (
+            gateway_ip.strip() or None if isinstance(gateway_ip, str) else gateway_ip
+        )
         # ``wan_explicit`` records whether the caller pinned the WAN
         # anchor (CLI / env override). When True we skip auto-detect
         # entirely; when False we re-resolve every ``dns_refresh_s``.
@@ -423,7 +431,9 @@ class LatencyPoller:
     def wan_ip(self) -> str | None:
         return self._wan_ip
 
-    def _refresh_wan_skipped_reason(self) -> str | None:
+    def _refresh_wan_skipped_reason(
+        self, addresses: list[str] | None = None,
+    ) -> str | None:
         if self._wan_ip is not None:
             self._cached_wan_skipped_reason = None
             self._wan_skipped_checked = True
@@ -432,7 +442,8 @@ class LatencyPoller:
             self._cached_wan_skipped_reason = "no_dns"
             self._wan_skipped_checked = True
             return "no_dns"
-        addresses = _read_dns_server_addresses()
+        if addresses is None:
+            addresses = _read_dns_server_addresses()
         if not addresses:
             self._cached_wan_skipped_reason = "no_dns"
             self._wan_skipped_checked = True
@@ -461,6 +472,26 @@ class LatencyPoller:
             return self._refresh_wan_skipped_reason()
         return self._cached_wan_skipped_reason
 
+    def _resolve_and_update_wan(self) -> str | None:
+        prev_wan = self._wan_ip
+        addresses: list[str] | None = None
+        if self._dns_resolver is _resolve_dns_anchor:
+            # Single DNS lookup feeds both WAN IP selection and skipped-reason.
+            override = (os.environ.get("DITING_LATENCY_WAN_TARGET") or "").strip()
+            if override:
+                new_wan: str | None = override
+            else:
+                addresses = _read_dns_server_addresses()
+                new_wan = _pick_wan_target(addresses, self._gateway_ip)
+        else:
+            new_wan = self._dns_resolver(self._gateway_ip)
+        if prev_wan is not None and new_wan != prev_wan:
+            self._history["wan"].clear()
+        self._wan_ip = new_wan
+        self._last_dns_refresh = self._clock()
+        self._refresh_wan_skipped_reason(addresses=addresses)
+        return self._wan_ip
+
     def detect_initial_wan(self) -> None:
         """Resolve the WAN anchor once before :meth:`events` is called.
 
@@ -471,9 +502,7 @@ class LatencyPoller:
         """
         if self._wan_explicit:
             return
-        self._wan_ip = self._dns_resolver(self._gateway_ip)
-        self._last_dns_refresh = self._clock()
-        self._refresh_wan_skipped_reason()
+        self._resolve_and_update_wan()
 
     def _wan_target_ip(self) -> str | None:
         """Resolve the WAN target for the next tick.
@@ -488,14 +517,16 @@ class LatencyPoller:
             self._last_dns_refresh is None
             or now - self._last_dns_refresh >= self._dns_refresh_s
         ):
-            self._wan_ip = self._dns_resolver(self._gateway_ip)
-            self._last_dns_refresh = now
-            self._refresh_wan_skipped_reason()
+            self._resolve_and_update_wan()
         return self._wan_ip
 
     async def _probe_loop(self, target: str, ip_fn: Callable[[], str | None]) -> None:
         while not self._stopped:
-            ip = ip_fn()
+            ip = (
+                await run_daemon(ip_fn)
+                if target == "wan" and not self._wan_explicit
+                else ip_fn()
+            )
             if ip is None:
                 # No probe target this tick (e.g. WAN==gateway path,
                 # or pre-association gateway). Sleep an interval so

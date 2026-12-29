@@ -105,8 +105,15 @@ class InsightEngine:
         if ts is None:
             return
         if etype in _ARRIVAL_TYPES:
+            in_grace = (
+                self._last_network_change is not None
+                and ts >= self._last_network_change
+                and (ts - self._last_network_change)
+                < timedelta(seconds=_NETWORK_CHANGE_GRACE_S)
+            )
             if (
-                not payload.get("at_launch")
+                not in_grace
+                and not payload.get("at_launch")
                 and payload.get("familiarity") == "first_time"
                 and self._arrival_is_near(etype, payload)
             ):

@@ -211,6 +211,24 @@ class _BlePopulationAcc:
         stable_key: str | None = None,
         key_computed: bool = False,
     ) -> None:
+        if kind == "ble_device_left":
+            if ts is None:
+                return
+            dwell_s = _finite_num(ev.get("seen_for_seconds"))
+            if dwell_s is None or dwell_s < 3600.0:
+                return
+            key = stable_key if key_computed else _parsing._ble_stable_key(ev)
+            if key is None:
+                return
+            capped_s = min(dwell_s, 7 * 86400.0)
+            start = ts - timedelta(seconds=capped_s)
+            slots = self.hours_by_key.setdefault(key, set())
+            cur = start.replace(minute=0, second=0, microsecond=0)
+            end_hr = ts.replace(minute=0, second=0, microsecond=0)
+            while cur <= end_hr:
+                slots.add((cur.date(), cur.hour))
+                cur += timedelta(hours=1)
+            return
         if kind != "ble_device_seen":
             return
         self.any_ble = True
@@ -664,7 +682,7 @@ def analyze(
 
     scenes_observed: list[str] = []
     scene_sources_map: dict[str, str] = {}
-    source_rank = {"cli": 2, "env": 1, "default": 0}
+    source_rank = {"cli": 4, "env": 3, "yaml": 2, "auto": 1, "default": 0}
     distinct_bssids: set[str] = set()
     distinct_ble_identifiers: set[str] = set()
 
@@ -789,6 +807,8 @@ def analyze(
             )
         else:
             contributors_acc.feed(ev, kind)
+            if kind == "ble_device_left":
+                population_acc.feed(ev, kind, ts)
 
     paths_t = tuple(source_paths) if source_paths else (
         (source_path,) if source_path else ()

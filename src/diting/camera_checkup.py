@@ -177,6 +177,14 @@ def _is_apple_find_my_separated(mhex: str) -> bool:
         if st == 0x07:
             return False
         if st == 0x12 and ln >= 21:
+            # Apple Find My 0x12 status byte (first byte of TLV value):
+            # bits 4..5 identify device class: 1=AirTag, 2=Find My accessory,
+            # 3=AirPods. Skip AirPods so the user's own AirPods case on their
+            # desk is not flagged as a stalking tracker.
+            if pos + 2 < len(raw):
+                device_kind = (raw[pos + 2] >> 4) & 0x03
+                if device_kind == 3:
+                    return False
             found_separated = True
         next_pos = pos + 2 + ln
         if next_pos > len(raw):
@@ -910,12 +918,18 @@ def assess_ble_surveillance(device: BLEDevice) -> BleSurveillanceFinding | None:
     confidence: str | None = None
     inferred_label: str | None = None
 
+    if getattr(device, "is_connected", False):
+        return None
     dev_type = (device.type or "").strip()
     dev_type_low = dev_type.lower()
     dev_class_low = (device.device_class or "").strip().lower()
-    is_non_tracker_apple = any(
-        tok in dev_type_low or tok in dev_class_low
-        for tok in _NON_TRACKER_APPLE_TOKENS
+    dev_name_low = (device.name or "").strip().lower()
+    is_non_tracker_apple = (
+        dev_class_low == "audio"
+        or any(
+            tok in dev_type_low or tok in dev_class_low or tok in dev_name_low
+            for tok in _NON_TRACKER_APPLE_TOKENS
+        )
     )
 
     if dev_type_low and any(

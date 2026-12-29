@@ -1664,6 +1664,8 @@ def _build_connected_device(
     *,
     prior: BLEDevice | None,
     ouis: dict[str, str] | None = None,
+    ouis_ma_m: dict[str, str] | None = None,
+    ouis_ma_s: dict[str, str] | None = None,
     now: datetime | None = None,
 ) -> BLEDevice | None:
     """Promote a `{"connected": true, ...}` line into a BLEDevice.
@@ -1697,8 +1699,13 @@ def _build_connected_device(
         services = prior.services
 
     vendor: str | None = None
-    if ouis:
-        vendor = lookup_oui_vendor(identifier, ouis)
+    if ouis or ouis_ma_m or ouis_ma_s:
+        vendor = lookup_oui_vendor(
+            identifier,
+            ma_l=ouis,
+            ma_m=ouis_ma_m,
+            ma_s=ouis_ma_s,
+        )
     # Connected-side name-pattern fallback. Magic Keyboard / AirPods /
     # MX Master / etc. arriving over IOBluetooth with a name but no
     # OUI-table hit can still resolve via brand-prefix matching.
@@ -1739,6 +1746,8 @@ def update_from_line(
     now: datetime | None = None,
     connected: dict[str, BLEDevice] | None = None,
     ouis: dict[str, str] | None = None,
+    ouis_ma_m: dict[str, str] | None = None,
+    ouis_ma_s: dict[str, str] | None = None,
     member_uuids: dict[str, str] | None = None,
 ) -> str | None:
     """Apply one JSONL line to the device map, in place.
@@ -1796,7 +1805,14 @@ def update_from_line(
             return None
         key = identifier.lower()
         prior = connected.get(key)
-        device = _build_connected_device(obj, prior=prior, ouis=ouis, now=now)
+        device = _build_connected_device(
+            obj,
+            prior=prior,
+            ouis=ouis,
+            ouis_ma_m=ouis_ma_m,
+            ouis_ma_s=ouis_ma_s,
+            now=now,
+        )
         if device is not None:
             connected[key] = device
         return None
@@ -2321,6 +2337,7 @@ class _BLECluster:
     members: set[str]
     active_members: set[str]
     first_seen: datetime
+    last_seen: datetime | None = None
     # The anchor's manufacturer payload (schema-4+), used by the
     # payload-equality rotation-fusion path. None for older schemas.
     anchor_mfg_hex: str | None = None
@@ -2407,6 +2424,8 @@ class BLEPoller:
         self._identifier_to_cluster: dict[str, str] = {}
         self._vendors: dict[int, str] | None = vendors
         self._ouis: dict[str, str] | None = ouis
+        self._ouis_ma_m: dict[str, str] | None = None
+        self._ouis_ma_s: dict[str, str] | None = None
         self._member_uuids: dict[str, str] | None = member_uuids
         self._devices: dict[str, BLEDevice] = {}
         # Currently-connected peripherals from the helper's
@@ -2436,15 +2455,12 @@ class BLEPoller:
         # (identifier disappears from `_devices` before the gate
         # matures — no events emitted, identifier returns to INIT).
         self._pending_seen: dict[str, datetime] = {}
-        # Identifiers we've already emitted a `left` event for this
-        # session. Used to gate `BLEDeviceLeftEvent` so an identifier
-        # that flaps in and out of `_devices` (edge-of-range device
-        # whose adverts the macOS stack briefly stops delivering)
-        # emits at most one left per session, not one per TTL cycle.
-        # Re-appearance after departure does NOT fire a fresh seen
-        # either — `_seen_identifiers` still gates that. An
-        # identifier is terminal-departed for the rest of the session.
-        self._departed_identifiers: dict[str, None] = {}
+        # Identifiers we've already emitted a `left` event for, mapped to
+        # their departure timestamp. Short edge-of-range flaps (< 600 s) stay
+        # silent; once `_REARRIVAL_COOLDOWN_S` elapses, the identifier is
+        # cleared from both `_departed_identifiers` and `_seen_identifiers` so
+        # static-UUID devices returning hours later emit fresh transitions.
+        self._departed_identifiers: dict[str, datetime] = {}
         # Transition events (BLEDeviceSeenEvent / BLEDeviceLeftEvent)
         # accumulated during a tick. Consumers call `drain_transitions()`
         # after receiving each `BLEScanUpdate` to pull them — keeps
@@ -2523,7 +2539,10 @@ class BLEPoller:
         if self._vendors is None:
             self._vendors = load_vendors()
         if self._ouis is None:
-            self._ouis = load_ouis()
+            ma_l, ma_m, ma_s = load_ouis_layered()
+            self._ouis = ma_l
+            self._ouis_ma_m = ma_m
+            self._ouis_ma_s = ma_s
         if self._member_uuids is None:
             self._member_uuids = load_member_uuids()
 
@@ -2569,6 +2588,8 @@ class BLEPoller:
                 state = update_from_line(
                     self._devices, line, vendors=self._vendors,
                     connected=self._connected, ouis=self._ouis,
+                    ouis_ma_m=self._ouis_ma_m,
+                    ouis_ma_s=self._ouis_ma_s,
                     member_uuids=self._member_uuids,
                 )
                 if state == "permission_denied":
@@ -2648,6 +2669,14 @@ class BLEPoller:
         if state.vendor_id is None and state.name is None:
             return None
         state_disc = None if state.name else _ble_discriminator(state)
+        # Mirror merge_for_display(): short 2-byte nearby Find My status beacons
+        # carry zero per-device identity and must not collapse unrelated devices.
+        if (
+            state.name is None
+            and state.type == "Find My target"
+            and state_disc is None
+        ):
+            return None
         for cid, cluster in self._clusters.items():
             # Strong path first: identical non-Apple manufacturer payload.
             if _payload_fuses(
@@ -2710,6 +2739,7 @@ class BLEPoller:
             members={ident},
             active_members={ident},
             first_seen=dev.first_seen,
+            last_seen=dev.last_seen,
             anchor_mfg_hex=dev.manufacturer_hex,
             anchor_type=dev.type,
             anchor_device_class=dev.device_class,
@@ -2747,6 +2777,18 @@ class BLEPoller:
         if self._started_at is None:
             self._started_at = now
         at_launch = (now - self._started_at).total_seconds() < _LAUNCH_WARMUP_S
+        # Expire long-departed identifiers after 10 minutes so static-UUID
+        # peripherals returning hours later in 24x7 runs emit fresh seen/left
+        # transitions while short edge-of-range flaps stay suppressed.
+        if self._departed_identifiers:
+            expired_dep = [
+                ident
+                for ident, left_at in self._departed_identifiers.items()
+                if left_at is not None and (now - left_at).total_seconds() >= 600.0
+            ]
+            for ident in expired_dep:
+                self._departed_identifiers.pop(ident, None)
+                self._seen_identifiers.pop(ident, None)
         # Refresh active cluster anchors so moving devices or delayed SCAN_RSP
         # names keep cluster metadata up to date for future rotations.
         for ident, dev in self._devices.items():
@@ -2762,6 +2804,10 @@ class BLEPoller:
                 if dev.name and not cl.name:
                     cl.name = dev.name
                 cl.service_uuids |= set(dev.services)
+                if dev.first_seen and dev.first_seen < cl.first_seen:
+                    cl.first_seen = dev.first_seen
+                if dev.last_seen and (cl.last_seen is None or dev.last_seen > cl.last_seen):
+                    cl.last_seen = dev.last_seen
 
         # Advertising-path graduation. Walk BEFORE the expire pass so
         # an identifier that graduates on this tick can still fire its
@@ -2807,6 +2853,12 @@ class BLEPoller:
                 cluster = self._clusters[cid]
                 cluster.members.add(ident)
                 cluster.active_members.add(ident)
+                if dev.first_seen and dev.first_seen < cluster.first_seen:
+                    cluster.first_seen = dev.first_seen
+                if dev.last_seen and (
+                    cluster.last_seen is None or dev.last_seen > cluster.last_seen
+                ):
+                    cluster.last_seen = dev.last_seen
                 # Union new services into the cluster's set so future
                 # rotations with broader/narrower service lists still
                 # match the Jaccard threshold.
@@ -2921,18 +2973,23 @@ class BLEPoller:
             if cid is not None:
                 cluster = self._clusters[cid]
                 cluster.active_members.discard(ident)
-                self._departed_identifiers[ident] = None
+                if dev.last_seen and (
+                    cluster.last_seen is None or dev.last_seen > cluster.last_seen
+                ):
+                    cluster.last_seen = dev.last_seen
+                self._departed_identifiers[ident] = now
                 if cluster.active_members:
                     # Partial departure — silent.
                     continue
                 # Full cluster departure: emit left under the
                 # cluster's representative identifier, measure
-                # seen_for_seconds from the cluster's first_seen
-                # to the most-recent member's last_seen.
+                # seen_for_seconds from the cluster's earliest first_seen
+                # to the cluster's latest last_seen (clamped >= 0.0).
                 rep_id = cluster.representative_id
+                end_ts = cluster.last_seen or dev.last_seen
                 seen_for = (
-                    (dev.last_seen - cluster.first_seen).total_seconds()
-                    if dev.last_seen and cluster.first_seen
+                    max(0.0, (end_ts - cluster.first_seen).total_seconds())
+                    if end_ts and cluster.first_seen
                     else 0.0
                 )
                 self._pending_transitions.append(BLEDeviceLeftEvent(
@@ -2972,7 +3029,7 @@ class BLEPoller:
                 last_rssi_dbm=dev.rssi_dbm,
                 service_categories=_ble_service_categories(dev),
                 seen_for_seconds=(
-                    (dev.last_seen - dev.first_seen).total_seconds()
+                    max(0.0, (dev.last_seen - dev.first_seen).total_seconds())
                     if dev.last_seen and dev.first_seen
                     else 0.0
                 ),
@@ -2982,7 +3039,7 @@ class BLEPoller:
                 manufacturer_hex=dev.manufacturer_hex,
                 service_data_id=service_data_identity(dev.service_data),
             ))
-            self._departed_identifiers[ident] = None
+            self._departed_identifiers[ident] = now
         self._prune_identifier_sets()
 
     def _prune_identifier_sets(self) -> None:
