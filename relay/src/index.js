@@ -26,6 +26,8 @@ const PRESENCE_TTL_SECONDS = 90;
 // Request body byte caps (prevent oversized payloads from bloating D1).
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_MEDIA_BODY_BYTES = 512 * 1024;
+const MAX_CHANNEL_ID_LENGTH = 128;
+const MAX_PUSH_DEVICES_PER_CHANNEL = 16;
 
 // Remote-camera control/media plane: short-lived, delete-on-delivery
 // queues, deliberately off the 7-day `envelopes` store. Media uses
@@ -54,6 +56,10 @@ class HttpError extends Error {
   }
 }
 
+function isNoSuchTableError(err) {
+  return String(err?.message || err).toLowerCase().includes("no such table");
+}
+
 async function readJsonWithLimit(request, maxBytes) {
   const clHeader = request.headers.get("content-length");
   if (clHeader !== null) {
@@ -62,9 +68,39 @@ async function readJsonWithLimit(request, maxBytes) {
       throw new HttpError(413, "payload too large");
     }
   }
-  const buf = await request.arrayBuffer();
-  if (buf.byteLength > maxBytes) {
-    throw new HttpError(413, "payload too large");
+  let buf;
+  if (request.body && typeof request.body.getReader === "function") {
+    const reader = request.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new HttpError(413, "payload too large");
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    buf = merged;
+  } else {
+    const ab = await request.arrayBuffer();
+    if (ab.byteLength > maxBytes) {
+      throw new HttpError(413, "payload too large");
+    }
+    buf = new Uint8Array(ab);
   }
   try {
     return JSON.parse(new TextDecoder().decode(buf));
@@ -84,7 +120,7 @@ function validateEnvelope(obj, channelId) {
     throw new HttpError(400, `unsupported protocol version: ${obj.v}`);
   }
   if (obj.ch !== channelId) throw new HttpError(400, "envelope 'ch' != path");
-  if (!Number.isInteger(obj.seq) || obj.seq < 1) {
+  if (!Number.isSafeInteger(obj.seq) || obj.seq < 1) {
     throw new HttpError(400, "envelope 'seq' must be an integer >= 1");
   }
   for (const k of ["ts", "n", "ct"]) {
@@ -118,34 +154,47 @@ async function getChannel(env, channelId) {
     .first();
 }
 
-// Trust-on-first-use: bind the channel to this bearer's hash if new,
-// else require the hash to match. Uses ON CONFLICT DO NOTHING so concurrent
-// first-contact requests from desktop + mobile never collide with a 500, and
-// rejects channels tombstoned in `revoked_channels` so unpair cannot be
-// resurrected by a late writer.
-async function authorizeOrBind(env, channelId, request) {
-  const token = bearer(request);
-  if (!token) throw new HttpError(401, "missing bearer token");
-  const hash = await tokenHash(token);
+async function isChannelRevoked(env, channelId) {
   try {
     const revoked = await env.DB.prepare(
       "SELECT channel FROM revoked_channels WHERE channel=?",
     )
       .bind(channelId)
       .first();
-    if (revoked) throw new HttpError(403, "channel revoked");
+    return Boolean(revoked);
   } catch (e) {
-    if (e instanceof HttpError) throw e;
-    if (!String(e?.message || e).toLowerCase().includes("no such table")) {
-      throw e;
-    }
-    // Table may not exist yet before 0005_revoked_channels.sql is applied.
+    if (isNoSuchTableError(e)) return false;
+    throw e;
   }
-  await env.DB.prepare(
-    "INSERT INTO channels (channel, token_hash, created) VALUES (?, ?, ?) ON CONFLICT(channel) DO NOTHING",
-  )
-    .bind(channelId, hash, nowSec())
-    .run();
+}
+
+// Trust-on-first-use: bind the channel to this bearer's hash if new,
+// else require the hash to match. Uses a single atomic INSERT ... WHERE NOT
+// EXISTS against `revoked_channels` so a concurrent unpair can never be
+// resurrected by a late writer.
+async function authorizeOrBind(env, channelId, request) {
+  const token = bearer(request);
+  if (!token) throw new HttpError(401, "missing bearer token");
+  const hash = await tokenHash(token);
+  try {
+    await env.DB.prepare(
+      "INSERT INTO channels (channel, token_hash, created) " +
+        "SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM revoked_channels WHERE channel = ?) " +
+        "ON CONFLICT(channel) DO NOTHING",
+    )
+      .bind(channelId, hash, nowSec(), channelId)
+      .run();
+  } catch (e) {
+    if (!isNoSuchTableError(e)) throw e;
+    await env.DB.prepare(
+      "INSERT INTO channels (channel, token_hash, created) VALUES (?, ?, ?) ON CONFLICT(channel) DO NOTHING",
+    )
+      .bind(channelId, hash, nowSec())
+      .run();
+  }
+  if (await isChannelRevoked(env, channelId)) {
+    throw new HttpError(403, "channel revoked");
+  }
   const row = await getChannel(env, channelId);
   if (!row || !timingSafeEqual(row.token_hash, hash)) {
     throw new HttpError(403, "forbidden");
@@ -155,25 +204,15 @@ async function authorizeOrBind(env, channelId, request) {
 
 // Read paths must not create channels: an unknown channel is a 404,
 // while an explicitly unpaired channel tombstoned in `revoked_channels`
-// returns 403 so clients distinguish real revocation from proxy/race 404s.
+// returns 403 even if a stale channel row existed.
 async function authorizeExisting(env, channelId, request) {
   const token = bearer(request);
   if (!token) throw new HttpError(401, "missing bearer token");
+  if (await isChannelRevoked(env, channelId)) {
+    throw new HttpError(403, "channel revoked");
+  }
   const row = await getChannel(env, channelId);
   if (!row) {
-    try {
-      const revoked = await env.DB.prepare(
-        "SELECT channel FROM revoked_channels WHERE channel=?",
-      )
-        .bind(channelId)
-        .first();
-      if (revoked) throw new HttpError(403, "channel revoked");
-    } catch (e) {
-      if (e instanceof HttpError) throw e;
-      if (!String(e?.message || e).toLowerCase().includes("no such table")) {
-        throw e;
-      }
-    }
     throw new HttpError(404, "unknown channel");
   }
   const hash = await tokenHash(token);
@@ -190,15 +229,15 @@ function getChannelHub(env, channelId) {
 async function listPushDevices(env, channelId, legacyRow) {
   try {
     const { results } = await env.DB.prepare(
-      "SELECT token, sandbox FROM push_devices WHERE channel=?",
+      "SELECT token, sandbox FROM push_devices WHERE channel=? ORDER BY updated DESC LIMIT ?",
     )
-      .bind(channelId)
+      .bind(channelId, MAX_PUSH_DEVICES_PER_CHANNEL)
       .all();
     if (results && results.length > 0) {
       return results.map((r) => ({ token: r.token, sandbox: !!r.sandbox }));
     }
-  } catch {
-    // Graceful fallback if table not yet migrated in a minimal unit test.
+  } catch (e) {
+    if (!isNoSuchTableError(e)) throw e;
   }
   if (legacyRow && legacyRow.apns_token) {
     return [{ token: legacyRow.apns_token, sandbox: !!legacyRow.apns_sandbox }];
@@ -207,15 +246,18 @@ async function listPushDevices(env, channelId, legacyRow) {
 }
 
 async function pruneStalePushToken(env, channelId, token) {
+  const norm = typeof token === "string" ? token.toLowerCase() : token;
   try {
-    await env.DB.prepare("DELETE FROM push_devices WHERE channel=? AND token=?")
-      .bind(channelId, token)
+    await env.DB.prepare("DELETE FROM push_devices WHERE channel=? AND LOWER(token)=?")
+      .bind(channelId, norm)
       .run();
-  } catch {}
+  } catch (e) {
+    if (!isNoSuchTableError(e)) throw e;
+  }
   await env.DB.prepare(
-    "UPDATE channels SET apns_token = NULL WHERE channel = ? AND apns_token = ?",
+    "UPDATE channels SET apns_token = NULL WHERE channel = ? AND LOWER(apns_token) = ?",
   )
-    .bind(channelId, token)
+    .bind(channelId, norm)
     .run();
 }
 
@@ -231,12 +273,14 @@ async function handleStore(env, ctx, channelId, request) {
   validateEnvelope(envelope, channelId);
   const row = await authorizeOrBind(env, channelId, request);
 
+  const now = nowSec();
   const ttl = Number(env.TTL_SECONDS) || 604800;
   const insertRes = await env.DB.prepare(
     "INSERT INTO envelopes (channel, seq, ts, body, expiry) VALUES (?, ?, ?, ?, ?) " +
-      "ON CONFLICT(channel, seq) DO NOTHING",
+      "ON CONFLICT(channel, seq) DO UPDATE SET ts=excluded.ts, body=excluded.body, expiry=excluded.expiry " +
+      "WHERE envelopes.expiry<=?",
   )
-    .bind(channelId, envelope.seq, envelope.ts, JSON.stringify(envelope), nowSec() + ttl)
+    .bind(channelId, envelope.seq, envelope.ts, JSON.stringify(envelope), now + ttl, now)
     .run();
 
   // Ring the doorbell + fan out over live WebSockets only when a NEW envelope
@@ -295,11 +339,11 @@ async function handlePull(env, channelId, url, request) {
     .bind(channelId, puller, nowSec())
     .run();
   const rawSince = Number.parseInt(url.searchParams.get("since") || "0", 10);
-  const since = Number.isInteger(rawSince) && rawSince > 0 ? rawSince : 0;
+  const since = Number.isSafeInteger(rawSince) && rawSince > 0 ? rawSince : 0;
   const maxPull = Number(env.MAX_PULL) || 500;
   const requestedLimit = Number.parseInt(url.searchParams.get("limit") || "", 10);
   const limit =
-    Number.isInteger(requestedLimit) && requestedLimit > 0
+    Number.isSafeInteger(requestedLimit) && requestedLimit > 0
       ? Math.min(requestedLimit, maxPull)
       : maxPull;
   const now = nowSec();
@@ -357,50 +401,61 @@ async function handleRegisterApns(env, channelId, request) {
     throw new HttpError(400, "invalid apns 'token'");
   }
   await authorizeOrBind(env, channelId, request);
+  const token = body.token.toLowerCase();
   const sandbox = body.sandbox ? 1 : 0;
   const now = nowSec();
-  await env.DB.prepare(
-    "UPDATE channels SET apns_token=?, apns_sandbox=? WHERE channel=?",
-  )
-    .bind(body.token, sandbox, channelId)
-    .run();
   try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE channels SET apns_token=?, apns_sandbox=? WHERE channel=?",
+      ).bind(token, sandbox, channelId),
+      env.DB.prepare(
+        "INSERT INTO push_devices (channel, token, sandbox, updated) VALUES (?, ?, ?, ?) " +
+          "ON CONFLICT(channel, token) DO UPDATE SET sandbox=excluded.sandbox, updated=excluded.updated",
+      ).bind(channelId, token, sandbox, now),
+      env.DB.prepare(
+        "DELETE FROM push_devices WHERE channel=? AND token NOT IN (" +
+          "SELECT token FROM push_devices WHERE channel=? ORDER BY updated DESC, token DESC LIMIT ?" +
+          ")",
+      ).bind(channelId, channelId, MAX_PUSH_DEVICES_PER_CHANNEL),
+    ]);
+  } catch (e) {
+    if (!isNoSuchTableError(e)) throw e;
     await env.DB.prepare(
-      "INSERT INTO push_devices (channel, token, sandbox, updated) VALUES (?, ?, ?, ?) " +
-        "ON CONFLICT(channel, token) DO UPDATE SET sandbox=excluded.sandbox, updated=excluded.updated",
+      "UPDATE channels SET apns_token=?, apns_sandbox=? WHERE channel=?",
     )
-      .bind(channelId, body.token, sandbox, now)
+      .bind(token, sandbox, channelId)
       .run();
-  } catch {}
+  }
   return json({ ok: true });
 }
 
-async function handleUnpair(env, ctx, channelId, request) {
+async function handleUnpair(env, _ctx, channelId, request) {
   await authorizeExisting(env, channelId, request);
   const now = nowSec();
-  // Tombstone revoked_channels BEFORE deleting channels so a concurrent
-  // authorizeOrBind cannot resurrect the unpaired channel in the gap.
-  try {
-    await env.DB.prepare(
-      "INSERT INTO revoked_channels (channel, revoked_at) VALUES (?, ?) " +
-        "ON CONFLICT(channel) DO UPDATE SET revoked_at=excluded.revoked_at",
-    )
-      .bind(channelId, now)
-      .run();
-  } catch {}
-  try {
-    await env.DB.prepare("DELETE FROM push_devices WHERE channel=?").bind(channelId).run();
-  } catch {}
-  await env.DB.batch([
+  const coreDeletes = [
     env.DB.prepare("DELETE FROM envelopes WHERE channel=?").bind(channelId),
     env.DB.prepare("DELETE FROM commands WHERE channel=?").bind(channelId),
     env.DB.prepare("DELETE FROM media WHERE channel=?").bind(channelId),
     env.DB.prepare("DELETE FROM presence WHERE channel=?").bind(channelId),
     env.DB.prepare("DELETE FROM channels WHERE channel=?").bind(channelId),
-  ]);
+  ];
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO revoked_channels (channel, revoked_at) VALUES (?, ?) " +
+          "ON CONFLICT(channel) DO UPDATE SET revoked_at=excluded.revoked_at",
+      ).bind(channelId, now),
+      env.DB.prepare("DELETE FROM push_devices WHERE channel=?").bind(channelId),
+      ...coreDeletes,
+    ]);
+  } catch (e) {
+    if (!isNoSuchTableError(e)) throw e;
+    await env.DB.batch(coreDeletes);
+  }
   const hub = getChannelHub(env, channelId);
   if (hub) {
-    ctx.waitUntil(hub.closeAll("channel unpaired").catch(() => 0));
+    await hub.closeAll("channel unpaired").catch(() => 0);
   }
   return json({ ok: true });
 }
@@ -494,6 +549,9 @@ async function route(request, env, ctx) {
   try {
     channelId = decodeURIComponent(parts[2]);
   } catch {
+    throw new HttpError(400, "invalid channel id");
+  }
+  if (!channelId || channelId.length > MAX_CHANNEL_ID_LENGTH) {
     throw new HttpError(400, "invalid channel id");
   }
   const sub = parts[3];

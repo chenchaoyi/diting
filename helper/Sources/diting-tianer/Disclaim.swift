@@ -39,8 +39,26 @@ func reExecWithDisclaimedResponsibility() -> Never {
     defer { posix_spawnattr_destroy(&attrs) }
     _ = responsibility_spawnattrs_setdisclaim(&attrs, 1)
 
-    // Inherit the original argv exactly. Our binary path is argv[0].
-    let exePath = strdup(CommandLine.arguments[0])!
+    // Block termination signals across posix_spawn so an early SIGTERM cannot
+    // kill the wrapper before `g_disclaimChildPid` and forwarding handlers are
+    // armed (which would orphan the disclaimed child). Give the child an empty
+    // signal mask via POSIX_SPAWN_SETSIGMASK so it starts unblocked.
+    let forwarded: [Int32] = [SIGTERM, SIGINT, SIGHUP]
+    var blockMask = sigset_t()
+    sigemptyset(&blockMask)
+    for sig in forwarded { sigaddset(&blockMask, sig) }
+    var prevMask = sigset_t()
+    sigprocmask(SIG_BLOCK, &blockMask, &prevMask)
+
+    var childMask = sigset_t()
+    sigemptyset(&childMask)
+    posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETSIGMASK))
+    posix_spawnattr_setsigmask(&attrs, &childMask)
+
+    // Resolve the actual bundle executable path rather than raw argv[0] so
+    // PATH or symlink invocations don't fail with ENOENT in posix_spawn.
+    let resolvedExe = Bundle.main.executablePath ?? CommandLine.arguments[0]
+    let exePath = strdup(resolvedExe)!
     defer { free(exePath) }
 
     let argvCopies: [UnsafeMutablePointer<CChar>] = CommandLine.arguments.map { strdup($0)! }
@@ -66,6 +84,7 @@ func reExecWithDisclaimedResponsibility() -> Never {
         }
     }
     if rc != 0 {
+        sigprocmask(SIG_SETMASK, &prevMask, nil)
         let payload: [String: Any] = ["error": "disclaim spawn failed: errno \(rc)"]
         if let data = try? JSONSerialization.data(withJSONObject: payload) {
             FileHandle.standardError.write(data)
@@ -74,22 +93,25 @@ func reExecWithDisclaimedResponsibility() -> Never {
         exit(1)
     }
 
-    // Capture child PID BEFORE installing signal handlers so an immediate
-    // SIGTERM/SIGINT can't observe g_disclaimChildPid == 0 and miss the child.
+    // Arm child PID and signal forwarders BEFORE unblocking termination signals.
     g_disclaimChildPid = pid
-    let forwarded: [Int32] = [SIGTERM, SIGINT, SIGHUP]
     for sig in forwarded {
         signal(sig) { s in
-            // Best-effort: forward to whatever child we last spawned.
-            // The child PID is captured via a global below.
             if g_disclaimChildPid > 0 {
                 kill(g_disclaimChildPid, s)
             }
         }
     }
+    sigprocmask(SIG_SETMASK, &prevMask, nil)
 
     var status: Int32 = 0
-    while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+    var wr: pid_t = 0
+    repeat {
+        wr = waitpid(pid, &status, 0)
+    } while wr == -1 && errno == EINTR
+    if wr < 0 {
+        exit(1)
+    }
     let exitCode: Int32
     if (status & 0x7f) == 0 {
         exitCode = (status >> 8) & 0xff
@@ -114,8 +136,10 @@ private var g_disclaimChildPid: pid_t = 0
 enum HelperLang { case en, zh }
 
 func detectHelperLang() -> HelperLang {
-    if let env = ProcessInfo.processInfo.environment["DITING_LANG"]?.lowercased() {
-        return env == "zh" ? .zh : .en
+    if let raw = ProcessInfo.processInfo.environment["DITING_LANG"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !raw.isEmpty {
+        return raw.lowercased().hasPrefix("zh") ? .zh : .en
     }
     // Fall back to the same source macOS uses to pick the bundle's
     // .lproj for TCC prompts (Bundle.preferredLocalizations) rather

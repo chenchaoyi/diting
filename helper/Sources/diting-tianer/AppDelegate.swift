@@ -105,7 +105,6 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
         // (the previous layout set translatesAutoresizingMaskIntoConstraints
         // = false but added no constraints, leaving the stack at the origin).
         let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(body)
         NSLayoutConstraint.activate([
             body.topAnchor.constraint(equalTo: container.topAnchor, constant: pad),
@@ -122,7 +121,8 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
         )
         window.title = strings.title
         window.contentView = container
-        // Size the window to the laid-out content so there is no empty region.
+        // Populate rows BEFORE initial layout so fittingSize reflects real text.
+        report()
         container.layoutSubtreeIfNeeded()
         let fit = body.fittingSize
         window.setContentSize(NSSize(width: contentWidth, height: fit.height + pad * 2))
@@ -135,8 +135,14 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
         // macOS shows at most one TCC prompt on screen at a time
         // and the status rows update each line in sequence.
         locationManager.delegate = self
-        locationManager.requestWhenInUseAuthorization()
-        locationManager.startUpdatingLocation()
+        if CLLocationManager.locationServicesEnabled() {
+            locationManager.requestWhenInUseAuthorization()
+            locationManager.startUpdatingLocation()
+        } else {
+            // Globally disabled Location Services never fires a settled
+            // callback; advance to Bluetooth/Notifications so setup can finish.
+            handleLocationCallback(.denied)
+        }
         report()
     }
 
@@ -180,6 +186,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
         }
         if !locationSettled {
             locationSettled = true
+            locationManager.stopUpdatingLocation()
             // Step 2/3 — Bluetooth. Initialising CBCentralManager
             // from a bundle triggers the macOS Bluetooth TCC prompt
             // the first time. The previous prompt is gone, so the
@@ -229,7 +236,10 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
     }
 
     private func report() {
-        let locStatus = locationManager.authorizationStatus
+        var locStatus = locationManager.authorizationStatus
+        if !CLLocationManager.locationServicesEnabled() && locStatus == .notDetermined {
+            locStatus = .denied
+        }
         let btState = bluetoothManager?.state ?? .unknown
 
         apply(row: 0,
@@ -254,6 +264,14 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
             let requiredGranted = isLocationGranted(locStatus) && btState == .poweredOn
             footnote.stringValue = requiredGranted ? strings.allGranted : strings.closingWindow
             footnote.isHidden = false
+            // Refit window height now that the footnote is visible.
+            if let content = window?.contentView {
+                content.layoutSubtreeIfNeeded()
+                let needed = content.fittingSize.height
+                if needed > content.frame.height {
+                    window.setContentSize(NSSize(width: content.frame.width, height: needed))
+                }
+            }
             // 4 s gives the user a beat to actually read the final
             // outcome before the window vanishes. TCC grants are
             // persistent — diting's Python launcher will pick them
@@ -311,7 +329,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
         switch s {
         case .poweredOn:
             return .granted
-        case .unauthorized, .unsupported:
+        case .unauthorized, .unsupported, .poweredOff:
             return .denied
         default:
             return .current

@@ -270,7 +270,7 @@ def test_health_line_and_link_score_boundaries_align() -> None:
     # -67 dBm -> good signal in both (no warning in _health_line)
     c67 = _mk(-67)
     assert "good signal" in _link_score(c67, [], baseline=c67).reasons
-    assert "Looks OK" in _health_line([], c67).plain or "看起来正常" in _health_line([], c67).plain
+    assert "Looks OK" in _health_line([], c67).plain or "正常" in _health_line([], c67).plain
 
     # -68 dBm and -75 dBm -> usable signal in both
     for rssi in (-68, -75):
@@ -283,7 +283,7 @@ def test_health_line_and_link_score_boundaries_align() -> None:
     c76 = _mk(-76)
     assert "weak signal" in _link_score(c76, [], baseline=c76).reasons
     txt76 = _health_line([], c76).plain
-    assert "weak signal -76 dBm" in txt76 or "信号偏弱 -76 dBm" in txt76
+    assert "weak signal -76 dBm" in txt76 or "信号弱 -76 dBm" in txt76
 
 
 def test_channel_hint_is_band_aware() -> None:
@@ -295,7 +295,7 @@ def test_channel_hint_is_band_aware() -> None:
         phy_mode=None, security="WPA3 Personal", timestamp=t0,
     )
     txt = _channel_hint("2.4 GHz", 1, [ap_6g]).plain
-    assert "(no AP heard)" in txt or "(未发现 AP)" in txt
+    assert "(no AP heard)" in txt or "（信道无 AP）" in txt
 
 
 # ---------- P2 #9 / #11 / #12 / #13: mDNS probes, rescan, MiBeacon 0x1019, BonjourDetail ----------

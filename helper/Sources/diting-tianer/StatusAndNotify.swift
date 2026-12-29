@@ -160,7 +160,8 @@ func runLocationStatusProbe() -> Never {
     // shorter value so a not-yet-granted system is reported quickly and the
     // permission window is not held back by this read.
     let settle = ProcessInfo.processInfo.environment["DITING_LOC_SETTLE"]
-        .flatMap(Double.init) ?? 4.0
+        .flatMap(Double.init)
+        .flatMap { $0.isFinite && $0 >= 0 ? min($0, 30.0) : nil } ?? 4.0
     DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
         exitForLocation(probe.manager.authorizationStatus)
     }

@@ -69,10 +69,11 @@ async function providerJwt(env) {
 export function buildPushPayload(channel, category, detail, opts = {}) {
   const data = { ch: channel };
   if (category) data.c = category;
-  if (Number.isInteger(opts.seq) && opts.seq >= 1) data.seq = opts.seq;
+  if (Number.isSafeInteger(opts.seq) && opts.seq >= 1) data.seq = opts.seq;
   const rawDetail = typeof detail === "string" ? detail.trim() : "";
+  const detailChars = Array.from(rawDetail);
   const clippedDetail =
-    rawDetail.length > 256 ? `${rawDetail.slice(0, 255)}…` : rawDetail;
+    detailChars.length > 256 ? `${detailChars.slice(0, 255).join("")}…` : rawDetail;
   const body =
     clippedDetail || (category ? `New ${category} activity` : "New activity");
   const timeSensitive = Boolean(opts.critical);

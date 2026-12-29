@@ -1565,9 +1565,6 @@ _ZH: dict[str, str] = {
     "access denied — grant Camera in System Settings":
         "权限被拒 —— 请在「系统设置 → 隐私与安全性 → 摄像头」中授权",
     "companion muted (--no-companion)": "桌面联动已静音（--no-companion）",
-    "Companion forwarding is muted for this run (--no-companion / DITING_COMPANION=0).":
-        "本次运行已静音桌面联动（--no-companion / DITING_COMPANION=0）。",
-    "esc close": "esc 关闭",
     "LAN scanner starting…": "局域网扫描器正在启动…",
     "Querying Bonjour services…": "正在查询 Bonjour 服务…",
     "Bonjour browser starting…": "Bonjour 发现服务正在启动…",
