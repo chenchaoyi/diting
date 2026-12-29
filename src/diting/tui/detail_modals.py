@@ -13,6 +13,7 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Static
 
+from .._ble_uuid import normalize_ble_uuid16 as _normalize_uuid
 from ..ble import (
     BLEDevice,
     is_silent_device,
@@ -129,10 +130,12 @@ class BLEDetailScreen(ModalScreen):
 
     def _render_body(self) -> Text:
         d = self._device
+        from ..decoders import decode_all
+        decoded = decode_all(d)
         out = Text()
         self._section_identity(out)
         out.append("\n")
-        self._section_signal(out)
+        self._section_signal(out, decoded=decoded)
         out.append("\n")
         self._section_activity(out)
         out.append("\n")
@@ -142,15 +145,13 @@ class BLEDetailScreen(ModalScreen):
             self._section_extra_uuids(out)
         # Decoded payload comes BEFORE the raw bytes — readers can see
         # "this is an iBeacon with UUID …" before scrolling past the
-        # hex dumps. The section is omitted if no decoder matched, so
-        # an iPhone Nearby Info row (no decoder yet) doesn't get an
-        # empty header.
-        from ..decoders import decode_all
-        decoded = decode_all(d)
+        # hex dumps. The section is omitted if no decoder matched.
         if decoded:
             out.append("\n")
             self._section_decoded(out, decoded)
-        if d.vendor_id is not None or d.type or d.device_class:
+        if d.vendor_id is not None or d.manufacturer_hex or (
+            (d.type or d.device_class) and not d.service_data
+        ):
             out.append("\n")
             self._section_manufacturer_data(out)
         if d.service_data:
@@ -198,7 +199,7 @@ class BLEDetailScreen(ModalScreen):
             flags.append(t("connectable"))
         self._label(out, t("flags"), ", ".join(flags) if flags else None)
 
-    def _section_signal(self, out: Text) -> None:
+    def _section_signal(self, out: Text, *, decoded: dict | None = None) -> None:
         d = self._device
         self._heading(out, t("Signal"))
         if d.rssi_dbm is None:
@@ -212,8 +213,18 @@ class BLEDetailScreen(ModalScreen):
             self._label(out, t("tx power"), f"{d.tx_power_dbm} dBm")
         else:
             self._label(out, t("tx power"), None)
-        if d.tx_power_dbm is not None and d.rssi_dbm is not None:
-            dist = _free_space_distance_m(d.tx_power_dbm, d.rssi_dbm)
+        # Distance reference at 1 m: prefer iBeacon calibrated RSSI@1m when
+        # present; otherwise convert BLE AD Type 0x0A antenna Tx Power (>= -20
+        # dBm at 0 m) by subtracting 41 dB 2.45 GHz 1 m free-space path loss.
+        ref_1m: int | None = None
+        if decoded and isinstance(decoded.get("ibeacon.tx_power"), int):
+            ref_1m = decoded["ibeacon.tx_power"]
+        elif decoded and isinstance(decoded.get("eddystone.tx_power_at_0m"), int):
+            ref_1m = decoded["eddystone.tx_power_at_0m"] - 41
+        elif d.tx_power_dbm is not None:
+            ref_1m = d.tx_power_dbm - 41 if d.tx_power_dbm >= -20 else d.tx_power_dbm
+        if ref_1m is not None and d.rssi_dbm is not None:
+            dist = _free_space_distance_m(ref_1m, d.rssi_dbm)
             if dist is not None:
                 self._label(out, t("distance"),
                             f"~{dist:.1f} m  ({t('rough free-space estimate')})")
@@ -229,7 +240,7 @@ class BLEDetailScreen(ModalScreen):
                 if lo == hi:
                     range_str = f"{lo} dBm"
                 else:
-                    range_str = f"{hi}..{lo} dBm"
+                    range_str = f"{lo}..{hi} dBm"
                 # Sub-second windows used to render as `over 0s`
                 # (int() truncates 0.3 → 0), which read as broken
                 # metadata when N samples all arrived within the
@@ -288,7 +299,7 @@ class BLEDetailScreen(ModalScreen):
             return
         self._heading(out, t("Services") + f"  ({len(d.services)})")
         for s in d.services:
-            short = s.split("-")[0].upper() if "-" in s else s.upper()
+            short = _normalize_uuid(s)
             raw_cat = service_category(s)
             cat = t(raw_cat) if raw_cat else "?"
             out.append(f"  {pad_cells(short, 10)}  {cat}\n", style="white")
@@ -362,7 +373,7 @@ class BLEDetailScreen(ModalScreen):
         d = self._device
         self._heading(out, t("Service data") + f"  ({len(d.service_data)})")
         for uuid, hex_blob in d.service_data:
-            short = uuid.split("-")[0].upper() if "-" in uuid else uuid.upper()
+            short = _normalize_uuid(uuid)
             raw_cat = service_category(uuid)
             cat = t(raw_cat) if raw_cat else t("(uncategorised)")
             byte_count = len(hex_blob) // 2

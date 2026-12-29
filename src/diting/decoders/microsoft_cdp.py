@@ -155,6 +155,28 @@ def decode_swift_pair(d: BLEDevice) -> dict[str, Any] | None:
         out["swift_pair.reserved_rssi"] = f"0x{payload[2]:02x}"
     if len(payload) > 3:
         name_bytes = payload[3:]
+        # Per Microsoft Swift Pair spec, sub-scenario 0x01 can prepend a 3-byte
+        # Class of Device (CoD) before the UTF-8 display name when payload[2]
+        # is not the 0x80 reserved-RSSI marker (or when bytes 0..2 are non-ASCII
+        # CoD bytes and bytes 3.. are printable UTF-8).
+        if (
+            len(payload) >= 2
+            and payload[1] == 0x01
+            and len(name_bytes) > 3
+            and (
+                payload[2] != 0x80
+                or any(b < 0x20 or b > 0x7E for b in name_bytes[:3])
+            )
+        ):
+            candidate = name_bytes[3:].rstrip(b"\x00")
+            try:
+                decoded_cand = sanitize_text(candidate.decode("utf-8"))
+                if decoded_cand and all(ch.isprintable() for ch in decoded_cand):
+                    out["swift_pair.cod_hex"] = name_bytes[:3].hex()
+                    out["swift_pair.model"] = decoded_cand
+                    return out
+            except UnicodeDecodeError:
+                pass
         # Many devices null-terminate the name; trim trailing NULs
         # so the modal doesn't print "Surface Pen\x00\x00".
         name_bytes = name_bytes.rstrip(b"\x00")

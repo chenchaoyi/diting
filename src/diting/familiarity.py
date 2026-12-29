@@ -114,6 +114,43 @@ def stable_id_for_key(key: str | None, *, salt: bytes) -> str | None:
     return f"sid:{kind}:{digest}"
 
 
+def _static_mfg_identity(
+    vendor_id: int | None,
+    manufacturer_hex: str | None,
+) -> str | None:
+    """Extract a static per-device sub-identity from dynamic telemetry frames.
+
+    Prevents live sensor counters (Ruuvi temp/seq, iBeacon) from producing a
+    brand-new familiarity key on every advertisement while letting real
+    iBeacons and RuuviTags track reliably across sessions.
+    """
+    if not manufacturer_hex:
+        return None
+    try:
+        blob = bytes.fromhex(manufacturer_hex)
+    except ValueError:
+        return None
+    # Ruuvi Format 5 (CID 0x0499, format 0x05): static 6-byte MAC at bytes 20..26.
+    if vendor_id == 0x0499 and len(blob) >= 26 and blob[2] == 0x05:
+        mac = ":".join(f"{b:02x}" for b in blob[20:26])
+        return f"ruuvi:{mac}"
+    # Apple iBeacon (CID 0x004C, TLV 0x02 len 0x15): static UUID + major + minor.
+    if vendor_id == _COMPANY_APPLE and len(blob) >= 25:
+        i = 2
+        while i + 1 < len(blob):
+            st, ln = blob[i], blob[i + 1]
+            start, end = i + 2, i + 2 + ln
+            if end > len(blob):
+                break
+            if st == 0x02 and ln == 0x15:
+                u = blob[start : start + 16].hex()
+                major = (blob[start + 16] << 8) | blob[start + 17]
+                minor = (blob[start + 18] << 8) | blob[start + 19]
+                return f"ibeacon:{u}:{major}:{minor}"
+            i = end
+    return None
+
+
 def familiarity_key(
     kind: str,
     *,
@@ -132,13 +169,11 @@ def familiarity_key(
     NEVER uses a user-controllable display name as the key. The BLE ladder,
     strongest identity first:
 
-      1. ``ble:<manufacturer_hex>`` — the manufacturer payload (the per-device
+      1. ``ble:sd:<service_data_id>`` / static decoded sub-identity (MiBeacon
+         MAC, Ruuvi MAC, iBeacon UUID+major+minor) — immune to live sensor
+         counter churn.
+      2. ``ble:<manufacturer_hex>`` — the manufacturer payload (the per-device
          token the payload-fusion uses), non-Apple only.
-      2. ``ble:sd:<service_data_id>`` — a per-device id decoded out of a known
-         service-data schema (e.g. the MAC a MiBeacon FE95 frame embeds). This
-         covers the large class — Mi Band / Huami / Huawei wearables — that
-         advertise via service-data with NO manufacturer payload, NO name, and
-         a rotating UUID, which would otherwise have no stable identity at all.
       3. ``ble:vn:<vendor_id>/<name>`` — the (company-id, name) fallback.
       4. ``ble:vg:<vendor>`` — a coarse vendor GROUP, the last resort when a
          device was confidently attributed to a manufacturer (via OUI / SIG
@@ -146,11 +181,14 @@ def familiarity_key(
          carries none of the above per-device tokens. It folds that vendor's
          payload-less, rotating devices into one ambient group rather than
          leaving them unclassified; it is recurrence grouping, not a per-device
-         or trust claim.
+         or trust claim (and never emitted as ``stable_id``).
 
     Never the rotating UUID.
     """
     if kind == "ble":
+        static_sub = _static_mfg_identity(vendor_id, manufacturer_hex)
+        if static_sub:
+            return f"ble:{static_sub}"
         if (
             vendor_id != _COMPANY_APPLE
             and manufacturer_hex

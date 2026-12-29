@@ -49,17 +49,29 @@ def decode(d: BLEDevice) -> dict[str, Any] | None:
         blob = bytes.fromhex(d.manufacturer_hex)
     except ValueError:
         return None
-    # Need cid (2) + type (1) + length (1) + iBeacon body (21) = 25 bytes.
-    if len(blob) < 25:
-        return None
-    if blob[2] != _IBEACON_TYPE or blob[3] != _IBEACON_LEN:
+    # Walk Apple Continuity TLV records starting after the 2-byte CID so
+    # iBeacon subframes inside compound frames also decode cleanly.
+    i = 2
+    payload: bytes | None = None
+    while i + 1 < len(blob):
+        st = blob[i]
+        ln = blob[i + 1]
+        start = i + 2
+        end = start + ln
+        if end > len(blob):
+            break
+        if st == _IBEACON_TYPE and ln == _IBEACON_LEN:
+            payload = blob[start:end]
+            break
+        i = end
+    if payload is None:
         return None
 
-    uuid_bytes = blob[4:20]
-    major = (blob[20] << 8) | blob[21]
-    minor = (blob[22] << 8) | blob[23]
+    uuid_bytes = payload[0:16]
+    major = (payload[16] << 8) | payload[17]
+    minor = (payload[18] << 8) | payload[19]
     # tx_power is signed int8.
-    tx_raw = blob[24]
+    tx_raw = payload[20]
     tx_power = tx_raw - 256 if tx_raw >= 128 else tx_raw
     return {
         "ibeacon.uuid": _format_uuid(uuid_bytes),

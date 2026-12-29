@@ -39,6 +39,13 @@ _COOLDOWN_S = 300
 _MAX_TRACKED_DEVICES = 4096
 
 _UNFAMILIAR = frozenset({"first_time", "occasional"})
+_TRACKER_TYPES = frozenset({
+    "airtag",
+    "smarttag",
+    "tile",
+    "chipolo",
+    "google find my tracker",
+})
 
 
 def _security_rank(security: object) -> int | None:
@@ -144,9 +151,18 @@ class ThreatEngine:
             if not same_router and not same_ap:
                 self._epoch += 1
         elif etype == "ble_device_seen":
-            if payload.get("familiarity") in _UNFAMILIAR:
+            fam = payload.get("familiarity")
+            dtype = (payload.get("device_type") or "").strip().lower()
+            is_unfamiliar = fam in _UNFAMILIAR
+            # Track separated personal trackers (e.g. unnamed Apple AirTags
+            # whose familiarity is None because Apple 0x004C omits ble:vg:)
+            # unless the user explicitly trusted/habitualized them.
+            is_untrusted_tracker = (
+                dtype in _TRACKER_TYPES and fam not in ("habitual", "returning")
+            )
+            if is_unfamiliar or is_untrusted_tracker:
                 ident = payload.get("stable_id") or payload.get("identifier")
-                if isinstance(ident, str) and ident:
+                if isinstance(ident, str) and ident and not ident.startswith("ble:vg:"):
                     self._track_device(ident, payload)
 
     def _note_association(

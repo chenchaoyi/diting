@@ -384,6 +384,7 @@ class BLEPanel(BaseListPanel):
         permission_state: str,
         *,
         selected_id: str | None = None,
+        sort_mode: str = "rssi",
     ) -> None:
         base_title = t("Nearby BLE devices")
         body = self.query_one("#ble-body", Static)
@@ -391,7 +392,10 @@ class BLEPanel(BaseListPanel):
         self.border_title = _view_tabs_border_title("ble")
         if permission_state == "granted":
             total = len(devices) + len(connected)
-            self.border_subtitle = base_title + f" ({total})"
+            subtitle = base_title + f" ({total})"
+            if sort_mode and sort_mode != "rssi":
+                subtitle += t("  · sort: {mode}", mode=t(sort_mode))
+            self.border_subtitle = subtitle
             if not devices and not connected:
                 self._show_listening_wait(
                     t("(no BLE devices yet — scanning...)"))
@@ -695,10 +699,10 @@ class GroupedFooter(Static):
         scan_group: list[tuple[str, str]] = [
             ("r", t("Rescan")),
         ]
-        # Sort (`s`) only applies to views with a sort cycle (`wifi` and
-        # `mdns`); omit on `ble` / `lan` so the footer never advertises a
-        # key that silently mutates another view.
-        if view_mode in ("wifi", "mdns"):
+        # Sort (`s`) only applies to views with a sort cycle (`wifi`, `ble`,
+        # and `mdns`); omit on `lan` so the footer never advertises a key
+        # that silently mutates another view.
+        if view_mode in ("wifi", "ble", "mdns"):
             scan_group.append(("s", t("Sort")))
         scan_group.extend([
             ("n", t("→ {view}", view=next_view)),

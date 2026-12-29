@@ -38,6 +38,7 @@ _FRAME_UID = 0x00
 _FRAME_URL = 0x10
 _FRAME_TLM = 0x20
 _FRAME_EID = 0x30
+_FRAME_FMDN = (0x40, 0x41)
 
 # URL frame scheme prefix table (1 byte → string).
 _URL_SCHEMES = {
@@ -157,5 +158,19 @@ def decode(d: BLEDevice) -> dict[str, Any] | None:
 
     if frame == _FRAME_EID:
         return {"eddystone.frame": "EID"}
+
+    if frame in _FRAME_FMDN and len(blob) >= 21:
+        # Google Find My Device Network (FMDN) tracker frame on FEAA:
+        # frame(1: 0x40 normal / 0x41 unwanted tracking) + 20-byte EID [+ hashed flags].
+        out_fmdn: dict[str, Any] = {
+            "eddystone.frame": "FMDN",
+            "eddystone.fmdn_mode": (
+                "unwanted_tracking" if frame == 0x41 else "normal"
+            ),
+            "eddystone.fmdn_eid": blob[1:21].hex(),
+        }
+        if len(blob) >= 22:
+            out_fmdn["eddystone.fmdn_flags_hex"] = f"0x{blob[21]:02x}"
+        return out_fmdn
 
     return None

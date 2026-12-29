@@ -557,6 +557,15 @@ def _ble_seen_name_label(event: BLEDeviceSeenEvent) -> str:
     return text
 
 
+def _ble_event_vendor_and_name(vendor: str, name: str) -> str:
+    """Format `vendor · name`, collapsing redundant brand prefixes such as
+    `HUAWEI · Huawei Nearby`, `Bose · Bose audio`, or `Apple, Inc. · Apple Continuity`."""
+    root = vendor.split(",")[0].split()[0].strip().lower()
+    if len(root) >= 3 and name.lower().startswith(root + " "):
+        return name
+    return f"{vendor}  ·  {name}"
+
+
 def _format_ble_device_seen_event(
     event: BLEDeviceSeenEvent,
     *,
@@ -584,7 +593,7 @@ def _format_ble_device_seen_event(
     name, _ = _ble_display_label(
         event.name, event.device_type, event.device_class,
     )
-    line.append(f"{vendor}  ·  {name}", style="white")
+    line.append(_ble_event_vendor_and_name(vendor, name), style="white")
     if count >= 2:
         line.append(t("  ×{n}", n=count), style="cyan")
         if latest is not None and latest is not event and _ev_ts(latest) != _ev_ts(event):
@@ -605,7 +614,7 @@ def _format_ble_device_left_event(event: BLEDeviceLeftEvent) -> Text:
         event.name, event.device_type, event.device_class,
     )
     duration = _format_duration_short(event.seen_for_seconds)
-    line.append(f"{vendor}  ·  {name}  ·  {duration}", style="dim")
+    line.append(f"{_ble_event_vendor_and_name(vendor, name)}  ·  {duration}", style="dim")
     return line
 
 
