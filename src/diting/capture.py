@@ -104,6 +104,7 @@ class CaptureEngine:
         self._familiarity = None
         self._insight_engine: InsightEngine | None = None
         self._threat_engine: ThreatEngine | None = None
+        self._latest_ble: list = []
         self._companion_sink = None
         self._companion_runtime = None
         self._flush_task: asyncio.Task | None = None
@@ -413,6 +414,35 @@ class CaptureEngine:
             new_bssid=new_bssid,
         )
         self._logger.emit_network_change(ev)
+        # Re-record currently-active BLE devices in the new location epoch so
+        # continuously carried trackers trigger `follows_you` in headless
+        # `stream`/`capture` sessions just like the TUI.
+        if self._threat_engine is not None and self._latest_ble:
+            from .ble import service_data_identity
+            from .familiarity import familiarity_key
+            active_payloads: list[dict[str, object]] = []
+            for d in self._latest_ble:
+                fkey = familiarity_key(
+                    "ble",
+                    manufacturer_hex=d.manufacturer_hex,
+                    vendor_id=d.vendor_id,
+                    name=d.name,
+                    service_data_id=service_data_identity(d.service_data),
+                    vendor=d.vendor,
+                )
+                sid = self._logger._stable_id(fkey)
+                p: dict[str, object] = {
+                    "identifier": d.identifier,
+                    "device_type": d.type,
+                    "name": d.name,
+                    "vendor": d.vendor,
+                }
+                if sid:
+                    p["stable_id"] = sid
+                if self._familiarity is not None and fkey:
+                    p["familiarity"] = self._familiarity.classify(fkey)
+                active_payloads.append(p)
+            self._threat_engine.observe_active_ble(active_payloads)
         # Reset event-throttle bookkeeping so the first incident on the new
         # network fires immediately rather than being suppressed by a
         # cooldown left over from the old network.
@@ -601,7 +631,8 @@ class CaptureEngine:
         )
         try:
             async with contextlib.aclosing(poller.events()) as stream:
-                async for _event in stream:
+                async for event in stream:
+                    self._latest_ble = list(getattr(event, "devices", ()) or ())
                     for t_ev in poller.drain_transitions():
                         if isinstance(t_ev, BLEDeviceSeenEvent):
                             self._logger.emit_ble_device_seen(t_ev)

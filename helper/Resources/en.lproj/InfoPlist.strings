@@ -17,3 +17,4 @@
 "NSLocationUsageDescription" = "diting reads nearby Wi-Fi network names and BSSIDs to label access points and detect roaming. Location data never leaves your machine.";
 "NSLocationWhenInUseUsageDescription" = "diting reads nearby Wi-Fi network names and BSSIDs to label access points and detect roaming. Location data never leaves your machine.";
 "NSBluetoothAlwaysUsageDescription" = "diting scans nearby BLE advertisements so the TUI can show you what devices are around.";
+"NSCameraUsageDescription" = "diting captures a still frame from this Mac's camera only when you start a remote-camera session from your paired phone. The capture indicator light stays on; frames are end-to-end encrypted.";

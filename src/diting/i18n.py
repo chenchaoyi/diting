@@ -1529,6 +1529,10 @@ _ZH: dict[str, str] = {
         "正在测试摄像头访问（可能会弹出权限提示）…",
     "warning: ignoring corrupt companion state ({err})":
         "警告：忽略损坏的 companion 状态文件（{err}）",
+    "Corrupt companion state ({err}). Run `diting companion unpair` "
+    "or `diting companion pair` to reset.":
+        "companion 状态文件损坏（{err}）。请运行 `diting companion unpair` "
+        "或 `diting companion pair` 重置。",
     "Camera access {status}. Grant it in System Settings → "
     "Privacy & Security → Camera, then retry.":
         "摄像头访问{status}。请在「系统设置 → 隐私与安全性 → 摄像头」中授权后重试。",

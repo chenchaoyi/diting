@@ -1082,8 +1082,22 @@ def detect_advertisement(obj: dict[str, Any]) -> tuple[str | None, str | None]:
                     model = apple_proximity_model_from_bytes(mfg_bytes)
                     primary_type = model or "AirPods"
                 elif st == 0x12:
-                    is_airtag = (end - start) >= 21 and not has_name
-                    fallback_find_my = "AirTag" if is_airtag else "Find My target"
+                    # Apple Find My 0x12 status byte (first byte of TLV value):
+                    # bits 4..5 identify device kind: 0=offline Apple device,
+                    # 1=AirTag, 2=3rd-party Find My accessory, 3=AirPods.
+                    device_kind = (
+                        (mfg_bytes[start] >> 4) & 0x03
+                        if start < len(mfg_bytes)
+                        else 0
+                    )
+                    if device_kind == 3:
+                        if primary_type is None:
+                            primary_type = "AirPods"
+                        if found_dc is None:
+                            found_dc = "Audio"
+                    else:
+                        is_airtag = (end - start) >= 21 and not has_name
+                        fallback_find_my = "AirTag" if is_airtag else "Find My target"
                 else:
                     label = _APPLE_CONTINUITY_TYPE.get(st)
                     if label is not None and primary_type is None:
@@ -2780,12 +2794,24 @@ class BLEPoller:
         # Expire long-departed identifiers after 10 minutes so static-UUID
         # peripherals returning hours later in 24x7 runs emit fresh seen/left
         # transitions while short edge-of-range flaps stay suppressed.
+        # For an identifier already back in `_devices`, only expire it if its
+        # current `first_seen` is at least 600 s after `left_at` — otherwise a
+        # device that flapped back during the cooldown and stayed would emit a
+        # back-dated `BLEDeviceSeenEvent` ~10 minutes later.
         if self._departed_identifiers:
-            expired_dep = [
-                ident
-                for ident, left_at in self._departed_identifiers.items()
-                if left_at is not None and (now - left_at).total_seconds() >= 600.0
-            ]
+            expired_dep: list[str] = []
+            for ident, left_at in self._departed_identifiers.items():
+                if left_at is None:
+                    continue
+                active = self._devices.get(ident)
+                if active is not None:
+                    if (
+                        active.first_seen is not None
+                        and (active.first_seen - left_at).total_seconds() >= 600.0
+                    ):
+                        expired_dep.append(ident)
+                elif (now - left_at).total_seconds() >= 600.0:
+                    expired_dep.append(ident)
             for ident in expired_dep:
                 self._departed_identifiers.pop(ident, None)
                 self._seen_identifiers.pop(ident, None)
