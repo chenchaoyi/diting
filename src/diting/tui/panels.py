@@ -589,9 +589,10 @@ class EventsPanel(RichLog):
     """
 
     def __init__(self, *args, **kwargs) -> None:
-        # Cap retained lines so 24x7 TUI sessions do not grow RichLog
-        # memory unboundedly.
-        max_lines = kwargs.setdefault("max_lines", 1000)
+        # Cap the live bottom strip to 200 rows (EventRing / EventsScreen still
+        # retains 1000) so back-dated out-of-order BLE repaints stay snappy in
+        # 24x7 sessions.
+        max_lines = kwargs.setdefault("max_lines", 200)
         super().__init__(*args, **kwargs)
         self._entries: deque[tuple[float, int, Text]] = deque(maxlen=max_lines)
         self._seq: int = 0
@@ -637,9 +638,16 @@ class EventsPanel(RichLog):
         if maxlen is not None and len(ordered) > maxlen:
             ordered = ordered[-maxlen:]
         self._entries = deque(ordered, maxlen=maxlen)
+        prior_y = getattr(self, "scroll_y", 0)
+        was_at_bottom = getattr(self, "is_vertical_scroll_end", True)
         self.clear()
         for _ep, _seq, row in self._entries:
-            self.write(row)
+            self.write(row, scroll_end=was_at_bottom)
+        if not was_at_bottom:
+            try:
+                self.scroll_to(y=prior_y, animate=False)
+            except Exception:
+                pass
 
     # Back-compat shim so callers that still hand us roam events
     # straight from the WiFi poller (the docs/_capture_preview.py

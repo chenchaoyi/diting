@@ -187,6 +187,13 @@ def decode(d: BLEDevice) -> dict[str, Any] | None:
                 out["mibeacon.no_motion_s"] = idle_s
                 out["mibeacon.motion"] = idle_s == 0
             elif obj_id == 0x1019 and obj_len == 1:
-                out["mibeacon.door_open"] = val[0] == 0
+                if val[0] == 0:
+                    out["mibeacon.door_open"] = True
+                elif val[0] == 1:
+                    out["mibeacon.door_open"] = False
+                elif val[0] == 2:
+                    # Xiaomi MCCGQ02HL: 0x02 = left open past timeout (still open).
+                    out["mibeacon.door_open"] = True
+                    out["mibeacon.door_timeout"] = True
             pos = val_end
     return out

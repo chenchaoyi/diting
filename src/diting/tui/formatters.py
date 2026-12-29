@@ -416,7 +416,6 @@ def _link_target_text(label: str, agg: LatencyAggregate) -> Text:
         #     "the host can't open a connection past the router",
         #     which is much closer to "unreachable" in user terms.
         if label == "WAN":
-            text.append(f"{label} ", style="dim")
             text.append(t("WAN unreachable"), style="red")
         else:
             text.append(f"{label}", style="dim")
@@ -744,16 +743,36 @@ def _recommendations_line(results: list[ScanResult]) -> Text:
     line.append(t("Least crowded channels  "), style="bold dim")
     line.append(t("Estimated from the scan."), style="dim")
     if rec_2g is not None:
-        line.append(_channel_hint("2.4 GHz", rec_2g, results))
+        line.append(_channel_hint("2.4 GHz", rec_2g, results, band="2.4G"))
     if rec_5g is not None:
-        line.append(_channel_hint("5 GHz", rec_5g, results))
+        line.append(_channel_hint("5 GHz", rec_5g, results, band="5G"))
     return line
 
 
-def _channel_hint(label: str, channel: int, results: list[ScanResult]) -> Text:
+def _channel_hint(
+    label: str,
+    channel: int,
+    results: list[ScanResult],
+    *,
+    band: str | None = None,
+) -> Text:
     text = Text()
     text.append(t("  {band}: ch{n}", band=label, n=channel), style="cyan")
-    if not any(r.channel == channel for r in results):
+    if band is None:
+        band = (
+            "2.4G" if "2.4" in label
+            else "6G" if "6" in label
+            else "5G" if "5" in label
+            else None
+        )
+    if band is not None:
+        heard = any(
+            r.channel == channel and _band_bucket(r) == band
+            for r in results
+        )
+    else:
+        heard = any(r.channel == channel for r in results)
+    if not heard:
         text.append(t(" (no AP heard)"), style="dim")
     return text
 
@@ -788,10 +807,10 @@ def _health_line(results: list[ScanResult], current: Connection | None) -> Text:
 
     issues: list[tuple[str, str]] = []
     if current.rssi_dbm is not None:
-        if current.rssi_dbm <= -75:
+        if current.rssi_dbm < -75:
             issues.append((t("weak signal {dbm} dBm", dbm=current.rssi_dbm), "red"))
-        elif current.rssi_dbm <= -67:
-            issues.append((t("fair signal {dbm} dBm", dbm=current.rssi_dbm), "yellow"))
+        elif current.rssi_dbm < -67:
+            issues.append((t("usable signal {dbm} dBm", dbm=current.rssi_dbm), "yellow"))
     if current.rssi_dbm is not None and current.noise_dbm is not None:
         snr = current.rssi_dbm - current.noise_dbm
         if snr < 25:
@@ -1990,10 +2009,13 @@ def _presence_age_text(as_of: object, now: datetime) -> str:
     can't be parsed. ``now`` must be tz-aware (the relay stamps UTC)."""
     if not isinstance(as_of, str):
         return ""
+    from datetime import timezone
     try:
         ts = datetime.fromisoformat(as_of.replace("Z", "+00:00"))
     except ValueError:
         return ""
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
     ago = (now - ts).total_seconds()
     if ago < 2:
         return t("now")

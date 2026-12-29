@@ -23,6 +23,7 @@ import logging
 import re
 import time as _time
 from dataclasses import dataclass, replace
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Mapping
@@ -317,7 +318,7 @@ class BonjourPoller:
         # / BonjourServiceLeftEvent). Drained at the top of each
         # `events()` iteration so the consumer sees them BEFORE the
         # corresponding `BonjourScanUpdate` snapshot.
-        self._pending_transitions: list[Any] = []
+        self._pending_transitions: deque[Any] = deque(maxlen=2000)
         self._probe_tasks: set[asyncio.Task[Any]] = set()
 
     def drain_transitions(self) -> list[Any]:
@@ -326,8 +327,8 @@ class BonjourPoller:
         Consumer calls this after each `BonjourScanUpdate` to pull
         them — keeps `events()` mono-typed for tests and existing
         consumers."""
-        out = self._pending_transitions
-        self._pending_transitions = []
+        out = list(self._pending_transitions)
+        self._pending_transitions.clear()
         return out
 
     async def events(self) -> AsyncIterator[BonjourScanUpdate]:
@@ -613,7 +614,13 @@ class BonjourPoller:
                 < self._active_probe_interval_s):
             return
         self._last_active_probe_monotonic = now_mono
-        for type_, name in list(self._state.keys()):
+        # Order by oldest `last_seen` first so busy LANs with >32 Bonjour
+        # services refresh every entry across cycles instead of starving #33+.
+        oldest_first = sorted(
+            self._state.items(),
+            key=lambda kv: kv[1].last_seen.timestamp(),
+        )
+        for (type_, name), _dev in oldest_first:
             if len(self._probe_tasks) >= 32:
                 break
             task = self._loop.create_task(

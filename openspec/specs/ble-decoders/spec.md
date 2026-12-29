@@ -193,3 +193,10 @@ BTHome v2 object `0x56` (conductivity) and `0x5E` (direction) SHALL consume 2 by
 #### Scenario: BTHome direction + battery and MiBeacon dark-room motion decode accurately
 - **WHEN** decoding BTHome `405e50460164` or MiBeacon `0x000F` at 0 lux / `0x1017` at 120 s idle
 - **THEN** BTHome returns `direction_deg=180.0` and `battery_pct=100`; MiBeacon `0x000F` returns `motion=True, illuminance_lux=0` and `0x1017` returns `no_motion_s=120, motion=False`
+
+### Requirement: MiBeacon `0x1019` door/window decoder SHALL treat timeout-left-open (`0x02`) as open
+`mibeacon.py` SHALL decode object `0x1019` byte values `0x00` (open) and `0x02` (not closed after timeout) as `mibeacon.door_open = True` (setting `mibeacon.door_timeout = True` for `0x02`), `0x01` as `mibeacon.door_open = False`, and ignore unknown byte values.
+
+#### Scenario: MiBeacon 0x1019 timeout-open state decodes as open
+- **WHEN** a MiBeacon frame carries object `0x1019` with value `0x02`
+- **THEN** the decoder emits `mibeacon.door_open = True` and `mibeacon.door_timeout = True`

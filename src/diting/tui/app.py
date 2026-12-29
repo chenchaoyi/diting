@@ -1215,12 +1215,17 @@ class DitingApp(App):
             # transition (None → first_gw) is silent; subsequent
             # transitions (gw_a → gw_b) emit a NetworkChangeEvent.
             if current_gw is not None and current_gw != new_gw:
-                self._fire_network_change(
-                    previous_router_ip=current_gw,
-                    new_router_ip=new_gw,
-                    previous_ssid=current_ssid,
-                    previous_bssid=current_bssid,
-                )
+                try:
+                    self._fire_network_change(
+                        previous_router_ip=current_gw,
+                        new_router_ip=new_gw,
+                        previous_ssid=current_ssid,
+                        previous_bssid=current_bssid,
+                    )
+                except Exception:
+                    # Isolate network-change fan-out so an unexpected UI or
+                    # observer hiccup can never kill the latency worker.
+                    pass
             current_gw = new_gw
             if self._latest_connection is not None:
                 current_ssid = self._latest_connection.ssid
@@ -1404,6 +1409,10 @@ class DitingApp(App):
             new_bssid=new_bssid,
         )
         self._events_ring.push(ev)
+        try:
+            self.query_one("#roam", EventsPanel).append_event(ev, self._inv)
+        except Exception:
+            pass
         self._event_logger.emit_network_change(ev)
         # Re-record currently-active BLE devices in the new location epoch so a
         # continuously carried tracker triggers `follows_you` without needing
@@ -1430,8 +1439,8 @@ class DitingApp(App):
                 }
                 if sid:
                     p["stable_id"] = sid
-                if self._familiarity is not None and fkey:
-                    p["familiarity"] = self._familiarity.classify(fkey)
+                if self._familiarity_store is not None and fkey:
+                    p["familiarity"] = self._familiarity_store.classify(fkey)
                 active_payloads.append(p)
             self._threat_engine.observe_active_ble(active_payloads)
         # Reset latency aggregates so the diagnostics line does
@@ -1459,6 +1468,7 @@ class DitingApp(App):
         try:
             async for event in self._ble_poller.events():
                 if self._paused:
+                    self._ble_poller.drain_transitions()
                     continue
                 # Drain transition events emitted during this tick
                 # BEFORE the snapshot is processed — they belong to
@@ -1542,6 +1552,7 @@ class DitingApp(App):
         try:
             async for snap in poller.events():
                 if self._paused:
+                    poller.drain_transitions()
                     continue
                 # Drain transition events accumulated during this
                 # tick (Bonjour add / remove / TTL).
@@ -1643,6 +1654,7 @@ class DitingApp(App):
         try:
             async for update in poller.events():
                 if self._paused:
+                    poller.drain_transitions()
                     continue
                 # Drain transition events emitted during this sweep
                 # (new host / dhcp rotation / departed host).
@@ -1859,9 +1871,19 @@ class DitingApp(App):
         self.sub_title = self._build_subtitle()
 
     def action_rescan(self) -> None:
-        if self._view_mode == "lan" and self._lan_inventory_poller is not None:
-            self._lan_inventory_poller.force_now()
-            self.notify(t("Sweeping LAN…"))
+        if self._view_mode == "lan":
+            if self._lan_inventory_poller is not None:
+                self._lan_inventory_poller.force_now()
+                self.notify(t("Sweeping LAN…"))
+            else:
+                self.notify(t("LAN scanner starting…"))
+            return
+        if self._view_mode == "mdns":
+            if self._mdns_poller is not None:
+                self._mdns_poller.send_meta_query()
+                self.notify(t("Querying Bonjour services…"))
+            else:
+                self.notify(t("Bonjour browser starting…"))
             return
         if self._view_mode == "ble":
             self._refresh_ble_panel()
@@ -2043,11 +2065,16 @@ class DitingApp(App):
         so the main Nearby list panel never collapses to zero height."""
         try:
             height = self.size.height
-            self.screen.set_class(0 < height < 38, "-short-screen")
+            target = self.screen_stack[0] if self.screen_stack else self.screen
+            target.set_class(0 < height < 38, "-short-screen")
         except Exception:
             pass
 
-    def on_resize(self) -> None:
+    async def _on_resize(self, event) -> None:
+        # Textual's App._on_resize stops the Resize event, so a plain
+        # `on_resize` handler on DitingApp never fires. Override `_on_resize`
+        # so toggling across the 38-row threshold always updates `-short-screen`.
+        await super()._on_resize(event)
         self._sync_short_screen_class()
 
     def action_show_events(self) -> None:

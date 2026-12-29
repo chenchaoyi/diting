@@ -1048,7 +1048,7 @@ class CompanionScreen(ModalScreen):
             return
         self._error_status = ""
         existing = cstate.load_state()
-        if existing is not None:
+        if existing is not None and os.environ.get("DITING_COMPANION") != "0":
             self.app.run_worker(
                 run_daemon(cruntime.delete_remote_channel, existing),
                 exclusive=False,
@@ -1075,7 +1075,7 @@ class CompanionScreen(ModalScreen):
         from ..companion import state as cstate
 
         existing = cstate.load_state()
-        if existing is not None:
+        if existing is not None and os.environ.get("DITING_COMPANION") != "0":
             self.app.run_worker(
                 run_daemon(cruntime.delete_remote_channel, existing),
                 exclusive=False,
@@ -1090,6 +1090,8 @@ class CompanionScreen(ModalScreen):
         runs the helper grant in the foreground (the macOS prompt shows over
         the terminal), off the event loop; on success the companion driver is
         rebuilt so capture works live without a restart."""
+        if os.environ.get("DITING_COMPANION") == "0":
+            return
         if self._camera_busy:
             return
         from ..companion import runtime as cruntime

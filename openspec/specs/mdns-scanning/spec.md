@@ -274,3 +274,10 @@ When draining queued callbacks in `BonjourPoller.events()`, callbacks for distin
 #### Scenario: Update followed by remove in the same tick removes the service cleanly
 - **WHEN** `[("update", type_, name), ("remove", type_, name)]` arrive in the same `BonjourPoller` batch
 - **THEN** the `remove` executes after the `update` and the service does not remain in `_state`
+
+### Requirement: Active mDNS keepalive probes SHALL refresh all tracked services without starving services beyond the concurrency cap
+`BonjourPoller._maybe_kick_active_probes()` SHALL select up to 32 services ordered by oldest `last_seen` first (or round-robin rotation) so busy LANs with more than 32 Bonjour services refresh every entry across cycles rather than repeatedly probing only the first 32.
+
+#### Scenario: Busy LAN with >32 Bonjour services probes oldest entries first
+- **WHEN** `_state` holds 40 services where services #33..#40 have older `last_seen` timestamps than #1..#32
+- **THEN** `_maybe_kick_active_probes()` schedules probes for the oldest entries first rather than always picking the first 32 insertion-order keys
