@@ -158,6 +158,58 @@ def _get_default_router(iface_name: str = "") -> str | None:
     return None
 
 
+def _get_ipv4_and_router(iface_name: str) -> tuple[str | None, str | None]:
+    """Fetch IPv4 address and default router with a single SCDynamicStore read.
+
+    Falls back to calling `_get_ipv4_address` / `_get_default_router` when
+    either helper is monkeypatched in tests or when SCDynamicStore returned
+    None for one of the two fields.
+    """
+    if (
+        _get_ipv4_address is not _ORIG_GET_IPV4_ADDRESS
+        or _get_default_router is not _ORIG_GET_DEFAULT_ROUTER
+    ):
+        return _get_ipv4_address(iface_name), _get_default_router(iface_name)
+    ipv4: str | None = None
+    router: str | None = None
+    try:
+        ipv4, router = _dynamic_store.read_ipv4_and_router(iface_name)
+    except Exception:
+        pass
+    if not ipv4 and iface_name:
+        try:
+            proc = subprocess.run(
+                ["/usr/sbin/ipconfig", "getifaddr", iface_name],
+                capture_output=True, text=True, timeout=2.0, check=False,
+            )
+            ipv4 = proc.stdout.strip() or None
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            ipv4 = None
+    if not router:
+        try:
+            proc = subprocess.run(
+                ["/usr/sbin/netstat", "-rn", "-f", "inet"],
+                capture_output=True, text=True, timeout=2.0, check=False,
+            )
+            for line in proc.stdout.splitlines():
+                parts = line.split()
+                if parts and parts[0] == "default" and len(parts) >= 2:
+                    candidate = parts[1]
+                    try:
+                        ipaddress.IPv4Address(candidate)
+                    except ValueError:
+                        continue
+                    router = candidate
+                    break
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            router = None
+    return ipv4, router
+
+
+_ORIG_GET_IPV4_ADDRESS = _get_ipv4_address
+_ORIG_GET_DEFAULT_ROUTER = _get_default_router
+
+
 def _band_from_channel_number(ch: int) -> str | None:
     """Infer the band label from a channel number.
 
@@ -261,6 +313,8 @@ class MacOSWiFiBackend(WiFiBackend):
             ssid=ssid, bssid=bssid,
             observed=_maybe_float(iface.transmitRate()),
         )
+        iface_name = iface.interfaceName() or ""
+        ip_address, router_ip = _get_ipv4_and_router(iface_name)
         return Connection(
             ssid=ssid,
             bssid=bssid,
@@ -286,8 +340,8 @@ class MacOSWiFiBackend(WiFiBackend):
                 or self._helper_iface_meta.get("country_code")
                 or None
             ),
-            ip_address=_get_ipv4_address(iface.interfaceName()),
-            router_ip=_get_default_router(iface.interfaceName()),
+            ip_address=ip_address,
+            router_ip=router_ip,
             max_link_speed_mbps=_maybe_int(max_link),
         )
 

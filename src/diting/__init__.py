@@ -1,16 +1,25 @@
 """diting — macOS terminal listening post for Wi-Fi, BLE, link health.
 
-`__version__` is sourced from `pyproject.toml` via
+`__version__` is sourced lazily from `pyproject.toml` via
 `importlib.metadata` so the CLI's `--version` flag, the TUI's title
 bar, and the package's dist-info all agree without us hand-
-maintaining a duplicate constant (which the v0.5.0 stale entry in
-this file proved we will forget to bump).
+maintaining a duplicate constant — and without paying the
+`importlib.metadata` import / dist-info scan cost on commands that
+never read `__version__`.
 """
 from __future__ import annotations
 
-from importlib.metadata import PackageNotFoundError, version as _pkg_version
+__all__ = ["__version__"]
 
-try:
-    __version__ = _pkg_version("diting")
-except PackageNotFoundError:
-    __version__ = "0+unknown"
+
+def __getattr__(name: str) -> str:
+    if name == "__version__":
+        from importlib.metadata import PackageNotFoundError, version as _pkg_version
+
+        try:
+            ver = _pkg_version("diting")
+        except PackageNotFoundError:
+            ver = "0+unknown"
+        globals()["__version__"] = ver
+        return ver
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

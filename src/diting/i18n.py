@@ -34,7 +34,24 @@ from __future__ import annotations
 import os
 from typing import Final
 
-from rich.cells import cell_len
+# Lazy cell-width helper: avoids importing `rich` (~22 ms) on fast / `--json`
+# CLI invocations, and takes an O(1) fast path for pure-ASCII strings in TUI
+# hot loops.
+_rich_cell_len = None
+
+
+def cell_len(text: str) -> int:
+    """Terminal cell width of ``text`` (lazy-imports ``rich.cells`` on non-ASCII)."""
+    if text.isascii():
+        return len(text)
+    global _rich_cell_len
+    if _rich_cell_len is None:
+        from rich.cells import cell_len as _cl
+        _rich_cell_len = _cl
+    return _rich_cell_len(text)
+
+
+_cell_len = cell_len
 
 # Public language codes — kept short so ``--lang zh`` reads naturally.
 EN: Final = "en"
@@ -110,7 +127,7 @@ def pad_cells(text: str, target: int) -> str:
     terminal cells. CJK glyphs count as 2 cells each. Strings already
     at or beyond ``target`` are returned unchanged.
     """
-    width = cell_len(text)
+    width = _cell_len(text)
     if width >= target:
         return text
     return text + " " * (target - width)
@@ -130,20 +147,25 @@ def fit_cells(text: str, target: int, *, ellipsis: bool = False) -> str:
     Information`` → ``Device Informat…``, never ``Device Informati``).
     Fitting text renders identically in both forms.
     """
-    if cell_len(text) <= target:
+    if _cell_len(text) <= target:
         return pad_cells(text, target)
     budget = target - 1 if ellipsis and target >= 2 else target
+    if text.isascii():
+        out = text[:budget]
+        if ellipsis and target >= 2:
+            out = out.rstrip() + "…"
+        return out + " " * (target - len(out))
     out = ""
     used = 0
     for ch in text:
-        w = cell_len(ch)
+        w = _cell_len(ch)
         if used + w > budget:
             break
         out += ch
         used += w
     if ellipsis and target >= 2:
         out = out.rstrip() + "…"
-        used = cell_len(out)
+        used = _cell_len(out)
     return out + " " * (target - used)
 
 

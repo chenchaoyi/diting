@@ -674,6 +674,9 @@ def analyze(
     dwell_acc = _BleDwellAcc()
     population_acc = _BlePopulationAcc()
 
+    last_date_tuple: tuple[int, int, int] | None = None
+    last_day_key = ""
+
     for ev in events:
         raw_kind = ev.get("type")
         kind = raw_kind if isinstance(raw_kind, str) and raw_kind else "unknown"
@@ -684,8 +687,11 @@ def analyze(
             h_bucket = hour_buckets_acc[ts.hour]
             h_bucket[kind] = h_bucket.get(kind, 0) + 1
             dxh_grid[ts.weekday()][ts.hour] += 1
-            day_key = ts.date().isoformat()
-            daily_acc[day_key] = daily_acc.get(day_key, 0) + 1
+            dtuple = (ts.year, ts.month, ts.day)
+            if dtuple != last_date_tuple:
+                last_date_tuple = dtuple
+                last_day_key = f"{dtuple[0]:04d}-{dtuple[1]:02d}-{dtuple[2]:02d}"
+            daily_acc[last_day_key] = daily_acc.get(last_day_key, 0) + 1
 
         if kind == "link_state":
             state = ev.get("state")

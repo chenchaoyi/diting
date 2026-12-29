@@ -624,16 +624,17 @@ async def probe_dns_health(
 ) -> tuple[float | None, bool, tuple[str, ...], bool]:
     """Measure system DNS latency and check for NXDOMAIN hijacking."""
     loop = asyncio.get_running_loop()
-    latency_ms: float | None = None
-    t0 = time.monotonic()
-    try:
-        await asyncio.wait_for(
-            loop.getaddrinfo(test_host, 80, type=socket.SOCK_STREAM),
-            timeout=timeout_s,
-        )
-        latency_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    except (OSError, asyncio.TimeoutError):
-        latency_ms = None
+
+    async def _lookup_latency() -> float | None:
+        t0 = time.monotonic()
+        try:
+            await asyncio.wait_for(
+                loop.getaddrinfo(test_host, 80, type=socket.SOCK_STREAM),
+                timeout=timeout_s,
+            )
+            return round((time.monotonic() - t0) * 1000.0, 1)
+        except (OSError, asyncio.TimeoutError):
+            return None
 
     async def _lookup_invalid(tag: str) -> list[str]:
         host = f"diting-nxcheck-{tag}-{secrets.token_hex(6)}.invalid"
@@ -646,10 +647,13 @@ async def probe_dns_health(
         except (OSError, asyncio.TimeoutError):
             return []
 
-    # RFC 2606 guarantees `.invalid` never exists. Probing two distinct random
-    # names separates genuine static redirect hijacking from rotating Fake-IP
-    # local TUN proxies (Clash / Surge / corporate VPN).
-    ips_a, ips_b = await asyncio.gather(_lookup_invalid("a"), _lookup_invalid("b"))
+    # RFC 2606 guarantees `.invalid` never exists. Run latency + both
+    # `.invalid` probes concurrently so worst-case wall time is 1× timeout_s.
+    latency_ms, ips_a, ips_b = await asyncio.gather(
+        _lookup_latency(),
+        _lookup_invalid("a"),
+        _lookup_invalid("b"),
+    )
     hijacked, fake_ip_proxy, ips = classify_nxdomain_probe(ips_a, ips_b)
     return latency_ms, hijacked, ips, fake_ip_proxy
 
