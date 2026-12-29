@@ -19,9 +19,32 @@ from .models import (
     TopContributors,
 )
 
-def _coverage_verdict(signal: str, zh: bool) -> str:
+def _format_perm_status(val: Any, zh: bool) -> str:
+    s = str(val)
+    if not zh:
+        return s
+    return {
+        "granted": "已授权",
+        "authorized": "已授权",
+        "denied": "未授权",
+        "restricted": "受限",
+        "not_determined": "等待中",
+        "unknown": "未知",
+    }.get(s, s)
+
+
+def _coverage_verdict(
+    signal: str,
+    zh: bool,
+    *,
+    permissions: dict[str, Any] | None = None,
+) -> str:
     """Short interpretation for an active monitor that produced 0 events —
     the 'monitored & quiet' reading. Empty for signals without one."""
+    if signal == "ble" and isinstance(permissions, dict):
+        bt = permissions.get("bluetooth")
+        if bt in ("denied", "restricted", "not_determined"):
+            return "需要蓝牙权限" if zh else "permission required"
     table = {
         "latency": ("已探测，链路稳定" if zh else "probed, link stable"),
         "rf_stir": ("环境静止" if zh else "static environment"),
@@ -65,23 +88,22 @@ def _observability_lines(
             ev = "事件" if zh else "events"
             line = f"{signal}: " + ("监听中" if zh else "monitored") + f" · {n} {ev}"
             if n == 0:
-                v = _coverage_verdict(signal, zh)
+                v = _coverage_verdict(signal, zh, permissions=cov.permissions)
                 if v:
                     line += f" → {v}"
             _row(line)
         loc = cov.permissions.get("location")
         if loc:
-            loc_str = str(loc)
-            if zh:
-                loc_str = {
-                    "granted": "已授权",
-                    "authorized": "已授权",
-                    "denied": "未授权",
-                    "restricted": "受限",
-                    "not_determined": "等待中",
-                    "unknown": "未知",
-                }.get(loc_str, loc_str)
-            _row(("位置权限：" if zh else "location permission: ") + loc_str)
+            _row(
+                ("位置权限：" if zh else "location permission: ")
+                + _format_perm_status(loc, zh)
+            )
+        bt = cov.permissions.get("bluetooth")
+        if bt:
+            _row(
+                ("蓝牙权限：" if zh else "bluetooth permission: ")
+                + _format_perm_status(bt, zh)
+            )
 
     cq = report.connection_quality
     if cq is not None and cq.rssi_p50 is not None:

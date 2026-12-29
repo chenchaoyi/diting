@@ -115,6 +115,29 @@ def is_denied(value) -> bool:
     return value in ("denied", "restricted")
 
 
+def probe_bluetooth_readonly(binary: str | None) -> str | None:
+    """Non-prompting Bluetooth TCC state for ``session_meta.permissions``.
+
+    Returns ``"granted"`` / ``"denied"`` / ``"restricted"`` /
+    ``"not_determined"``, or ``None`` when the binary is absent, lacks the
+    read-only ``bluetooth-authorization`` subcommand, or returns ``unknown``.
+    Never prompts and never powers the Bluetooth radio.
+    """
+    if not binary:
+        return None
+    try:
+        if not _helper.has_bluetooth_authorization_subcommand(binary):
+            return None
+        status = _helper.bluetooth_authorization_status(binary)
+    except Exception:  # noqa: BLE001
+        return None
+    if status == "authorized":
+        return "granted"
+    if status in ("denied", "restricted", "not_determined"):
+        return status
+    return None
+
+
 def open_bundle(binary: str, *, lang: str) -> bool:
     """`open` the helper `.app` so macOS surfaces the prompts, in the
     user's locale. Returns False when the binary is not inside a bundle

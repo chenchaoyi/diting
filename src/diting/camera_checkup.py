@@ -1146,8 +1146,43 @@ async def _collect_ble_devices(
         except Exception:  # noqa: BLE001
             pass
 
-    if perm == "denied":
-        return [], "BLE scan unavailable: Bluetooth permission denied"
+    if perm == "unknown":
+        perm = getattr(poller, "permission_state", "unknown")
+    if not latest_devices:
+        if perm == "denied":
+            return (
+                [],
+                "BLE scan unavailable: Bluetooth permission denied — run "
+                "'diting setup' to grant Bluetooth access to diting-tianer.app",
+            )
+        if perm == "incompatible":
+            return (
+                [],
+                "BLE scan unavailable: helper missing ble-scan — "
+                "rebuild or reinstall diting",
+            )
+        if perm == "unavailable":
+            return (
+                [],
+                "BLE scan unavailable: helper unavailable — run "
+                "'diting setup' or reinstall diting",
+            )
+        if perm == "error":
+            return (
+                [],
+                "BLE scan unavailable: Bluetooth powered off or helper "
+                "exited with error",
+            )
+        if perm == "unknown":
+            auth = await asyncio.to_thread(
+                _helper.bluetooth_authorization_status, binary,
+            )
+            if auth in ("denied", "restricted", "not_determined"):
+                return (
+                    [],
+                    f"BLE scan unavailable: Bluetooth permission {auth} — run "
+                    "'diting setup' to grant Bluetooth access to diting-tianer.app",
+                )
     return latest_devices, None
 
 

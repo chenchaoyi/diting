@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 import time
 from collections import defaultdict
@@ -225,7 +226,9 @@ async def _scan_ble(duration_s: float) -> list[dict]:
                 "BLE scan failed (Bluetooth may be powered off or helper exited with error)"
             )
         if perm == "unknown":
-            auth = _helper.bluetooth_authorization_status(binary)
+            auth = await asyncio.to_thread(
+                _helper.bluetooth_authorization_status, binary,
+            )
             if auth in ("denied", "restricted", "not_determined"):
                 raise RuntimeError(
                     f"BLE unavailable (Bluetooth permission: {auth}) — "
@@ -454,6 +457,28 @@ def _format_scan_row(sensor: str, row: dict) -> str:
     return f"  {label}{suffix}"
 
 
+_RE_SCAN_BLE_AUTH = re.compile(
+    r"^BLE unavailable \(Bluetooth permission: (denied|restricted|not_determined)\)"
+    r" — run `diting setup` to grant Bluetooth access to diting-tianer\.app$"
+)
+
+
+def _localize_scan_error(msg: str) -> str:
+    """Translate structured sensor error strings for human ``diting scan``
+    output while keeping ``--json`` payloads stable English."""
+    translated = t(msg)
+    if translated != msg:
+        return translated
+    m = _RE_SCAN_BLE_AUTH.match(msg)
+    if m:
+        return t(
+            "BLE unavailable (Bluetooth permission: {state}) — "
+            "run `diting setup` to grant Bluetooth access to diting-tianer.app",
+            state=t(m.group(1)),
+        )
+    return msg
+
+
 def _print_scan_human(result: dict, *, chrome) -> None:
     for sensor in ("wifi", "ble", "lan", "mdns"):
         if sensor not in result:
@@ -461,7 +486,10 @@ def _print_scan_human(result: dict, *, chrome) -> None:
         val = result[sensor]
         print(f"== {sensor} ==", file=chrome)
         if isinstance(val, dict) and "error" in val:
-            print(t("  error: {msg}", msg=val["error"]), file=chrome)
+            print(
+                t("  error: {msg}", msg=_localize_scan_error(str(val["error"]))),
+                file=chrome,
+            )
             continue
         rows = list(val)
         if sensor == "wifi":
