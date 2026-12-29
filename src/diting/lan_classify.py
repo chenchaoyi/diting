@@ -190,7 +190,6 @@ _SPEAKER_VENDOR_NEEDLES: tuple[str, ...] = (
     "bose",
     "harman",
     "jbl",
-    "anker",
     "ultimate ears",
     "marshall",
     "denon",
@@ -289,6 +288,25 @@ _APPLE_MODEL_PREFIXES: tuple[tuple[str, str], ...] = (
 # rather than guessing from a renameable string.
 
 
+# M-series desktop Mac identifiers (Mac mini / Mac Studio / iMac / Mac Pro)
+# that share the generic `Mac<N>,<m>` prefix with MacBooks.
+_APPLE_DESKTOP_MODELS: frozenset[str] = frozenset({
+    "Mac14,3",   # Mac mini M2
+    "Mac14,8",   # Mac Pro M2 Ultra
+    "Mac14,12",  # Mac mini M2 Pro
+    "Mac14,13",  # Mac Studio M2 Max
+    "Mac14,14",  # Mac Studio M2 Ultra
+    "Mac15,4",   # iMac M3
+    "Mac15,5",   # iMac M3
+    "Mac15,14",  # Mac Studio M3 Ultra
+    "Mac16,2",   # iMac M4
+    "Mac16,3",   # iMac M4
+    "Mac16,9",   # Mac Studio M4 Max
+    "Mac16,10",  # Mac mini M4
+    "Mac16,11",  # Mac mini M4 Pro
+})
+
+
 def _apple_model_class(host: "LANHost") -> str | None:
     """Map ``host.bonjour_model`` to a device class via Apple's
     product-code prefix. Returns None when the host has no model
@@ -297,6 +315,8 @@ def _apple_model_class(host: "LANHost") -> str | None:
     code = getattr(host, "bonjour_model", None)
     if not code:
         return None
+    if code in _APPLE_DESKTOP_MODELS:
+        return "desktop"
     for prefix, klass in _APPLE_MODEL_PREFIXES:
         if code.startswith(prefix):
             return klass
@@ -355,6 +375,14 @@ _RULES: tuple[Rule, ...] = (
         "camera",
     ),
 
+    # Macs publishing workstation / Screen Sharing run BEFORE the NAS
+    # SMB rule so a Mac with File Sharing enabled classifies as a Mac
+    # instead of a NAS.
+    (
+        lambda h: _bonjour_has(h, _BONJOUR_MAC_NEEDLES),
+        "laptop",
+    ),
+
     # NAS — Bonjour shares or vendor.
     (
         lambda h: _bonjour_has(h, _BONJOUR_NAS_NEEDLES),
@@ -363,18 +391,6 @@ _RULES: tuple[Rule, ...] = (
     (
         lambda h: _has_any(_lower(h.vendor_raw), _NAS_VENDOR_NEEDLES),
         "nas",
-    ),
-
-    # Macs running with AirPlay-receiver enabled publish "AirPlay
-    # audio" (the `_raop._tcp` service) — same category HomePods
-    # publish. Diagnose Macs first via the "Mac" / "Screen sharing"
-    # categories (workstation / RFB services), and the Apple
-    # model-code path above already catches Macs whose mDNS TXT
-    # includes a `model=Mac…` field. This rule is the fallback
-    # when neither signal is available.
-    (
-        lambda h: _bonjour_has(h, _BONJOUR_MAC_NEEDLES),
-        "laptop",
     ),
 
     # Sonos is unambiguous (Sonos category from `_sonos._tcp`).

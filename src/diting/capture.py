@@ -461,12 +461,12 @@ class CaptureEngine:
                                     self._monitor.ingest(
                                         r.bssid, r.rssi_dbm, now, ssid=r.ssid,
                                     )
+                        from .tui.scoring import _current_channel_load
                         ch = sampling_channel["value"]
                         self._logger.emit_scan_summary(
                             neighbor_count=len(event.results),
-                            co_channel_count=(
-                                sum(1 for r in event.results if r.channel == ch)
-                                if ch is not None else None
+                            co_channel_count=_current_channel_load(
+                                event.results, self._latest_connection,
                             ),
                             current_channel=ch,
                             now=now,
@@ -641,6 +641,7 @@ class CaptureEngine:
         poller = LANInventoryPoller(
             connection_provider=lambda: self._latest_connection,
             bonjour_poller=self._bonjour,
+            bonjour_poller_provider=lambda: self._bonjour,
             active_probe_enabled=self._lan_active_probe,
             upnp_fetch_enabled=self._lan_upnp_fetch,
         )

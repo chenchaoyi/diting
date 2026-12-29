@@ -141,6 +141,14 @@ def _lan_row_line(
         name_cell = host.bonjour_name
         name_style = "white"
         star = "  "
+    elif getattr(host, "upnp_friendly_name", None):
+        name_cell = host.upnp_friendly_name
+        name_style = "white"
+        star = "  "
+    elif getattr(host, "nbns_name", None):
+        name_cell = host.nbns_name
+        name_style = "white"
+        star = "  "
     elif host.hostname:
         name_cell = host.hostname
         name_style = "dim"

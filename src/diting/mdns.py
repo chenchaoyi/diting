@@ -41,19 +41,18 @@ from zeroconf.const import _CLASS_IN, _FLAGS_QR_QUERY, _TYPE_PTR
 from .ble import _NAME_PATTERN_VENDORS
 from .daemon_pool import run_daemon
 from .events import BonjourServiceLeftEvent, BonjourServiceSeenEvent
-from .oui import load_ouis, lookup_oui_vendor
+from .oui import load_ouis_layered, lookup_oui_vendor
 from .sanitize import put_bounded, sanitize_text
 
-# Cached OUI table for the vendor-resolution chain. Loaded lazily on
-# first vendor lookup so module import stays cheap.
-_OUI_TABLE: dict[str, str] | None = None
+# Three-tier IEEE OUI registry (MA-L / MA-M / MA-S), lazily loaded once.
+_OUI_LAYERS: tuple[dict[str, str], dict[str, str], dict[str, str]] | None = None
 
 
-def _ouis() -> dict[str, str]:
-    global _OUI_TABLE
-    if _OUI_TABLE is None:
-        _OUI_TABLE = load_ouis()
-    return _OUI_TABLE
+def _ouis() -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    global _OUI_LAYERS
+    if _OUI_LAYERS is None:
+        _OUI_LAYERS = load_ouis_layered()
+    return _OUI_LAYERS
 
 
 _log = logging.getLogger(__name__)
@@ -212,7 +211,8 @@ def resolve_vendor_with_trace(
     for value in device.txt.values():
         match = _MAC_RE.search(value)
         if match:
-            vendor = lookup_oui_vendor(match.group(0), _ouis())
+            ma_l, ma_m, ma_s = _ouis()
+            vendor = lookup_oui_vendor(match.group(0), ma_l, ma_m=ma_m, ma_s=ma_s)
             if vendor:
                 return vendor, "oui"
     # Step 3: hostname pattern.
@@ -355,17 +355,35 @@ class BonjourPoller:
                 # on macOS. Run it on a worker thread so the asyncio
                 # event loop stays responsive across view switches.
                 await run_daemon(self._start_browser)
+            resolve_sem = asyncio.Semaphore(8)
+
+            async def _run_cb(item: tuple[str, str, str]) -> None:
+                async with resolve_sem:
+                    await self._apply_callback(*item)
+
             while not self._stopped:
                 # Drain queued callbacks (capped per tick so a burst never
-                # starves snapshot yields or stale eviction).
-                drained = 0
-                while drained < 32:
+                # starves snapshot yields or stale eviction) and resolve
+                # add/update/probe requests concurrently under a bounded
+                # semaphore so unresponsive services do not stall the loop.
+                batch: list[tuple[str, str, str]] = []
+                while len(batch) < 32:
                     try:
-                        op, type_, name = self._queue.get_nowait()
+                        batch.append(self._queue.get_nowait())
                     except asyncio.QueueEmpty:
                         break
-                    await self._apply_callback(op, type_, name)
-                    drained += 1
+                if batch:
+                    # Apply removals synchronously first so an immediately
+                    # following add/update does not race with a remove.
+                    removes = [it for it in batch if it[0] == "remove"]
+                    others = [it for it in batch if it[0] != "remove"]
+                    for it in removes:
+                        await self._apply_callback(*it)
+                    if others:
+                        await asyncio.gather(
+                            *(_run_cb(it) for it in others),
+                            return_exceptions=True,
+                        )
                 now = datetime.now(timezone.utc)
                 self._maybe_kick_active_probes()
                 self._refresh_liveness_from_cache(now)
@@ -385,6 +403,14 @@ class BonjourPoller:
             # Always clean up zeroconf & probe tasks even if stop() was
             # called while _start_browser was still in flight.
             self.stop()
+
+    def reset_network(self) -> None:
+        """Clear cached services when the host switches Wi-Fi networks so
+        entries from the previous LAN do not linger until TTL expiry."""
+        self._state.clear()
+        for task in list(self._probe_tasks):
+            task.cancel()
+        self._probe_tasks.clear()
 
     def stop(self) -> None:
         """Close the zeroconf browser and join its background thread.

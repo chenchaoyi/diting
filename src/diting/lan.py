@@ -740,6 +740,7 @@ class LANInventoryPoller:
         *,
         connection_provider,
         bonjour_poller: BonjourPoller | None = None,
+        bonjour_poller_provider=None,
         sweep_interval_s: float = 60.0,
         ping_timeout_ms: int = _PING_TIMEOUT_MS,
         active_probe_enabled: bool = False,
@@ -752,6 +753,7 @@ class LANInventoryPoller:
         # picked up.
         self._connection_provider = connection_provider
         self._bonjour_poller = bonjour_poller
+        self._bonjour_poller_provider = bonjour_poller_provider
         self._sweep_interval_s = sweep_interval_s
         self._ping_timeout_ms = ping_timeout_ms
         # Active-discovery layer gating. Scene + env resolved at app
@@ -790,6 +792,16 @@ class LANInventoryPoller:
         self._oui_layers: tuple[
             dict[str, str], dict[str, str], dict[str, str]
         ] | None = None
+
+    def _resolve_bonjour_poller(self) -> BonjourPoller | None:
+        if self._bonjour_poller_provider is not None:
+            try:
+                poller = self._bonjour_poller_provider()
+                if poller is not None:
+                    return poller
+            except Exception:
+                pass
+        return self._bonjour_poller
 
     def drain_transitions(self) -> list[Any]:
         """Pop transition events accumulated during recent sweep
@@ -893,9 +905,10 @@ class LANInventoryPoller:
                     return {}
 
             ssdp_task = asyncio.create_task(_ssdp_listen(), name="lan-ssdp")
-            if self._bonjour_poller is not None:
+            bj_poller = self._resolve_bonjour_poller()
+            if bj_poller is not None:
                 try:
-                    self._bonjour_poller.send_meta_query()
+                    bj_poller.send_meta_query()
                 except Exception:
                     pass
 
@@ -990,7 +1003,7 @@ class LANInventoryPoller:
             )
             return _normalize_vendor(raw), raw
 
-        bonjour_index = _build_bonjour_index(self._bonjour_poller)
+        bonjour_index = _build_bonjour_index(self._resolve_bonjour_poller())
 
         # Reverse-DNS lookups in parallel, capped strictly below the global
         # daemon-pool width so slow PTR timeouts can't starve other sensors.
@@ -1089,13 +1102,16 @@ class LANInventoryPoller:
             self_vendor, self_vendor_raw = _resolve_vendor(
                 iface_mac_lc, self_randomised,
             )
+            self_bj_name, self_bj_svcs, self_bj_model = bonjour_index.get(
+                conn.ip_address, (None, (), None),
+            )
             self_host = LANHost(
                 mac=iface_mac_lc,
                 ip=conn.ip_address,
                 vendor=self_vendor,
                 hostname=(self_entry.hostname if self_entry else None),
-                bonjour_name=None,
-                bonjour_services=(),
+                bonjour_name=self_bj_name or (self_entry.bonjour_name if self_entry else None),
+                bonjour_services=self_bj_svcs or (self_entry.bonjour_services if self_entry else ()),
                 first_seen=self_entry.first_seen if self_entry else now,
                 last_seen=now,
                 is_gateway=False,
@@ -1112,6 +1128,7 @@ class LANInventoryPoller:
                     self_entry.upnp_friendly_name if self_entry else None
                 ),
                 upnp_model=self_entry.upnp_model if self_entry else None,
+                bonjour_model=self_bj_model or (self_entry.bonjour_model if self_entry else None),
             )
             self._state[iface_mac_lc] = replace(
                 self_host, device_class=_classify_device(self_host),

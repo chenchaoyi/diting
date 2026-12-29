@@ -49,11 +49,19 @@ _SECURITY = {
     0: "Open",
     1: "WEP",
     2: "WPA Personal",
+    3: "WPA Personal Mixed",
     4: "WPA2 Personal",
+    5: "Personal",
+    6: "Dynamic WEP",
     7: "WPA Enterprise",
+    8: "WPA Enterprise Mixed",
     9: "WPA2 Enterprise",
+    10: "Enterprise",
     11: "WPA3 Personal",
     12: "WPA3 Enterprise",
+    13: "WPA3 Transition",
+    14: "OWE",
+    15: "OWE Transition",
 }
 
 

@@ -221,13 +221,28 @@ class EnvironmentMonitor:
                 statistics.median(rssi for _, rssi in history)
             )
 
+    def _radio_key(self, bssid: str) -> str:
+        """Group virtual SSIDs sharing the same physical radio.
+
+        Uses the resolved inventory AP name when configured; otherwise strips
+        the last hex nibble (`/44` BSSID prefix, e.g. `1c:28:af:5e:b3:6`) so
+        multi-BSSID enterprise APs count as one physical radio.
+        """
+        resolved = self._inventory.resolve(bssid)
+        if resolved:
+            return f"ap:{resolved}"
+        b = bssid.lower()
+        if len(b) == 17 and b.count(":") == 5:
+            return b[:16]
+        return b
+
     def fire_events(self, now: datetime) -> list[RFStirEvent]:
         """Scan all APs and return any events the latest sample fired.
 
-        Two passes: first, find each AP whose 5 s σ exceeds the
-        thresholds. Second, apply the redundancy-fusion rule on the
-        co-located bucket so a spike that shows up on >= 2 APs is
-        labelled high-confidence.
+        Deduplicates multiple virtual BSSIDs belonging to the same physical
+        radio so one enterprise AP broadcasting 4+ SSIDs emits at most one
+        event per episode and counts as ONE physical AP in co-located
+        redundancy fusion.
         """
         now = _aware(now)
         candidates: list[tuple[str, str, float, str]] = []
@@ -237,12 +252,6 @@ class EnvironmentMonitor:
             if mode == "ignored":
                 continue
             if not state["armed"]:
-                # Re-arm only on positive, SUSTAINED evidence the stir ended:
-                # a *computable* σ held below the floor for the debounce
-                # window. Missing data (current is None — too few samples in
-                # the spike window, common for a scan-cadence neighbour AP) or
-                # a single fluke-low reading must NOT re-arm, otherwise the AP
-                # re-arms every tick and re-fires the same ongoing episode.
                 current = self._current_sigma(state, now)
                 if current is not None and current < self._rearm_db:
                     since = state["rearm_below_since"]
@@ -252,7 +261,6 @@ class EnvironmentMonitor:
                         state["armed"] = True
                         state["rearm_below_since"] = None
                 else:
-                    # Elevated again, or no evidence — reset the quiet streak.
                     state["rearm_below_since"] = None
                 continue
             current = self._current_sigma(state, now)
@@ -263,7 +271,6 @@ class EnvironmentMonitor:
                 continue
             if baseline is not None and current < baseline * self._spike_ratio:
                 continue
-            # Cooldown: don't refire on the same AP within seconds.
             last = state["last_event_at"]
             if last is not None and (now - last) < self._cooldown:
                 continue
@@ -273,23 +280,52 @@ class EnvironmentMonitor:
         if not candidates:
             return []
 
-        # Co-located redundancy fusion. Group co-located candidates
-        # within the spike window (default 5 s): count both same-tick
-        # candidates AND other co-located APs that already fired within
-        # `self._spike_window`, so a 1 Hz associated AP and a ~7 s scan
-        # neighbour AP spiking 1-3 s apart still fuse to "high" confidence.
-        same_tick_co = {c[0] for c in candidates if c[3] == "co_located"}
-        recent_co = {
-            b
+        # Collapse multiple virtual BSSIDs on the same physical radio to one
+        # representative (highest magnitude, preferring a named SSID) and suppress
+        # radios that already fired within cooldown.
+        recently_fired_radios: set[str] = {
+            self._radio_key(b)
             for b, st in self._state.items()
-            if b not in same_tick_co
-            and self._classify_mode(b) == "co_located"
+            if st["last_event_at"] is not None
+            and (now - st["last_event_at"]) < self._cooldown
+        }
+        by_radio: dict[str, list[tuple[str, str, float, str]]] = {}
+        for cand in candidates:
+            rkey = self._radio_key(cand[0])
+            if rkey in recently_fired_radios:
+                continue
+            by_radio.setdefault(rkey, []).append(cand)
+        if not by_radio:
+            return []
+
+        deduped_candidates: list[tuple[str, str, float, str]] = []
+        for group in by_radio.values():
+            best = max(
+                group,
+                key=lambda c: (
+                    c[2],
+                    1 if self._state[c[0]].get("ssid") else 0,
+                    c[0],
+                ),
+            )
+            deduped_candidates.append(best)
+
+        # Co-located redundancy fusion counted by DISTINCT PHYSICAL RADIOS
+        # (not virtual SSIDs on the same physical AP).
+        same_tick_co_radios = {
+            self._radio_key(c[0]) for c in deduped_candidates if c[3] == "co_located"
+        }
+        recent_co_radios = {
+            self._radio_key(b)
+            for b, st in self._state.items()
+            if self._classify_mode(b) == "co_located"
             and st["last_event_at"] is not None
             and (now - st["last_event_at"]) <= self._spike_window
         }
-        co_count = len(same_tick_co) + len(recent_co)
+        co_count = len(same_tick_co_radios | recent_co_radios)
         events: list[RFStirEvent] = []
-        for bssid, location, magnitude, mode in candidates:
+        fired_radios: set[str] = set()
+        for bssid, location, magnitude, mode in deduped_candidates:
             state = self._state[bssid]
             if mode == "co_located":
                 confidence = "high" if co_count >= 2 else "medium"
@@ -306,9 +342,14 @@ class EnvironmentMonitor:
                 mode=mode,
                 ssid=state.get("ssid"),
             ))
-            state["last_event_at"] = now
-            state["armed"] = False
-            state["rearm_below_since"] = None
+            fired_radios.add(self._radio_key(bssid))
+        # Disarm every virtual BSSID sharing a fired physical radio so sibling
+        # SSIDs on the same AP do not re-fire the same episode seconds later.
+        for b, st in self._state.items():
+            if self._radio_key(b) in fired_radios:
+                st["last_event_at"] = now
+                st["armed"] = False
+                st["rearm_below_since"] = None
         return events
 
     def baseline_summary(self) -> list[APBaseline]:
