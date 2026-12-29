@@ -1,0 +1,5 @@
+# Design: Round 2 Live Convergence Fixes
+
+- **`_ble_discriminator()` (`src/diting/ble.py`)**: Extend the Apple Continuity TLV walk to extract `0x09` (`airplay:<payload>`), `0x16` (`prox:<payload>`), and `0x07` (`proxpair:<model>:<encrypted_tail>`) alongside existing `0x12` (`findmy:`) and `0x10` (`appleid:`). In `merge_for_display()`, treat unnamed short-payload `Find My target` devices (lacking a `findmy:` key fragment) as unmergeable so multiple people's nearby Find My beacons do not collapse into `(merged N)`.
+- **`BLEDetailScreen._render_body()` (`src/diting/tui/detail_modals.py`)**: Gate the manufacturer-less fallback section on `not d.service_data and not d.services`, preserving the empty-state contract when a device carries neither services nor service_data while keeping GATT-service-identified rows clean.
+- **`_local_mac_model()` (`src/diting/lan.py`)**: Cache a single fail-soft `/usr/sbin/sysctl -n hw.model` lookup on Darwin and populate `self_host.bonjour_model` when Bonjour has not supplied one, feeding existing `lan_classify` Apple model rules.

@@ -25,11 +25,13 @@ ever invokes ``ping`` and ``arp`` subprocesses.
 from __future__ import annotations
 
 import asyncio
+import functools
 import ipaddress
 import os
 import re
 import socket
 import subprocess
+import sys
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -676,6 +678,28 @@ def _bonjour_extract_apple_model(txt: dict[str, str] | None) -> str | None:
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def _local_mac_model() -> str | None:
+    """Return macOS hardware model identifier (e.g. ``Mac16,7``) once per process.
+
+    Used as a fallback when enriching the local ``self`` LANHost on networks
+    where mDNS/Bonjour is filtered so ``this Mac`` still resolves ``laptop`` or
+    ``desktop`` instead of leaving the class column blank.
+    """
+    if sys.platform != "darwin":
+        return None
+    try:
+        out = subprocess.check_output(
+            ["/usr/sbin/sysctl", "-n", "hw.model"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=0.5,
+        ).strip()
+        return out or None
+    except Exception:
+        return None
+
+
 def _build_bonjour_index(
     bonjour_poller: BonjourPoller | None,
 ) -> dict[str, tuple[str | None, tuple[str, ...], str | None]]:
@@ -1128,7 +1152,11 @@ class LANInventoryPoller:
                     self_entry.upnp_friendly_name if self_entry else None
                 ),
                 upnp_model=self_entry.upnp_model if self_entry else None,
-                bonjour_model=self_bj_model or (self_entry.bonjour_model if self_entry else None),
+                bonjour_model=(
+                    self_bj_model
+                    or (self_entry.bonjour_model if self_entry else None)
+                    or _local_mac_model()
+                ),
             )
             self._state[iface_mac_lc] = replace(
                 self_host, device_class=_classify_device(self_host),
