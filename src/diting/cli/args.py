@@ -244,7 +244,7 @@ def _resolve_scene_at_startup(
     hit = registry.lookup(ssid=connection.ssid, gateway_mac=gateway_mac)
     if hit is not None:
         match_key = (
-            f"gateway MAC {hit.gateway_mac}" if hit.gateway_mac
+            t("gateway MAC {mac}", mac=hit.gateway_mac) if hit.gateway_mac
             else f"\"{hit.ssid}\""
         )
         banner = t(
@@ -386,7 +386,7 @@ def _resolve_lan_active_probe_with_warning(
             print(t(
                 "warning: DITING_LAN_PROBE={raw!r} is not '0' or '1'; "
                 "using scene default ({default})",
-                raw=raw, default="on" if scene_default else "off",
+                raw=raw, default=t("on") if scene_default else t("off"),
             ), file=sys.stderr)
     return _lan_probes.resolve_lan_active_probe(
         scene_default=scene_default,

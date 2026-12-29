@@ -85,6 +85,10 @@ def _dispatch_stream(
     ble_gate_cli: float | None = None,
     notify_cli: bool = False,
 ) -> None:
+    sensors_mod = _cmd_module("sensors_cmd")
+    parsed = sensors_mod._parse_stream_args(rest, notify_default=notify_cli)
+    if parsed is None:
+        return
     import asyncio
     (
         _scene_name,
@@ -93,7 +97,7 @@ def _dispatch_stream(
         lan_active_probe,
         lan_upnp_fetch,
     ) = _resolve_scene_and_lan(scene_cli)
-    asyncio.run(_cmd_module("sensors_cmd")._run_stream(
+    asyncio.run(sensors_mod._run_stream(
         rest,
         scene_source=scene_source,
         ble_presence_gate_s=_args._resolve_ble_presence_gate(
@@ -102,6 +106,7 @@ def _dispatch_stream(
         lan_active_probe=lan_active_probe,
         lan_upnp_fetch=lan_upnp_fetch,
         notify_default=notify_cli,
+        _parsed=parsed,
     ))
 
 

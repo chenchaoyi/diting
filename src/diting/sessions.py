@@ -20,9 +20,11 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import i18n
 from .paths import atomic_write_text, ensure_private_dir
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -153,6 +155,25 @@ class SessionStore:
         return val or None
 
     @staticmethod
+    def _pid_is_zombie(pid: int | None) -> bool:
+        """True when ``pid`` has already exited and is only awaiting parent reap."""
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+            return False
+        try:
+            proc = subprocess.run(
+                ["/bin/ps", "-o", "stat=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if proc.returncode != 0:
+            return False
+        return proc.stdout.strip().startswith("Z")
+
+    @staticmethod
     def pid_alive(pid: int | None) -> bool:
         if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
             return False
@@ -231,8 +252,12 @@ class SessionStore:
             )
         self._ensure_dirs()
         capture_path = (
-            Path(out).expanduser() if out else self.default_capture_path(name)
+            Path(out).expanduser().resolve()
+            if out
+            else self.default_capture_path(name).resolve()
         )
+        if capture_path.is_dir():
+            raise SessionError(f"output path is a directory: {capture_path}")
         argv = self.build_argv(
             capture_path=capture_path,
             sensors=sensors,
@@ -264,19 +289,32 @@ class SessionStore:
     def _spawn(argv: list[str], stderr_path: Path) -> int:
         # Detached: own process group (survives the parent's exit), no stdin,
         # JSONL goes to --out so stdout is discarded, stderr to a logfile.
+        env = dict(os.environ)
+        env["DITING_LANG"] = i18n.get_lang()
         with open(stderr_path, "ab") as errf:
             proc = subprocess.Popen(
                 argv,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=errf,
+                env=env,
                 start_new_session=True,
             )
         return proc.pid
 
-    def stop(self, name: str) -> str:
-        """SIGTERM a running session and mark it stopped; idempotent on a
-        session that has already ended. Returns the resulting status."""
+    def _wait_for_exit(self, rec: dict, pid: int, timeout: float) -> bool:
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            if not self._pid_matches_record(rec) or self._pid_is_zombie(pid):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+
+    def stop(self, name: str, *, timeout: float = 3.0) -> str:
+        """SIGTERM a running session, wait boundedly for exit (escalating to
+        SIGKILL if needed), and mark it stopped; idempotent on a session that
+        has already ended. Returns the resulting status."""
         rec = self.read_record(name)
         if rec is None:
             raise SessionError(f"no such session {name!r}")
@@ -287,8 +325,36 @@ class SessionStore:
         if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
             try:
                 os.kill(pid, signal.SIGTERM)
-            except (ProcessLookupError, OSError):
+            except ProcessLookupError:
                 pass
+            except PermissionError as exc:
+                raise SessionError(
+                    f"cannot stop session {name!r} (pid {pid}): permission denied"
+                ) from exc
+            except OSError as exc:
+                raise SessionError(
+                    f"cannot stop session {name!r} (pid {pid}): {exc}"
+                ) from exc
+            else:
+                if not self._wait_for_exit(rec, pid, timeout):
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    except PermissionError as exc:
+                        raise SessionError(
+                            f"cannot kill session {name!r} (pid {pid}): permission denied"
+                        ) from exc
+                    except OSError as exc:
+                        raise SessionError(
+                            f"cannot kill session {name!r} (pid {pid}): {exc}"
+                        ) from exc
+                    else:
+                        kill_wait = min(1.0, max(0.2, timeout))
+                        if not self._wait_for_exit(rec, pid, kill_wait):
+                            raise SessionError(
+                                f"session {name!r} (pid {pid}) did not exit after SIGTERM/SIGKILL"
+                            )
         rec["status"] = "stopped"
         self.write_record(rec)
         return "stopped"
@@ -311,5 +377,36 @@ class SessionStore:
             return []
         if n <= 0:
             return []
-        lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
+        raw = path.read_bytes()
+        lines = [
+            ln for ln in raw.decode("utf-8", errors="replace").splitlines()
+            if ln.strip()
+        ]
         return lines[-n:]
+
+    def tail_lines_with_cursor(
+        self, name: str, n: int = 20
+    ) -> tuple[list[str], int, int | None]:
+        """Return ``(last_n_complete_lines, byte_offset, inode)`` from a single
+        binary read so ``capture tail -f`` resumes without dropping lines."""
+        rec = self.read_record(name)
+        if rec is None:
+            raise SessionError(f"no such session {name!r}")
+        path = Path(rec["capture_path"])
+        if not path.is_file():
+            return [], 0, None
+        with path.open("rb") as fh:
+            st = os.fstat(fh.fileno())
+            raw = fh.read()
+        last_nl = raw.rfind(b"\n")
+        if last_nl < 0:
+            return [], 0, st.st_ino
+        complete = raw[: last_nl + 1]
+        pos = len(complete)
+        if n <= 0:
+            return [], pos, st.st_ino
+        lines = [
+            ln for ln in complete.decode("utf-8", errors="replace").splitlines()
+            if ln.strip()
+        ]
+        return lines[-n:], pos, st.st_ino

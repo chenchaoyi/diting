@@ -113,14 +113,15 @@ def _pyinstaller_cmd() -> list[str]:
         # break that.)
         "--console",
         # pyobjc lazy-loads ObjC framework bridges via per-framework
-        # distributions; PyInstaller's static analysis misses them.
-        # --collect-all walks each package's resource / metadata
-        # tree so the bridge .so + the bundled `.bridgesupport`
-        # files travel with us.
-        "--collect-all", "pyobjc_core",
-        "--collect-all", "pyobjc_framework_Cocoa",
-        "--collect-all", "pyobjc_framework_CoreWLAN",
-        "--collect-all", "pyobjc_framework_SystemConfiguration",
+        # packages; PyInstaller's static analysis misses them.
+        # --collect-all takes importable Python package names (NOT PyPI
+        # distribution names like pyobjc_core / pyobjc_framework_*) so
+        # each bridge .so and bundled `.bridgesupport` travels with us.
+        "--collect-all", "objc",
+        "--collect-all", "Cocoa",
+        "--collect-all", "Foundation",
+        "--collect-all", "CoreWLAN",
+        "--collect-all", "SystemConfiguration",
         # Textual ships TCSS theme files + the Rich console as data
         # files; --collect-all is the safest way to keep both.
         "--collect-all", "textual",

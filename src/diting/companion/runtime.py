@@ -400,6 +400,8 @@ async def command_poll_loop(
 
 def subtitle_chip(sink: "CompanionSink") -> str:
     """Short companion status for the TUI header subtitle."""
+    if _sink_unpaired(sink):
+        return t("companion: unpaired")
     c = sink.client
     if c.pending and c.dropped:
         chip = t("companion: {n} queued, {d} dropped", n=c.pending, d=c.dropped)

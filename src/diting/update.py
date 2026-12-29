@@ -113,13 +113,7 @@ def fetch_latest_tag(*, timeout: float = 10.0) -> str:
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
 
-        if mirror == "github":
-            assert last_exc is not None
-            raise last_exc
-
     for url in _candidate_urls(LATEST_PAGE_URL, mirror=mirror):
-        if url == LATEST_PAGE_URL:
-            continue
         try:
             mreq = urllib.request.Request(url, headers={"User-Agent": _UA})
             with urllib.request.urlopen(mreq, timeout=timeout) as resp:  # noqa: S310
