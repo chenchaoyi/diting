@@ -150,6 +150,7 @@ class BaseListPanel(_ListeningWait, VerticalScroll):
     DEFAULT_CSS = """
     BaseListPanel {
         height: 1fr;
+        min-height: 5;
         border: heavy $accent;
         padding: 0 1;
     }

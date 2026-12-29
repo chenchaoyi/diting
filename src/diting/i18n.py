@@ -847,6 +847,8 @@ _ZH: dict[str, str] = {
         "立即重新扫描（CoreWLAN 仍有 ~5 s 限流）",
     "cycle scan sort:  by AP  ↔  by signal":
         "扫描排序切换：按 AP ↔ 按信号",
+    "cycle sort: Wi-Fi (AP/signal), BLE (RSSI/seen/vendor/name), Bonjour (service/host)":
+        "排序切换：Wi-Fi（按 AP/信号）、BLE（信号/时间/厂商/名称）、Bonjour（按服务/主机）",
     "Wi-Fi view only: force re-roam (cycle Wi-Fi off/on so the":
         "仅 Wi-Fi 视图：重选 AP（关再开 Wi-Fi，让系统",
     "OS re-picks the strongest BSSID — fixes sticky associations)\n":
@@ -997,18 +999,18 @@ _ZH: dict[str, str] = {
         "  `tail -F wifi.jsonl | jq 'select(.type==\"roam\")'`\n",
     "  Filterable scroll of every event the dashboard has detected:\n"
     "  ROAM (AP switches), STIR (RF disturbance from σ baseline),\n"
-    "  LATENCY / LOSS (link probe spikes), LINK (associate /\n"
-    "  disassociate), BLE / BJ / LAN seen-and-left transitions, plus\n"
-    "  the synthesized INSIGHT / THREAT rows (see below).\n"
-    "  Use 1/2/3/4/5/6/7/0 to filter by category. Below the list: a\n"
+    "  LATENCY / LOSS (link probe spikes), LINK / NET (associate /\n"
+    "  disassociate / network change), BLE / BJ / LAN transitions,\n"
+    "  plus the synthesized INSIGHT / THREAT rows (see below).\n"
+    "  Use 1–8 / 0 to filter by category. Below the list: a\n"
     "  per-AP σ table summarising which APs are stable vs stirring,\n"
     "  plus a σ sparkline covering the trailing hour.\n":
         "  仪表盘检测到的所有事件可过滤滚动列表：\n"
         "  ROAM（AP 切换）、STIR（基于 σ 基线的 RF 扰动）、\n"
-        "  LATENCY / LOSS（链路探测尖峰）、LINK（关联 / 断开）、\n"
-        "  BLE / BJ / LAN 的出现与消失，以及合成的 INSIGHT / THREAT\n"
-        "  行（见下）。按 1/2/3/4/5/6/7/0 切换过滤。列表下方：各 AP σ\n"
-        "  表，标出哪些 AP 稳定 / 哪些抖动，以及最近一小时 σ 走势图。\n",
+        "  LATENCY / LOSS（链路探测尖峰）、LINK / NET（关联 / 断开 /\n"
+        "  网络切换）、BLE / BJ / LAN 的出现与消失，以及合成的\n"
+        "  INSIGHT / THREAT 行（见下）。按 1–8 / 0 切换分类过滤。\n"
+        "  列表下方：各 AP σ 表（标出稳定 / 抖动）与最近一小时 σ 走势图。\n",
     "  On top of the raw events above, diting watches the stream and\n"
     "  synthesizes what actually mattered, ranked so the ambient norm\n"
     "  stays quiet:\n"
@@ -1108,25 +1110,23 @@ _ZH: dict[str, str] = {
         "  DITING_INVENTORY=path     覆盖 aps.yaml 路径。\n"
         "  DITING_HELPER=path        覆盖 helper.app 路径。\n"
         "  DITING_LANG=en|zh         覆盖界面语言。\n",
-    "  DITING_SCAN_INTERVAL=N    seconds between Wi-Fi scans,\n"
+    "  DITING_SCAN_INTERVAL=N        seconds between Wi-Fi scans,\n"
     "                                default 7. CoreWLAN throttles\n"
     "                                around 5 s; values below ~6\n"
     "                                yield empty scans. Min 3.\n"
-    "  DITING_INVENTORY=path     override aps.yaml location.\n"
-    "  DITING_HELPER=path        override helper.app path.\n"
-    "  DITING_LANG=en|zh         override interface language.\n"
-    "  DITING_GATEWAY=ip         override gateway probe target.\n"
-    "  DITING_WAN=ip             override WAN probe target\n"
+    "  DITING_INVENTORY=path         override aps.yaml location.\n"
+    "  DITING_HELPER=path            override helper.app path.\n"
+    "  DITING_LANG=en|zh             override interface language.\n"
+    "  DITING_LATENCY_WAN_TARGET=ip  override WAN probe target\n"
     "                                (default: auto-detected DNS).\n":
-        "  DITING_SCAN_INTERVAL=N    Wi-Fi 扫描间隔（秒），默认 7。\n"
+        "  DITING_SCAN_INTERVAL=N        Wi-Fi 扫描间隔（秒），默认 7。\n"
         "                                CoreWLAN 大约 5 秒限流一次，\n"
         "                                低于 ~6 秒时每隔一次返回空。\n"
         "                                最小 3 秒。\n"
-        "  DITING_INVENTORY=path     覆盖 aps.yaml 路径。\n"
-        "  DITING_HELPER=path        覆盖 helper.app 路径。\n"
-        "  DITING_LANG=en|zh         覆盖界面语言。\n"
-        "  DITING_GATEWAY=ip         覆盖网关探测目标。\n"
-        "  DITING_WAN=ip             覆盖 WAN 探测目标\n"
+        "  DITING_INVENTORY=path         覆盖 aps.yaml 路径。\n"
+        "  DITING_HELPER=path            覆盖 helper.app 路径。\n"
+        "  DITING_LANG=en|zh             覆盖界面语言。\n"
+        "  DITING_LATENCY_WAN_TARGET=ip  覆盖 WAN 探测目标\n"
         "                                （默认：自动检测的 DNS）。\n",
     "made by ": "作者：",
     "Esc or ? to close": "Esc 或 ? 关闭",
@@ -1437,6 +1437,16 @@ _ZH: dict[str, str] = {
         "(无最近一小时内的 σ 历史)",
     "Press 1/2/3/4/5/6/7/0 to filter; m or Esc to close":
         "按 1/2/3/4/5/6/7/0 切换过滤；m 或 Esc 关闭",
+    "Filter: 1:roam 2:stir 3:lat 4:link 5:ble 6:bj 7:lan 8:insight 0:all · Esc":
+        "筛选：1:漫游 2:扰动 3:延迟 4:链路 5:BLE 6:BJ 7:LAN 8:洞察 0:全部 · Esc",
+    "insights": "洞察",
+    "[NET]": "[网络]",
+    "network changed: {prev} → {new}": "网络已切换：{prev} → {new}",
+    "via {trace}": "来源 {trace}",
+    "model": "型号",
+    "macOS": "macOS",
+    "firmware": "固件",
+    "device MAC": "设备 MAC",
 
     # ---- Calibration CLI ----
     "Calibrating environment baseline ({n}s remaining)...":

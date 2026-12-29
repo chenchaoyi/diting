@@ -123,6 +123,10 @@ class BLEDetailScreen(ModalScreen):
             return
         body.update(self._render_body())
         self._update_title()
+        try:
+            self.query_one("#ble-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Rendering
@@ -566,12 +570,17 @@ class WifiDetailScreen(ModalScreen):
             return
         self._scan = new_scan
         self._conn = self.app._latest_connection
+        self._latest_scan = list(getattr(self.app, "_cached_scan", ()) or ())
         try:
             body = self.query_one("#wifi-detail-content", Static)
         except Exception:
             return
         body.update(self._render_body())
         self._update_title()
+        try:
+            self.query_one("#wifi-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
+        except Exception:
+            pass
         # Footer text depends on the inspected row's security type
         # (Enterprise rows get the "use the system Wi-Fi menu" hint
         # instead of "j to join"), so refresh it alongside the body.
@@ -1041,6 +1050,10 @@ class BonjourDetailScreen(ModalScreen):
             return
         body.update(self._render_body())
         self._update_title()
+        try:
+            self.query_one("#bonjour-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Rendering
@@ -1107,7 +1120,7 @@ class BonjourDetailScreen(ModalScreen):
         # cases keep the row clean.
         trace = getattr(d, "vendor_trace", None)
         if d.vendor and trace:
-            self._label(out, t("vendor"), f"{d.vendor}  ·  via {trace}")
+            self._label(out, t("vendor"), f"{d.vendor}  ·  {t('via {trace}', trace=trace)}")
         else:
             self._label(out, t("vendor"), d.vendor)
 
@@ -1357,7 +1370,7 @@ class BonjourDetailScreen(ModalScreen):
         decoded, skip = decode_txt_with_keys(d.txt)
         if decoded:
             for label, value in decoded:
-                self._label(out, label, value, label_w=20)
+                self._label(out, t(label), value, label_w=20)
             out.append("\n")
         # Raw — every TXT key the decoder set didn't claim, sorted
         # alphabetically. Decoded keys are deliberately omitted here
@@ -1458,6 +1471,10 @@ class LANDetailScreen(ModalScreen):
         except Exception:
             return
         body.update(self._render_body())
+        try:
+            self.query_one("#lan-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
+        except Exception:
+            pass
 
     def _render_body(self) -> Group:
         h = self._host

@@ -121,7 +121,7 @@ def _help_content() -> tuple[Text, Text]:
     line("q", t("quit"))
     line("p", t("pause / resume polling"))
     line("r", t("force a rescan now (CoreWLAN ~5 s throttle still applies)"))
-    line("s", t("cycle scan sort:  by AP  ↔  by signal"))
+    line("s", t("cycle sort: Wi-Fi (AP/signal), BLE (RSSI/seen/vendor/name), Bonjour (service/host)"))
     line("c", t("Wi-Fi view only: force re-roam (cycle Wi-Fi off/on so the"))
     body.append(" " * 8 + t("OS re-picks the strongest BSSID — fixes sticky associations)\n"))
     line("n", t("cycle Nearby view: Wi-Fi BSSIDs → BLE → Bonjour → LAN"))
@@ -149,10 +149,10 @@ def _help_content() -> tuple[Text, Text]:
     body.append(t(
         "  Filterable scroll of every event the dashboard has detected:\n"
         "  ROAM (AP switches), STIR (RF disturbance from σ baseline),\n"
-        "  LATENCY / LOSS (link probe spikes), LINK (associate /\n"
-        "  disassociate), BLE / BJ / LAN seen-and-left transitions, plus\n"
-        "  the synthesized INSIGHT / THREAT rows (see below).\n"
-        "  Use 1/2/3/4/5/6/7/0 to filter by category. Below the list: a\n"
+        "  LATENCY / LOSS (link probe spikes), LINK / NET (associate /\n"
+        "  disassociate / network change), BLE / BJ / LAN transitions,\n"
+        "  plus the synthesized INSIGHT / THREAT rows (see below).\n"
+        "  Use 1–8 / 0 to filter by category. Below the list: a\n"
         "  per-AP σ table summarising which APs are stable vs stirring,\n"
         "  plus a σ sparkline covering the trailing hour.\n"
     ))
@@ -319,20 +319,19 @@ def _help_content() -> tuple[Text, Text]:
 
     section(t("Tunables"))
     body.append(t(
-        "  DITING_SCAN_INTERVAL=N    seconds between Wi-Fi scans,\n"
+        "  DITING_SCAN_INTERVAL=N        seconds between Wi-Fi scans,\n"
         "                                default 7. CoreWLAN throttles\n"
         "                                around 5 s; values below ~6\n"
         "                                yield empty scans. Min 3.\n"
-        "  DITING_INVENTORY=path     override aps.yaml location.\n"
-        "  DITING_HELPER=path        override helper.app path.\n"
-        "  DITING_LANG=en|zh         override interface language.\n"
-        "  DITING_GATEWAY=ip         override gateway probe target.\n"
-        "  DITING_WAN=ip             override WAN probe target\n"
+        "  DITING_INVENTORY=path         override aps.yaml location.\n"
+        "  DITING_HELPER=path            override helper.app path.\n"
+        "  DITING_LANG=en|zh             override interface language.\n"
+        "  DITING_LATENCY_WAN_TARGET=ip  override WAN probe target\n"
         "                                (default: auto-detected DNS).\n"
     ))
 
-    footer = Text(no_wrap=False)
-    footer.append("─" * 76 + "\n", style="dim")
+    footer = Text(no_wrap=True, overflow="crop")
+    footer.append("─" * 68 + "\n", style="dim")
     footer.append(t("made by "), style="dim")
     footer.append("ccy", style="bold dim")
     footer.append("  ·  ", style="dim")
@@ -373,10 +372,16 @@ class EventsScreen(ModalScreen):
         Binding("5", "set_filter('ble')", show=False),
         Binding("6", "set_filter('bonjour')", show=False),
         Binding("7", "set_filter('lan')", show=False),
+        Binding("8", "set_filter('insights')", show=False),
         Binding("enter,right", "toggle_census", show=False),
     ]
 
     DEFAULT_CSS = scrollable_modal_css("EventsScreen", "events", width=96)
+
+    _VALID_FILTERS = frozenset({
+        "all", "roam", "stir", "latency", "loss", "link",
+        "ble", "bonjour", "lan", "insights",
+    })
 
     def __init__(
         self,
@@ -384,12 +389,15 @@ class EventsScreen(ModalScreen):
         ring_snapshot: list[object],
         baselines: list[APBaseline],
         sigma_history: list[tuple[datetime, float]],
+        initial_filter: str = "all",
     ) -> None:
         super().__init__()
         self._ring = ring_snapshot
         self._baselines = baselines
         self._sigma_history = sigma_history
-        self._filter: str = "all"
+        self._filter: str = (
+            initial_filter if initial_filter in self._VALID_FILTERS else "all"
+        )
         # At-launch census fold starts collapsed; Enter/→ toggles it.
         self._census_expanded: bool = False
         # WeakRef-style references — live Static widgets we re-render
@@ -414,11 +422,11 @@ class EventsScreen(ModalScreen):
         )
 
     def action_set_filter(self, mode: str) -> None:
-        valid = {
-            "all", "roam", "stir", "latency", "loss", "link",
-            "ble", "bonjour", "lan",
-        }
-        self._filter = mode if mode in valid else "all"
+        self._filter = mode if mode in self._VALID_FILTERS else "all"
+        try:
+            self.app._events_filter = self._filter
+        except Exception:
+            pass
         if self._body is not None:
             self._body.update(self._render_body())
         if self._footer_static is not None:
@@ -485,8 +493,10 @@ class EventsScreen(ModalScreen):
 
     def _render_footer(self) -> Text:
         line = Text()
-        line.append(t("Press 1/2/3/4/5/6/7/0 to filter; m or Esc to close"),
-                    style="dim italic")
+        line.append(
+            t("Filter: 1:roam 2:stir 3:lat 4:link 5:ble 6:bj 7:lan 8:insight 0:all · Esc"),
+            style="dim italic",
+        )
         return line
 
 
@@ -781,8 +791,8 @@ def _basics_content() -> tuple[Text, Text]:
         ),
     )
 
-    footer = Text(no_wrap=False)
-    footer.append("─" * 82 + "\n", style="dim")
+    footer = Text(no_wrap=True, overflow="crop")
+    footer.append("─" * 68 + "\n", style="dim")
     footer.append(
         t("↑/↓/PgUp/PgDn to scroll  ·  Esc or b to close"),
         style="dim italic",

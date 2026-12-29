@@ -41,7 +41,7 @@ from .formatters import (
     _normalize_bonjour_host,
     _rssi_text,
     _scan_line,
-    _scan_row_key,
+    _scan_row_keys,
     _signal_bar,
     _tx_max_row_value,
 )
@@ -58,7 +58,7 @@ class ConnectionPanel(Static):
     DEFAULT_CSS = """
     ConnectionPanel {
         height: auto;
-        min-height: 16;
+        min-height: 3;
         border: heavy $accent;
         padding: 0 1;
     }
@@ -228,20 +228,22 @@ class ScanPanel(BaseListPanel):
         lines: list[Text] = [_header_line()]
         y_map: list[str | None] = [None]
 
-        def _append_row(r: ScanResult) -> None:
+        def _append_row(r: ScanResult, key: str) -> None:
             row = _scan_line(r, current_bssid, inv)
-            key = _scan_row_key(r)
             if selected_key is not None and key == selected_key:
                 row.stylize("reverse")
             lines.append(row)
             y_map.append(key)
 
         if sort_mode == "ap":
-            for group in _group_by_ap(results, current_bssid, inv):
+            groups = _group_by_ap(results, current_bssid, inv)
+            flat_rows = [r for g in groups for r in g.rows]
+            keys_iter = iter(_scan_row_keys(flat_rows))
+            for group in groups:
                 lines.append(_group_header(group, inv))
                 y_map.append(None)
                 for r in group.rows:
-                    _append_row(r)
+                    _append_row(r, next(keys_iter))
         else:
             cur = (current_bssid or "").lower()
             current_rows = [r for r in results if r.bssid and r.bssid.lower() == cur]
@@ -250,8 +252,9 @@ class ScanPanel(BaseListPanel):
                 key=lambda r: r.rssi_dbm if r.rssi_dbm is not None else -200,
                 reverse=True,
             )
-            for r in current_rows + other_rows:
-                _append_row(r)
+            ordered = current_rows + other_rows
+            for r, key in zip(ordered, _scan_row_keys(ordered)):
+                _append_row(r, key)
         self.query_one("#scan-body", Static).update(Group(*lines))
         self._set_y_map(y_map)
         self.scroll_selection_into_view(selected_key)
@@ -722,16 +725,44 @@ class GroupedFooter(Static):
             ],
         ]
 
-        # Adapt spacing on narrow terminals (<134 cols — full EN Wi-Fi footer
-        # is 132 cells including padding, ZH is 128) so the right-hand Info
-        # group (`m Events`, `k Companion`, `? Help`, `b Basics`) stays visible.
+        # Adapt spacing on narrow terminals:
+        #   - full (>= 134 cols): padded key badges + full labels
+        #   - compact (100..133 cols): tight badges + full labels
+        #   - ultra (< 100 cols, e.g. 80x24): concise labels so right-hand
+        #     `m Events`, `k`, `? Help`, `b` never clip off the viewport.
         width = getattr(self.size, "width", 0) or getattr(
             getattr(self.app, "size", None), "width", 160
         )
+        ultra = 0 < width < 100
         compact = 0 < width < 134
+        out = Text(no_wrap=True, overflow="crop")
+        if ultra:
+            ultra_scan: list[tuple[str, str]] = [("r", "")]
+            if view_mode in ("wifi", "ble", "mdns"):
+                ultra_scan.append(("s", ""))
+            ultra_scan.append(("n", f"→{next_view}"))
+            ultra_scan.append(("z", ""))
+            if view_mode == "wifi":
+                ultra_scan.append(("c", ""))
+            ultra_groups: list[list[tuple[str, str]]] = [
+                [("q", t("Quit")), ("p", t("Pause"))],
+                ultra_scan,
+                [("m", t("Events")), ("k", ""), ("?", t("Help")), ("b", "")],
+            ]
+            for group_idx, group in enumerate(ultra_groups):
+                if group_idx > 0:
+                    out.append(" │ ", style="dim")
+                for binding_idx, (key, desc) in enumerate(group):
+                    if binding_idx > 0:
+                        out.append(" ")
+                    out.append(key, style="reverse bold")
+                    if desc:
+                        out.append(f" {desc}" if not desc.startswith("→") else desc)
+            self.update(out)
+            return
+
         sep = " │ " if compact else "  │  "
         gap = " " if compact else "  "
-        out = Text()
         for group_idx, group in enumerate(groups):
             if group_idx > 0:
                 out.append(sep, style="dim")
