@@ -136,10 +136,28 @@ def _companion_pair(argv: list[str]) -> None:
     print(t("Saved to {path} (git-ignored — keep it secret).", path=path))
 
 
+def _load_state_or_exit(cstate, *, json_mode: bool):
+    """Load companion state for read/mutating commands, exiting 1 cleanly on
+    corrupt JSON instead of raising a raw traceback."""
+    try:
+        return cstate.load_state()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        _emit_cli_error(
+            t(
+                "Corrupt companion state ({err}). Run `diting companion unpair` "
+                "or `diting companion pair` to reset.",
+                err=str(exc),
+            ),
+            json_mode=json_mode,
+            code=1,
+        )
+        sys.exit(1)
+
+
 def _companion_status(*, json_mode: bool = False) -> None:
     from ..companion import state as cstate
 
-    st = cstate.load_state()
+    st = _load_state_or_exit(cstate, json_mode=json_mode)
     if json_mode:
         if st is None:
             print(json.dumps({"paired": False}, ensure_ascii=False))
@@ -210,7 +228,7 @@ def _companion_camera(argv: list[str]) -> None:
         )
         sys.exit(2)
 
-    st = cstate.load_state()
+    st = _load_state_or_exit(cstate, json_mode=json_mode)
     if st is None:
         if action == "status":
             if json_mode:

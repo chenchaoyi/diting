@@ -486,7 +486,10 @@ class LatencyPoller:
         else:
             new_wan = self._dns_resolver(self._gateway_ip)
         if prev_wan is not None and new_wan != prev_wan:
-            self._history["wan"].clear()
+            # Rebind to a fresh deque rather than mutating in place so a
+            # concurrent aggregate("wan") on the event-loop thread never hits
+            # RuntimeError: deque mutated during iteration.
+            self._history["wan"] = deque()
         self._wan_ip = new_wan
         self._last_dns_refresh = self._clock()
         self._refresh_wan_skipped_reason(addresses=addresses)

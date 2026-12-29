@@ -193,6 +193,30 @@ def _is_apple_find_my_separated(mhex: str) -> bool:
     return found_separated
 
 
+def _is_apple_find_my_airpods(mhex: str) -> bool:
+    """True when Apple Continuity 0x12 payload's status byte marks AirPods (kind 3)."""
+    if not mhex or not mhex.startswith("4c00"):
+        return False
+    try:
+        raw = bytes.fromhex(mhex)
+    except ValueError:
+        return False
+    if len(raw) < 4:
+        return False
+    pos = 2
+    while pos + 1 < len(raw):
+        st = raw[pos]
+        ln = raw[pos + 1]
+        if st == 0x12 and ln >= 21 and pos + 2 < len(raw):
+            if ((raw[pos + 2] >> 4) & 0x03) == 3:
+                return True
+        next_pos = pos + 2 + ln
+        if next_pos > len(raw):
+            break
+        pos = next_pos
+    return False
+
+
 def _has_google_fmdn_service_data(device: BLEDevice) -> bool:
     """True when ``FEAA`` service data carries a Google FMDN frame (0x40/0x41)."""
     for raw_u, hex_val in (device.service_data or ()):
@@ -924,32 +948,35 @@ def assess_ble_surveillance(device: BLEDevice) -> BleSurveillanceFinding | None:
     dev_type_low = dev_type.lower()
     dev_class_low = (device.device_class or "").strip().lower()
     dev_name_low = (device.name or "").strip().lower()
+    mhex = (device.manufacturer_hex or "").replace(" ", "").lower()
     is_non_tracker_apple = (
         dev_class_low == "audio"
+        or _is_apple_find_my_airpods(mhex)
         or any(
             tok in dev_type_low or tok in dev_class_low or tok in dev_name_low
             for tok in _NON_TRACKER_APPLE_TOKENS
         )
     )
 
-    if dev_type_low and any(
-        tok in dev_type_low
-        for tok in (
-            "airtag",
-            "find my tracker",
-            "smarttag",
-            "tile",
-            "chipolo",
-            "fmdn",
-            "tracker",
+    _apple_tracker_match = bool(
+        dev_type_low
+        and any(tok in dev_type_low for tok in ("airtag", "find my tracker"))
+    )
+    _other_tracker_match = bool(
+        dev_type_low
+        and any(
+            tok in dev_type_low
+            for tok in ("smarttag", "tile", "chipolo", "fmdn", "tracker")
         )
+    )
+    if (_apple_tracker_match and not is_non_tracker_apple) or (
+        _other_tracker_match and not _apple_tracker_match
     ):
         category = "tracker"
         confidence = "high"
         inferred_label = dev_type
         reasons.append(f"BLE tracker signature ({dev_type})")
 
-    mhex = (device.manufacturer_hex or "").replace(" ", "").lower()
     if not is_non_tracker_apple and _is_apple_find_my_separated(mhex):
         category = "tracker"
         confidence = "high"
