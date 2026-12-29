@@ -286,11 +286,56 @@ func runScanAndDumpJSON() -> Never {
     runScanViaLaunchOuter()
 }
 
+/// Sweep orphaned helper temp files older than `maxAge` seconds from previous
+/// hard-killed runs. Best-effort; ignores all filesystem errors.
+func sweepStaleHelperTempFiles(prefixes: [String], maxAge: TimeInterval = 300) {
+    let tmpDir = NSTemporaryDirectory()
+    let fm = FileManager.default
+    guard let entries = try? fm.contentsOfDirectory(atPath: tmpDir) else { return }
+    let cutoff = Date().addingTimeInterval(-maxAge)
+    for name in entries where prefixes.contains(where: { name.hasPrefix($0) }) {
+        let full = (tmpDir as NSString).appendingPathComponent(name)
+        if let attrs = try? fm.attributesOfItem(atPath: full),
+           let mtime = attrs[.modificationDate] as? Date,
+           mtime < cutoff {
+            try? fm.removeItem(atPath: full)
+        }
+    }
+}
+
+/// Run a `/usr/bin/open -W ...` launch task while trapping SIGTERM so a parent
+/// timeout terminates `/usr/bin/open` and unlinks temporary handoff files
+/// before exiting 143.
+func runLaunchTaskWithSignalCleanup(_ task: Process, cleanupPaths: [String]) throws {
+    signal(SIGTERM, SIG_IGN)
+    let termSource = DispatchSource.makeSignalSource(
+        signal: SIGTERM,
+        queue: .global(qos: .userInitiated)
+    )
+    termSource.setEventHandler {
+        if task.isRunning {
+            task.terminate()
+        }
+        for path in cleanupPaths {
+            try? FileManager.default.removeItem(atPath: path)
+        }
+        _exit(143)
+    }
+    termSource.resume()
+    defer {
+        termSource.cancel()
+        signal(SIGTERM, SIG_DFL)
+    }
+    try task.run()
+    task.waitUntilExit()
+}
+
 /// Outer half: spawns the bundle via `open` so the inner half runs
 /// LaunchServices-attributed. Reads the inner's JSON output back from
 /// a temp file, writes it to our own stdout, exits. Python sees this
 /// process as the one it subprocess'd — no protocol change required.
 private func runScanViaLaunchOuter() -> Never {
+    sweepStaleHelperTempFiles(prefixes: ["diting-scan-", "diting-conn-", "diting-assoc-"])
     let outPath = NSTemporaryDirectory() + "diting-scan-\(UUID().uuidString).json"
     let bundlePath = Bundle.main.bundlePath
 
@@ -306,11 +351,11 @@ private func runScanViaLaunchOuter() -> Never {
         "--args", "scan",                      // pass through scan arg
     ]
     do {
-        try task.run()
+        try runLaunchTaskWithSignalCleanup(task, cleanupPaths: [outPath])
     } catch {
+        try? FileManager.default.removeItem(atPath: outPath)
         emitError("scan-via-launch spawn failed: \(error.localizedDescription)")
     }
-    task.waitUntilExit()
 
     guard let data = try? Data(contentsOf: URL(fileURLWithPath: outPath)) else {
         emitError("scan-via-launch produced no output at \(outPath)")
@@ -451,6 +496,7 @@ func runConnectionAndDumpJSON() -> Never {
 }
 
 private func runConnectionViaLaunchOuter() -> Never {
+    sweepStaleHelperTempFiles(prefixes: ["diting-scan-", "diting-conn-", "diting-assoc-"])
     let outPath = NSTemporaryDirectory() + "diting-conn-\(UUID().uuidString).json"
     let bundlePath = Bundle.main.bundlePath
 
@@ -466,11 +512,11 @@ private func runConnectionViaLaunchOuter() -> Never {
         "--args", "connection",
     ]
     do {
-        try task.run()
+        try runLaunchTaskWithSignalCleanup(task, cleanupPaths: [outPath])
     } catch {
+        try? FileManager.default.removeItem(atPath: outPath)
         emitError("connection-via-launch spawn failed: \(error.localizedDescription)")
     }
-    task.waitUntilExit()
 
     guard let data = try? Data(contentsOf: URL(fileURLWithPath: outPath)) else {
         emitError("connection-via-launch produced no output at \(outPath)")

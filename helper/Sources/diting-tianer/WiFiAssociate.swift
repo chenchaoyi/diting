@@ -125,6 +125,7 @@ private func runAssociateOuter(args: [String]) -> Never {
         stdinData.resetBytes(in: 0..<stdinData.count)
     }
 
+    sweepStaleHelperTempFiles(prefixes: ["diting-scan-", "diting-conn-", "diting-assoc-"])
     let outPath = NSTemporaryDirectory() + "diting-assoc-out-\(UUID().uuidString).json"
     let bundlePath = Bundle.main.bundlePath
     let task = Process()
@@ -169,17 +170,18 @@ private func runAssociateOuter(args: [String]) -> Never {
     }
     taskArgs += ["--args", "associate"]
     task.arguments = taskArgs
+    var cleanupPaths = [outPath]
+    if let pwf = pwFile { cleanupPaths.append(pwf) }
     do {
-        try task.run()
+        try runLaunchTaskWithSignalCleanup(task, cleanupPaths: cleanupPaths)
     } catch {
-        if let pwf = pwFile { try? FileManager.default.removeItem(atPath: pwf) }
+        for path in cleanupPaths { try? FileManager.default.removeItem(atPath: path) }
         emitAssociateOuterError(
             message: "associate-via-launch spawn failed: \(error.localizedDescription)",
             code: "unknown",
             exitCode: 2
         )
     }
-    task.waitUntilExit()
     if let pwf = pwFile { try? FileManager.default.removeItem(atPath: pwf) }
 
     if let data = try? Data(contentsOf: URL(fileURLWithPath: outPath)) {

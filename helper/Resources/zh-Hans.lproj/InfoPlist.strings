@@ -16,3 +16,4 @@
 "NSLocationUsageDescription" = "diting 读取附近 Wi-Fi 网络的 SSID 和 BSSID，用于识别 AP 与漫游事件。位置数据不会离开你的电脑。";
 "NSLocationWhenInUseUsageDescription" = "diting 读取附近 Wi-Fi 网络的 SSID 和 BSSID，用于识别 AP 与漫游事件。位置数据不会离开你的电脑。";
 "NSBluetoothAlwaysUsageDescription" = "diting 扫描附近 BLE 广播，TUI 才能显示周围的设备。";
+"NSCameraUsageDescription" = "diting 仅在你从配对手机启动远程摄像头会话时拍摄这台 Mac 的画面。拍摄期间硬件指示灯保持常亮，画面全程端到端加密。";

@@ -28,6 +28,7 @@ import functools
 import json
 import os
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -36,6 +37,7 @@ from pathlib import Path
 
 _ORIG_SUBPROCESS_RUN = subprocess.run
 
+from . import i18n
 from .backend import AssociateResult
 from .models import ScanResult, normalize_bssid
 from .sanitize import sanitize_text
@@ -194,6 +196,67 @@ def _helper_argv(binary: str, *args: str) -> list[str]:
     return [binary, *args]
 
 
+def _run_helper_subprocess(
+    argv: list[str],
+    *,
+    timeout: float,
+    stdin_bytes: bytes | None = None,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run a helper command in its own POSIX process group so timeouts send
+    SIGTERM -> grace -> SIGKILL to the full group (letting outer Swift
+    wrappers trap SIGTERM and clean up `/usr/bin/open` + temp handoff files).
+
+    When `subprocess.run` has been monkeypatched by unit tests, delegate to
+    `subprocess.run` so existing boundary mocks work transparently.
+    """
+    if subprocess.run is not _ORIG_SUBPROCESS_RUN:
+        kwargs: dict = {
+            "capture_output": True,
+            "timeout": timeout,
+            "check": False,
+        }
+        if stdin_bytes is not None:
+            kwargs["input"] = stdin_bytes
+        if env is not None:
+            kwargs["env"] = env
+        return subprocess.run(argv, **kwargs)
+
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        start_new_session=True,
+    )
+    try:
+        stdout_b, stderr_b = proc.communicate(input=stdin_bytes, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except OSError:
+            proc.terminate()
+        try:
+            proc.communicate(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            try:
+                proc.communicate(timeout=1.0)
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+    return subprocess.CompletedProcess(
+        argv,
+        proc.returncode if proc.returncode is not None else 1,
+        stdout_b or b"",
+        stderr_b or b"",
+    )
+
+
 def scan_with_error(
     binary: str, timeout: float = 12.0
 ) -> tuple[list[ScanResult], dict, str | None]:
@@ -205,11 +268,9 @@ def scan_with_error(
     emits malformed JSON.
     """
     try:
-        proc = subprocess.run(
+        proc = _run_helper_subprocess(
             _helper_argv(binary, "scan"),
-            capture_output=True,
             timeout=timeout,
-            check=False,
         )
     except subprocess.TimeoutExpired:
         return [], {}, f"diting-tianer scan timed out after {timeout:.0f}s"
@@ -309,11 +370,9 @@ def connection_identity(binary: str, timeout: float = 6.0) -> dict:
     Returns `{}` gracefully on older helpers (exit 64), timeout, or errors.
     """
     try:
-        proc = subprocess.run(
+        proc = _run_helper_subprocess(
             _helper_argv(binary, "connection"),
-            capture_output=True,
             timeout=timeout,
-            check=False,
         )
     except (subprocess.TimeoutExpired, OSError):
         return {}
@@ -869,13 +928,14 @@ def associate(
     argv = _helper_argv(binary, "associate", "--ssid", ssid)
     if bssid:
         argv += ["--bssid", bssid]
+    env = dict(os.environ)
+    env["DITING_LANG"] = i18n.get_lang()
     try:
-        proc = subprocess.run(
+        proc = _run_helper_subprocess(
             argv,
-            input=b"",
-            capture_output=True,
             timeout=timeout,
-            check=False,
+            stdin_bytes=b"",
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return AssociateResult(
