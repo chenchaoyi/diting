@@ -399,6 +399,10 @@ trap cleanup EXIT
 # the one macOS itself uses to pick the TCC prompt's lproj. Falling
 # open to `en` keeps the install path safe when `defaults` errors.
 detect_locale() {
+  case "${DITING_LANG:-}" in
+    zh|zh-*|zh_*) echo "zh"; return 0 ;;
+    en|en-*|en_*) echo "en"; return 0 ;;
+  esac
   local pref=""
   pref="$(defaults read -g AppleLanguages 2>/dev/null \
     | tr -d '(),"' \
@@ -526,6 +530,8 @@ resolve_latest_version() {
     case "$final" in
       */tag/*)
         v="${final##*/tag/}"
+        v="${v%%\?*}"
+        v="${v%%#*}"
         # Version-shape gate: optional `v` + leading digit. Rejects a
         # proxy that 200s a landing page at some non-release URL.
         case "$v" in

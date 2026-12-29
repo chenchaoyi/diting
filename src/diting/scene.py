@@ -24,6 +24,8 @@ import os
 import sys
 from typing import Any
 
+from .i18n import t
+
 HOME = "home"
 OFFICE = "office"
 PUBLIC = "public"
@@ -232,7 +234,7 @@ def classify_environment(
     Public scene stays opt-in via ``--scene public``.
     """
     if security and "enterprise" in security.lower():
-        return OFFICE, f"{security} auth"
+        return OFFICE, t("{security} auth", security=security)
     if visible_bssid_count >= _OFFICE_BSSID_THRESHOLD:
-        return OFFICE, f"{visible_bssid_count} BSSIDs visible"
-    return HOME, "no enterprise auth, sparse BSSID surface"
+        return OFFICE, t("{count} BSSIDs visible", count=visible_bssid_count)
+    return HOME, t("no enterprise auth, sparse BSSID surface")

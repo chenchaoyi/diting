@@ -95,6 +95,19 @@ def _companion_relay_url(argv: list[str]) -> str:
     return companion.DEFAULT_RELAY_URL
 
 
+def _load_existing_state_best_effort(cstate):
+    """Load existing companion state, tolerating corrupt JSON so ``pair`` and
+    ``unpair`` can always recover instead of crashing."""
+    try:
+        return cstate.load_state()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print(
+            t("warning: ignoring corrupt companion state ({err})", err=str(exc)),
+            file=sys.stderr,
+        )
+        return None
+
+
 def _companion_pair(argv: list[str]) -> None:
     from ..companion import runtime as cruntime
     from ..companion import state as cstate
@@ -109,7 +122,7 @@ def _companion_pair(argv: list[str]) -> None:
     except ProtocolError as exc:
         print(t("companion pair: {msg}", msg=str(exc)) + "\n", file=sys.stderr)
         sys.exit(2)
-    existing = cstate.load_state()
+    existing = _load_existing_state_best_effort(cstate)
     if existing is not None:
         cruntime.delete_remote_channel(existing)
     path = st.save()
@@ -158,7 +171,7 @@ def _companion_unpair() -> None:
     from ..companion import runtime as cruntime
     from ..companion import state as cstate
 
-    existing = cstate.load_state()
+    existing = _load_existing_state_best_effort(cstate)
     if existing is not None:
         cruntime.delete_remote_channel(existing)
     if cstate.clear_state():
@@ -199,11 +212,18 @@ def _companion_camera(argv: list[str]) -> None:
 
     st = cstate.load_state()
     if st is None:
-        if json_mode:
-            print(json.dumps({"paired": False, "camera_enabled": False}))
-        else:
-            print(t("Not paired. Run `diting companion pair` first."))
-        return
+        if action == "status":
+            if json_mode:
+                print(json.dumps({"paired": False, "camera_enabled": False}))
+            else:
+                print(t("Not paired. Run `diting companion pair` first."))
+            return
+        _emit_cli_error(
+            t("Not paired. Run `diting companion pair` first."),
+            json_mode=json_mode,
+            code=1,
+        )
+        sys.exit(1)
     if action == "status":
         if json_mode:
             print(json.dumps({"paired": True, "camera_enabled": bool(st.camera_enabled)}))
@@ -255,6 +275,24 @@ def _companion_camera(argv: list[str]) -> None:
             t(
                 "The installed helper is out of date (no camera support). "
                 "Rebuild it with `make helper` (or reinstall diting), then retry."
+            ),
+            json_mode=json_mode,
+            code=1,
+        )
+        sys.exit(1)
+    if status == "not_paired":
+        _emit_cli_error(
+            t("Not paired. Run `diting companion pair` first."),
+            json_mode=json_mode,
+            code=1,
+        )
+        sys.exit(1)
+    if status == "error":
+        _emit_cli_error(
+            t(
+                "Camera test capture failed ({status}). Check that the camera "
+                "is available and not blocked by another app, then retry.",
+                status=status,
             ),
             json_mode=json_mode,
             code=1,

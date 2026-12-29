@@ -1416,6 +1416,12 @@ _ZH: dict[str, str] = {
         "自动识别场景：{scene}（{reason}）",
     "pinned scene: {scene} (matched {key} in scenes.yaml)":
         "锁定场景：{scene}（scenes.yaml 命中 {key}）",
+    "gateway MAC {mac}": "网关 MAC {mac}",
+    "{security} auth": "{security} 认证",
+    "{count} BSSIDs visible": "可见 {count} 个 BSSID",
+    "no enterprise auth, sparse BSSID surface": "无企业认证，周边 BSSID 稀疏",
+    "on": "开",
+    "off": "关",
     "Per-AP σ baseline": "各 AP 环境稳定度",
     "σ = RSSI stddev; current σ > baseline ×{ratio} (≥{floor} dB) fires [STIR]":
         "σ 是 RSSI 标准差；当前 σ 超过基线 ×{ratio}（且 ≥{floor} dB）时报告 [扰动]",
@@ -1472,6 +1478,7 @@ _ZH: dict[str, str] = {
     "Unpaired.": "已解除配对。",
     "Not paired; nothing to remove.": "未配对；无需移除。",
     "companion: on": "companion：开",
+    "companion: unpaired": "companion：已解绑",
     "companion: {n} queued": "companion：{n} 待发",
     "companion: {d} dropped": "companion：丢弃 {d}",
     "companion: {n} queued, {d} dropped": "companion：{n} 待发，丢弃 {d}",
@@ -1520,9 +1527,16 @@ _ZH: dict[str, str] = {
         "未找到 helper——请先安装 diting-tianer.app。",
     "Testing camera access (a permission prompt may appear)…":
         "正在测试摄像头访问（可能会弹出权限提示）…",
+    "warning: ignoring corrupt companion state ({err})":
+        "警告：忽略损坏的 companion 状态文件（{err}）",
     "Camera access {status}. Grant it in System Settings → "
     "Privacy & Security → Camera, then retry.":
         "摄像头访问{status}。请在「系统设置 → 隐私与安全性 → 摄像头」中授权后重试。",
+    "Camera test capture failed ({status}). Check that the camera "
+    "is available and not blocked by another app, then retry.":
+        "摄像头测试采集失败（{status}）。请确认摄像头可用且未被其他应用占用，然后重试。",
+    "capture start: output path is a directory: {path}":
+        "capture start：输出路径是一个目录：{path}",
     "The installed helper is out of date (no camera support). "
     "Rebuild it with `make helper` (or reinstall diting), then retry.":
         "已安装的 helper 版本过旧（不支持摄像头）。请用 `make helper` 重建"

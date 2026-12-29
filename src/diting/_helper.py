@@ -747,26 +747,28 @@ def _help_mentions(binary: str, token: str) -> bool:
     if subprocess.run is _ORIG_SUBPROCESS_RUN:
         try:
             st = os.stat(binary)
-            if os.path.isfile(binary):
-                cache_key = (binary, st.st_mtime_ns, st.st_size)
-                cached = _HELP_BLOB_CACHE.get(cache_key)
-                if cached is not None:
-                    return token.encode() in cached
-                try:
-                    proc = subprocess.run(
-                        [binary, "--help"], capture_output=True, timeout=5, check=False
-                    )
-                except (subprocess.TimeoutExpired, OSError):
-                    # Do not cache transient timeouts/errors.
-                    return False
-                blob = (proc.stdout or b"") + (proc.stderr or b"")
-                if blob:
-                    if len(_HELP_BLOB_CACHE) >= 16:
-                        _HELP_BLOB_CACHE.clear()
-                    _HELP_BLOB_CACHE[cache_key] = blob
-                return token.encode() in blob
+        except FileNotFoundError:
+            return False
         except OSError:
-            pass
+            st = None
+        if st is not None and os.path.isfile(binary):
+            cache_key = (binary, st.st_mtime_ns, st.st_size)
+            cached = _HELP_BLOB_CACHE.get(cache_key)
+            if cached is not None:
+                return token.encode() in cached
+            try:
+                proc = subprocess.run(
+                    [binary, "--help"], capture_output=True, timeout=5, check=False
+                )
+            except (subprocess.TimeoutExpired, OSError):
+                # Do not cache transient timeouts/errors.
+                return False
+            blob = (proc.stdout or b"") + (proc.stderr or b"")
+            if blob:
+                if len(_HELP_BLOB_CACHE) >= 16:
+                    _HELP_BLOB_CACHE.clear()
+                _HELP_BLOB_CACHE[cache_key] = blob
+            return token.encode() in blob
     try:
         proc = subprocess.run(
             [binary, "--help"], capture_output=True, timeout=5, check=False

@@ -392,7 +392,7 @@ def _ensure_helper_ready() -> str | None:
     and BLE pollers, or ``None`` when no helper could be resolved
     (the TUI then runs with redacted scan rows / disabled BLE view).
     """
-    from .. import _helper
+    from .. import _helper, permission
 
     binary = _helper.find_helper()
     if binary is None:
@@ -436,17 +436,31 @@ def _ensure_helper_ready() -> str | None:
             ))
         print()
 
-    # Probe BOTH grants up front rather than letting the user discover
-    # mid-session that the BLE view is dead. Each probe is independent
-    # — granting one without the other is a real (and historically
-    # common) state, so we report them per-permission rather than as
-    # a single boolean.
+    # Probe BOTH grants up front using read-only TCC status subcommands when
+    # the helper supports them (falling back to the legacy functional probes
+    # only on older helpers). Using read-only probes avoids stalling startup
+    # when the Bluetooth radio is powered off or zero APs are nearby, and
+    # prevents stacking extra TCC prompts on top of the helper bundle GUI.
     #
     # The probes are wrapped in a startup splash so the multi-second
-    # CoreWLAN + CoreBluetooth blocking work is *legible* to the user
-    # rather than reading as a frozen terminal. The splash adds no
-    # measurable latency vs the bare probes; see `splash.py`.
+    # blocking work is *legible* to the user rather than reading as a frozen
+    # terminal. The splash adds no measurable latency vs the bare probes;
+    # see `splash.py`.
     from .. import splash as _splash
+    caps = permission.detect_caps(binary)
+
+    def _location_granted() -> bool:
+        if caps["location_status"]:
+            return permission.is_authorized(_helper.location_status(binary))
+        return _helper.has_permission(binary)
+
+    def _bluetooth_granted() -> bool:
+        if caps["bluetooth_auth"]:
+            return permission.is_authorized(
+                _helper.bluetooth_authorization_status(binary)
+            )
+        return _helper.has_bluetooth_permission(binary)
+
     helper_label = t("helper located")
     location_label = t("checking Location Services")
     bluetooth_label = t("checking Bluetooth")
@@ -458,8 +472,8 @@ def _ensure_helper_ready() -> str | None:
         # rows to render instead of two, and confirms to the user
         # that the helper-locate phase already completed.
         (helper_label, lambda: True),
-        (location_label, lambda: _helper.has_permission(binary)),
-        (bluetooth_label, lambda: _helper.has_bluetooth_permission(binary)),
+        (location_label, _location_granted),
+        (bluetooth_label, _bluetooth_granted),
     ]
     probe_results = _splash.run_with_splash(steps)
     location_ok = probe_results[1]
@@ -545,8 +559,8 @@ def _ensure_helper_ready() -> str | None:
         while waited < timeout:
             time.sleep(interval)
             waited += interval
-            location_ok = _helper.has_permission(binary)
-            bluetooth_ok = _helper.has_bluetooth_permission(binary)
+            location_ok = _location_granted()
+            bluetooth_ok = _bluetooth_granted()
             # Update a clean per-permission line as each Allow lands — no
             # accumulating dots, only the permissions we're actually waiting on.
             current = (location_ok, bluetooth_ok)

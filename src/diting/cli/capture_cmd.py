@@ -45,7 +45,7 @@ def _reject_unknown(rest: list[str], *, action: str, json_mode: bool) -> None:
 def _run_capture(argv: list[str], *, scene: str | None = None) -> None:
     """`diting capture {start|list|status|stop|tail}` — manage detached
     capture sessions backed by the CaptureEngine."""
-    if not argv or argv[0] in ("-h", "--help"):
+    if not argv or "-h" in argv or "--help" in argv:
         print(_render_help("capture"), end="")
         return
     from ..sessions import SessionStore, SessionError
@@ -91,7 +91,15 @@ def _run_capture(argv: list[str], *, scene: str | None = None) -> None:
                 )
                 sys.exit(2)
         if out is not None:
-            out_parent = Path(out).expanduser().parent
+            out_path = Path(out).expanduser()
+            if out_path.is_dir():
+                _emit_cli_error(
+                    t("capture start: output path is a directory: {path}", path=str(out_path)),
+                    json_mode=json_mode,
+                    code=2,
+                )
+                sys.exit(2)
+            out_parent = out_path.parent
             if not out_parent.is_dir():
                 _emit_cli_error(
                     t("capture start: output directory does not exist: {path}", path=str(out_parent)),
@@ -239,7 +247,11 @@ def _run_capture(argv: list[str], *, scene: str | None = None) -> None:
                 )
                 sys.exit(2)
         try:
-            lines = store.tail_lines(name, n)
+            if follow:
+                lines, start_pos, start_inode = store.tail_lines_with_cursor(name, n)
+            else:
+                lines = store.tail_lines(name, n)
+                start_pos, start_inode = None, None
         except SessionError as exc:
             _emit_cli_error(
                 str(exc) if json_mode else t("capture: {msg}", msg=str(exc)),
@@ -250,7 +262,12 @@ def _run_capture(argv: list[str], *, scene: str | None = None) -> None:
         for ln in lines:
             print(ln)
         if follow:
-            _follow_capture(store, name)
+            _follow_capture(
+                store,
+                name,
+                start_pos=start_pos,
+                start_inode=start_inode,
+            )
         return
 
     _emit_cli_error(
@@ -263,7 +280,13 @@ def _run_capture(argv: list[str], *, scene: str | None = None) -> None:
 
 
 
-def _follow_capture(store, name: str) -> None:
+def _follow_capture(
+    store,
+    name: str,
+    *,
+    start_pos: int | None = None,
+    start_inode: int | None = None,
+) -> None:
     """Poll the session's capture file and print newly-appended lines until
     interrupted (the `-f` follow path). Recovers cleanly across log rotation
     (truncation or inode replacement) and never splits multi-byte UTF-8."""
@@ -271,13 +294,17 @@ def _follow_capture(store, name: str) -> None:
     if rec is None:
         return
     path = Path(rec["capture_path"])
-    try:
-        st0 = path.stat()
-        pos = st0.st_size
-        inode: int | None = st0.st_ino
-    except OSError:
-        pos = 0
-        inode = None
+    if start_pos is not None:
+        pos = start_pos
+        inode: int | None = start_inode
+    else:
+        try:
+            st0 = path.stat()
+            pos = st0.st_size
+            inode = st0.st_ino
+        except OSError:
+            pos = 0
+            inode = None
     try:
         while True:
             try:

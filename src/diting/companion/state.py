@@ -177,6 +177,8 @@ def load_state(path: Path | None = None) -> PairingState | None:
     if not path.exists():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("companion state must be a JSON object")
     channel = data["channel"]
     json_seq = int(data.get("last_seq", 0))
     cursor_seq = _read_seq_cursor(seq_path_for(path), channel)

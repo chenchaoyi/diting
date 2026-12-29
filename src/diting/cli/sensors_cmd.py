@@ -489,28 +489,20 @@ def _print_scan_human(result: dict, *, chrome) -> None:
 
 # ---------- stream (headless JSONL) ----------
 
-async def _run_stream(
+def _parse_stream_args(
     args: list[str],
     *,
-    scene_source: str = "default",
-    ble_presence_gate_s: float = 5.0,
-    lan_active_probe: bool = False,
-    lan_upnp_fetch: bool = True,
     notify_default: bool = False,
-) -> None:
-    """Long-running headless event stream, driven by `CaptureEngine`.
+) -> dict | None:
+    """Validate ``diting stream`` flags up front before scene/sensor startup.
 
-    Emits canonical event-log JSONL to stdout (or ``--out path.jsonl``).
-    ``--sensors`` selects which sensors the engine drives (default
-    ``wifi,latency,rf``); ``--duration D`` bounds the run; ``--notify``
-    raises macOS alerts. ``scene_source`` / the scene-derived gate + LAN
-    knobs are threaded from ``main()`` so the engine wires the same
-    sensitivity the TUI would.
+    Returns ``None`` after printing help on ``-h``/``--help``, exits 2 on usage
+    errors, or returns a parsed option dict for ``_run_stream()``.
     """
     rest = list(args)
     if "--help" in rest or "-h" in rest:
         print(_render_help("stream"), end="")
-        return
+        return None
     notify = notify_default or ("--notify" in rest)
     rest = [a for a in rest if a != "--notify"]
     out_present, out_path = _pop_arg_value(rest, "--out")
@@ -550,6 +542,48 @@ async def _run_stream(
         print(t("diting {cmd}: unknown option {opt!r}", cmd="stream", opt=rest[0]), file=sys.stderr)
         sys.exit(2)
     sensors = _parse_sensors(sensors_raw)
+    return {
+        "notify": notify,
+        "out_path": out_path,
+        "gateway_override": gateway_override,
+        "wan_override": wan_override,
+        "duration_s": duration_s,
+        "sensors": sensors,
+    }
+
+
+async def _run_stream(
+    args: list[str],
+    *,
+    scene_source: str = "default",
+    ble_presence_gate_s: float = 5.0,
+    lan_active_probe: bool = False,
+    lan_upnp_fetch: bool = True,
+    notify_default: bool = False,
+    _parsed: dict | None = None,
+) -> None:
+    """Long-running headless event stream, driven by `CaptureEngine`.
+
+    Emits canonical event-log JSONL to stdout (or ``--out path.jsonl``).
+    ``--sensors`` selects which sensors the engine drives (default
+    ``wifi,latency,rf``); ``--duration D`` bounds the run; ``--notify``
+    raises macOS alerts. ``scene_source`` / the scene-derived gate + LAN
+    knobs are threaded from ``main()`` so the engine wires the same
+    sensitivity the TUI would.
+    """
+    parsed = (
+        _parsed
+        if _parsed is not None
+        else _parse_stream_args(args, notify_default=notify_default)
+    )
+    if parsed is None:
+        return
+    notify = parsed["notify"]
+    out_path = parsed["out_path"]
+    gateway_override = parsed["gateway_override"]
+    wan_override = parsed["wan_override"]
+    duration_s = parsed["duration_s"]
+    sensors = parsed["sensors"]
 
     from ..capture import CaptureEngine
 

@@ -38,10 +38,14 @@ def test_frozen_cmd_collects_pynacl_and_cffi_backend():
 def test_frozen_cmd_keeps_core_collects():
     """A weak smoke that the rest of the lazy/data-file collection is intact
     (so this guard fails loudly if the command is gutted)."""
-    pairs = set(zip(_cmd(), _cmd()[1:]))
+    cmd = _cmd()
+    pairs = set(zip(cmd, cmd[1:]))
     for pkg in (
-        "pyobjc_core",
-        "pyobjc_framework_CoreWLAN",
+        "objc",
+        "Cocoa",
+        "Foundation",
+        "CoreWLAN",
+        "SystemConfiguration",
         "textual",
         "zeroconf",
         "yaml",
@@ -49,3 +53,18 @@ def test_frozen_cmd_keeps_core_collects():
     ):
         assert ("--collect-all", pkg) in pairs, pkg
     assert ("--collect-submodules", "diting") in pairs
+
+
+def test_frozen_cmd_collect_all_targets_are_importable_packages():
+    """Every `--collect-all` target must be a real importable Python package
+    (not a PyPI distribution name like `pyobjc_core`), otherwise PyInstaller
+    silently skips collecting it."""
+    cmd = _cmd()
+    targets = [
+        cmd[i + 1]
+        for i in range(len(cmd) - 1)
+        if cmd[i] == "--collect-all"
+    ]
+    assert targets
+    missing = [pkg for pkg in targets if importlib.util.find_spec(pkg) is None]
+    assert not missing, f"non-importable --collect-all targets: {missing}"
