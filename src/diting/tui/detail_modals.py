@@ -154,7 +154,7 @@ class BLEDetailScreen(ModalScreen):
             out.append("\n")
             self._section_decoded(out, decoded)
         if d.vendor_id is not None or d.manufacturer_hex or (
-            (d.type or d.device_class) and not d.service_data
+            (d.type or d.device_class) and not d.service_data and not d.services
         ):
             out.append("\n")
             self._section_manufacturer_data(out)

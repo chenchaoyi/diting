@@ -523,3 +523,10 @@ When active discovery is armed on `LANInventoryPoller`, the poller SHALL launch 
 #### Scenario: Windows host with NBNS name renders its NBNS name in the LAN table
 - **WHEN** a `LANHost` has `bonjour_name=None`, `hostname=None`, and `nbns_name="WORKSTATION-1"`
 - **THEN** `_lan_row_line()` and `LANDetailScreen` display `"WORKSTATION-1"` instead of `—`
+
+### Requirement: LANInventoryPoller SHALL classify the local Mac self host via hw.model when Bonjour is unavailable
+On macOS, when Bonjour has not supplied a model identifier for the local host (`is_self=True`), `LANInventoryPoller` SHALL fall back to a cached `sysctl -n hw.model` lookup so `this Mac` receives its `laptop` or `desktop` device class even on networks without mDNS.
+
+#### Scenario: Corporate network without mDNS still classifies this Mac
+- **WHEN** `LANInventoryPoller` builds the `self` host on macOS without Bonjour records
+- **THEN** `self` host carries `bonjour_model` from `hw.model` and resolves `device_class` (`laptop` or `desktop`)

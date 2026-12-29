@@ -1890,6 +1890,9 @@ def _ble_discriminator(d: BLEDevice) -> str | None:
         i = 2
         appleid_hash: str | None = None
         findmy_key: str | None = None
+        airplay_id: str | None = None
+        prox_id: str | None = None
+        proxpair_id: str | None = None
         while i + 1 < len(blob):
             st, ln = blob[i], blob[i + 1]
             start, end = i + 2, i + 2 + ln
@@ -1899,8 +1902,22 @@ def _ble_discriminator(d: BLEDevice) -> str | None:
                 appleid_hash = "appleid:" + blob[start + 2 : end].hex()
             elif st == 0x12 and ln >= 25:
                 findmy_key = "findmy:" + blob[start + 2 : start + 25].hex()
+            elif st == 0x09 and ln >= 6:
+                # AirPlay Target carries the device's IPv4 + rotating seed.
+                airplay_id = "airplay:" + blob[start:end].hex()
+            elif st == 0x16 and ln >= 6:
+                # Nearby Action / Apple Proximity carries an 8-byte auth token.
+                prox_id = "prox:" + blob[start:end].hex()
+            elif st == 0x07 and ln >= 12:
+                # Proximity Pairing carries model ID + encrypted per-device tail.
+                proxpair_id = (
+                    "proxpair:"
+                    + blob[start + 1 : start + 3].hex()
+                    + ":"
+                    + blob[start + 9 : end].hex()
+                )
             i = end
-        return findmy_key or appleid_hash
+        return findmy_key or airplay_id or prox_id or proxpair_id or appleid_hash
     return None
 
 
@@ -2141,6 +2158,16 @@ def merge_for_display(
     unmergeable: list[BLEDevice] = []
     for d in after_payload:
         if d.vendor_id is None and d.name is None:
+            unmergeable.append(d)
+            continue
+        # Short 2-byte nearby Find My status beacons (`4c001202....`) carry
+        # zero per-device identity; fuzzy-merging them by RSSI collapses
+        # dozens of unrelated people's Apple devices into one fake cluster.
+        if (
+            d.name is None
+            and d.type == "Find My target"
+            and _ble_discriminator(d) is None
+        ):
             unmergeable.append(d)
             continue
         if d.name is None:
