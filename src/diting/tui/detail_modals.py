@@ -115,6 +115,7 @@ class BLEDetailScreen(ModalScreen):
         new_device = self.app._ble_lookup(ident)
         if new_device is None:
             return
+        changed = new_device.identifier != self._device.identifier
         self._device = new_device
         self._history = list(self.app._ble_history.get(ident) or [])
         try:
@@ -123,10 +124,11 @@ class BLEDetailScreen(ModalScreen):
             return
         body.update(self._render_body())
         self._update_title()
-        try:
-            self.query_one("#ble-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
-        except Exception:
-            pass
+        if changed:
+            try:
+                self.query_one("#ble-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # Rendering
@@ -370,7 +372,7 @@ class BLEDetailScreen(ModalScreen):
         for proto, items in by_proto.items():
             out.append("  " + proto + "\n", style="bold")
             for leaf, value in items:
-                out.append("    " + pad_cells(leaf, 16), style="dim")
+                out.append("    " + pad_cells(leaf, 18) + "  ", style="dim")
                 out.append(str(value) + "\n", style="white")
 
     def _section_service_data(self, out: Text) -> None:
@@ -517,6 +519,7 @@ class WifiDetailScreen(ModalScreen):
         self._env_monitor = environment_monitor
         self._event_ring = event_ring
         self._latest_scan = latest_scan or []
+        self._last_synced_key: str | None = None
 
     def compose(self) -> ComposeResult:
         body = Static(self._render_body(), id="wifi-detail-content")
@@ -568,6 +571,16 @@ class WifiDetailScreen(ModalScreen):
         new_scan = self.app._wifi_lookup(key)
         if new_scan is None:
             return
+        prev_key = (
+            self._last_synced_key
+            if self._last_synced_key is not None
+            else (
+                (self._scan.bssid or "").lower().replace(":", "").replace("-", "")
+                or f"{self._scan.ssid or ''}#{self._scan.channel if self._scan.channel is not None else '?'}"
+            )
+        )
+        changed = key != prev_key
+        self._last_synced_key = key
         self._scan = new_scan
         self._conn = self.app._latest_connection
         self._latest_scan = list(getattr(self.app, "_cached_scan", ()) or ())
@@ -577,10 +590,11 @@ class WifiDetailScreen(ModalScreen):
             return
         body.update(self._render_body())
         self._update_title()
-        try:
-            self.query_one("#wifi-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
-        except Exception:
-            pass
+        if changed:
+            try:
+                self.query_one("#wifi-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
+            except Exception:
+                pass
         # Footer text depends on the inspected row's security type
         # (Enterprise rows get the "use the system Wi-Fi menu" hint
         # instead of "j to join"), so refresh it alongside the body.
@@ -1034,6 +1048,10 @@ class BonjourDetailScreen(ModalScreen):
         new_device = self.app._bonjour_lookup(key)
         if new_device is None:
             return
+        changed = (
+            (new_device.name, new_device.service_type)
+            != (self._device.name, self._device.service_type)
+        )
         self._device = new_device
         # Refresh the LAN cross-reference too — arrow-key navigation
         # walks the user to a different host's services, and the
@@ -1050,10 +1068,11 @@ class BonjourDetailScreen(ModalScreen):
             return
         body.update(self._render_body())
         self._update_title()
-        try:
-            self.query_one("#bonjour-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
-        except Exception:
-            pass
+        if changed:
+            try:
+                self.query_one("#bonjour-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # Rendering
@@ -1464,6 +1483,7 @@ class LANDetailScreen(ModalScreen):
         host = lookup(mac)
         if host is None:
             return
+        changed = host.mac != self._host.mac
         self._host = host
         self._update_title()
         try:
@@ -1471,10 +1491,11 @@ class LANDetailScreen(ModalScreen):
         except Exception:
             return
         body.update(self._render_body())
-        try:
-            self.query_one("#lan-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
-        except Exception:
-            pass
+        if changed:
+            try:
+                self.query_one("#lan-detail-scroll", VerticalScroll).scroll_to(y=0, animate=False)
+            except Exception:
+                pass
 
     def _render_body(self) -> Group:
         h = self._host
