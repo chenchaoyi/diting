@@ -869,4 +869,11 @@ describe("Round 5 relay hardening", () => {
     const pullBody = await pullRes.json();
     expect(pullBody.cursor).toBe(1);
   });
+
+  it("short-circuits APNs push cleanly when secrets are unconfigured", async () => {
+    const { sendPush, buildPushPayload } = await import("../src/apns.js");
+    const token = "a".repeat(64);
+    const res = await sendPush({}, token, false, buildPushPayload(CH, "insight", "test"));
+    expect(res).toEqual({ status: 0, reason: "ApnsUnconfigured", stale: false });
+  });
 });

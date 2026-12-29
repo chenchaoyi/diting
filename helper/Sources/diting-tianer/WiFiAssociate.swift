@@ -4,6 +4,7 @@ import Cocoa
 import CoreLocation
 import CoreWLAN
 import Foundation
+import LocalAuthentication
 import Security
 
 // ---------------------------------------------------------------------
@@ -159,6 +160,12 @@ private func runAssociateOuter(args: [String]) -> Never {
     }
     if let pwf = pwFile {
         taskArgs += ["--env", "\(AssociateEnv.pwFile)=\(pwf)"]
+    }
+    // Propagate terminal locale override (`--lang zh` / `DITING_LANG=zh`)
+    // across LaunchServices so the AppKit password sheet & Keychain prompt
+    // match the user's chosen language instead of system locale.
+    if let lang = ProcessInfo.processInfo.environment["DITING_LANG"], !lang.isEmpty {
+        taskArgs += ["--env", "DITING_LANG=\(lang)"]
     }
     taskArgs += ["--args", "associate"]
     task.arguments = taskArgs
@@ -592,8 +599,10 @@ private func attemptKeychainRead(ssid: String) -> (password: String?, variant: S
 /// `kSecUseOperationPrompt` is honoured. Passing it anyway costs
 /// nothing.
 private func keychainReadPrompt(ssid: String) -> String {
-    let lang = (ProcessInfo.processInfo.environment["LC_ALL"]
-                ?? ProcessInfo.processInfo.environment["LANG"]
+    let env = ProcessInfo.processInfo.environment
+    let lang = (env["DITING_LANG"]
+                ?? env["LC_ALL"]
+                ?? env["LANG"]
                 ?? "").lowercased()
     if lang.hasPrefix("zh") {
         return "diting 想要连接 Wi-Fi “\(ssid)”"
@@ -606,13 +615,15 @@ private func readSecGenericPassword(
     account: String,
     prompt: String
 ) -> (password: String?, variant: String) {
+    let authContext = LAContext()
+    authContext.localizedReason = prompt
     let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: service,
         kSecAttrAccount as String: account,
         kSecReturnData as String: true,
         kSecMatchLimit as String: kSecMatchLimitOne,
-        kSecUseOperationPrompt as String: prompt,
+        kSecUseAuthenticationContext as String: authContext,
     ]
     var result: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &result)

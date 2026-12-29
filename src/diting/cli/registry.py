@@ -361,7 +361,7 @@ _COMMANDS: list[dict] = [
     {
         "name": "companion",
         "summary": "manage diting-mobile pairing (pair / status / unpair / camera)",
-        "output": "text",
+        "output": "json-object",
         "flags": [
             {"name": "--relay", "type": "string", "default": None, "repeatable": False,
              "help": "relay URL for `companion pair` (env: DITING_COMPANION_RELAY)"},
@@ -374,7 +374,7 @@ _COMMANDS: list[dict] = [
     {
         "name": "capture",
         "summary": "manage detached capture sessions (start / list / status / stop / tail)",
-        "output": "text",
+        "output": "json-object",
         "flags": [
             {"name": "--name", "type": "string", "default": None, "repeatable": False,
              "help": "session name (start / status / stop / tail)"},
@@ -404,7 +404,7 @@ _COMMANDS: list[dict] = [
     {
         "name": "setup",
         "summary": "drive + verify the macOS TCC grants the helper needs",
-        "output": "text",
+        "output": "json-object",
         "flags": [
             {"name": "--json", "type": "bool", "default": False, "repeatable": False,
              "help": "probe once and emit a per-permission JSON state (non-blocking)"},
@@ -416,7 +416,7 @@ _COMMANDS: list[dict] = [
     {
         "name": "update",
         "summary": "check for and install the latest diting release",
-        "output": "text",
+        "output": "json-object",
         "flags": [
             {"name": "--check", "type": "bool", "default": False, "repeatable": False,
              "help": "report whether an update is available; do not install"},

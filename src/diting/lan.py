@@ -1308,6 +1308,10 @@ class LANInventoryPoller:
                 ))
             self._state.pop(mac_lc, None)
 
+    def snapshot_hosts(self) -> list[LANHost]:
+        """Return a shallow snapshot of the currently tracked LAN hosts."""
+        return list(self._state.values())
+
     async def _run_active_probes(
         self,
         *,

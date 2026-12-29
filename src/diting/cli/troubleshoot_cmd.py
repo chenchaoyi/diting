@@ -253,9 +253,10 @@ def diagnose_from_connection(scenario: str, conn: Connection | None) -> dict[str
     if snr is not None:
         if snr < 18:
             checks.append({"name": "snr", "status": "critical", "summary": f"SNR {snr} dB (< 18 dB)"})
-            recommendations.append("Low SNR (< 20 dB): move closer to the AP or eliminate physical obstructions.")
+            recommendations.append("Low SNR (< 18 dB): move closer to the AP or eliminate physical obstructions.")
         elif snr < 25:
             checks.append({"name": "snr", "status": "warn", "summary": f"SNR {snr} dB"})
+            recommendations.append("Moderate SNR (18–24 dB): move closer or switch to a less crowded band for better stability.")
         else:
             checks.append({"name": "snr", "status": "ok", "summary": f"SNR {snr} dB"})
 
@@ -351,6 +352,32 @@ def _localize_check_summary(summary: str) -> str:
     return summary
 
 
+_HUMAN_CHECK_LABELS: dict[str, str] = {
+    "association": "Association",
+    "rssi": "RSSI",
+    "snr": "SNR",
+    "band": "Band",
+    "tx_rate": "Tx Rate",
+    "phy_mode": "PHY Mode",
+    "telemetry": "Telemetry",
+    "packet_loss": "Packet loss",
+    "latency_jitter": "Latency / jitter",
+    "disassociations": "Disassociations",
+    "co_channel_crowding": "Co-channel crowding",
+    "band_ping_pong": "Band ping-pong",
+    "inter_ap_roams": "Inter-AP roams",
+    "roam_rate": "Roam rate",
+    "sticky_rssi_floor": "Sticky RSSI floor",
+}
+
+
+def _localize_check_name(name: str) -> str:
+    translated = t(name)
+    if translated != name:
+        return translated
+    return _HUMAN_CHECK_LABELS.get(name, name)
+
+
 def _render_human(result: dict[str, Any]) -> str:
     verdict_badge = {
         "ok": t("OK"),
@@ -370,7 +397,7 @@ def _render_human(result: dict[str, Any]) -> str:
     for chk in result["checks"]:
         mark = {"ok": "✓", "warn": "!", "critical": "✗"}.get(chk["status"], "·")
         lines.append(
-            f"  {mark} {t(chk['name'])}: {_localize_check_summary(chk['summary'])}"
+            f"  {mark} {_localize_check_name(chk['name'])}: {_localize_check_summary(chk['summary'])}"
         )
     if result["recommendations"]:
         lines.append("")

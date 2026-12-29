@@ -513,18 +513,10 @@ def parse_upnp_location_xml(
     expansion (Billion Laughs / quadratic blowup), and bounds work via the
     caller's 4 KB byte cap.
     """
-    lowered = xml_bytes.lower()
-    if b"<!doctype" in lowered or b"<!entity" in lowered:
-        return None, None
-    try:
-        parser = ET.XMLParser()
-        expat_parser = getattr(parser, "parser", None)
-        if expat_parser is not None:
-            def _forbid_entity(*_args: object) -> None:
-                raise ValueError("XML entity declarations are disallowed")
-            expat_parser.EntityDeclHandler = _forbid_entity
-        root = ET.fromstring(xml_bytes, parser=parser)
-    except (ET.ParseError, ValueError):
+    from ._net_probes import safe_parse_xml
+
+    root = safe_parse_xml(xml_bytes)
+    if root is None:
         return None, None
     friendly = _find_local(root, "friendlyName")
     model = _find_local(root, "modelName")

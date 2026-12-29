@@ -83,12 +83,7 @@ class SceneRegistry:
         return self.lookup_by_ssid(ssid)
 
 
-from .paths import config_dir, resolve_user_file
-
-
-def default_scenes_path() -> Path:
-    """``~/.config/diting/scenes.yaml`` — mirrors :func:`network.default_config_path`."""
-    return config_dir() / "scenes.yaml"
+from .paths import resolve_user_file
 
 
 def resolve_scenes_path() -> Path:

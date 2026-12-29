@@ -58,15 +58,7 @@ _URL_EXPANSIONS = {
 }
 
 
-def _normalize_uuid_key(key: str) -> str:
-    """Eddystone keys can arrive 16-bit short (``FEAA``) or 128-bit
-    canonical (``0000FEAA-...``). Collapse to the 4-char short form
-    used by SIG conventions.
-    """
-    s = key.upper().replace("-", "")
-    if len(s) == 32 and s.endswith("00805F9B34FB") and s.startswith("0000"):
-        return s[4:8]
-    return s
+from .._ble_uuid import normalize_ble_uuid16 as _normalize_uuid_key
 
 
 def _expand_url(payload: bytes) -> str | None:

@@ -89,34 +89,13 @@ class GatewayAuditReport:
 # ---------- pure XML / wire parsers (hermetic, fail-soft) ----------
 
 
+from ._net_probes import check_tcp_port as _check_tcp_port
+from ._net_probes import local_tag as _local_tag
+from ._net_probes import safe_parse_xml as _safe_parse_xml_base
+
+
 def _safe_parse_xml(raw: bytes | str) -> ET.Element | None:
-    if not raw:
-        return None
-    raw_bytes = (
-        raw
-        if isinstance(raw, (bytes, bytearray))
-        else raw.encode("utf-8", errors="replace")
-    )
-    if len(raw_bytes) > _MAX_XML_BYTES:
-        return None
-    lowered = raw_bytes.lower()
-    if b"<!doctype" in lowered or b"<!entity" in lowered:
-        return None
-    try:
-        parser = ET.XMLParser()
-        expat_parser = getattr(parser, "parser", None)
-        if expat_parser is not None:
-            def _forbid_entity(*_args: object) -> None:
-                raise ValueError("XML entity declarations are disallowed")
-
-            expat_parser.EntityDeclHandler = _forbid_entity
-        return ET.fromstring(raw_bytes, parser=parser)
-    except (ET.ParseError, ValueError):
-        return None
-
-
-def _local_tag(tag: str) -> str:
-    return tag.rsplit("}", 1)[1] if "}" in tag else tag
+    return _safe_parse_xml_base(raw, max_bytes=_MAX_XML_BYTES)
 
 
 def is_lan_http_url(url: str) -> bool:
@@ -539,22 +518,6 @@ async def probe_nat_pmp(gateway_ip: str, timeout_s: float = 0.8) -> tuple[bool, 
         return False, None
     finally:
         transport.close()
-
-
-async def _check_tcp_port(ip: str, port: int, timeout_s: float) -> bool:
-    try:
-        _, writer = await asyncio.wait_for(
-            asyncio.open_connection(ip, port),
-            timeout=timeout_s,
-        )
-    except (OSError, asyncio.TimeoutError):
-        return False
-    try:
-        writer.close()
-        await asyncio.wait_for(writer.wait_closed(), timeout=0.1)
-    except Exception:  # noqa: BLE001
-        pass
-    return True
 
 
 async def probe_gateway_ports(

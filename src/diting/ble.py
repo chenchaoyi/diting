@@ -374,17 +374,7 @@ _SERVICE_CATEGORY: dict[str, str] = {
     "FD44": "Find My",
 }
 
-# Standard Bluetooth SIG base UUID; 16-bit short codes embed at chars 4-7
-# of the 32-char form. macOS sometimes reports the long form, sometimes
-# the short — normalise so the lookup always sees the 16-bit code.
-_BASE_TAIL = "00001000800000805F9B34FB"
-
-
-def _normalize_uuid(uuid: str) -> str:
-    u = uuid.upper().replace("-", "")
-    if len(u) == 32 and u.endswith(_BASE_TAIL) and u.startswith("0000"):
-        return u[4:8]
-    return u
+from ._ble_uuid import normalize_ble_uuid16 as _normalize_uuid
 
 
 # ---------- bundled SIG UUID tables (GATT services + member UUIDs) ----------

@@ -297,19 +297,25 @@ final class BLEScanner: NSObject, CBCentralManagerDelegate {
     }
 
     private func emitJSONLine(_ row: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: row, options: []) else {
+        guard var data = try? JSONSerialization.data(withJSONObject: row, options: []) else {
             return
         }
-        FileHandle.standardOutput.write(data)
-        FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+        data.append(0x0A)
+        do {
+            try FileHandle.standardOutput.write(contentsOf: data)
+        } catch {
+            // Broken pipe (parent closed stdout): exit cleanly instead of
+            // raising an uncatchable ObjC NSFileHandleOperationException.
+            exit(0)
+        }
     }
 }
 
 func emitBLEErrorAndExit(_ message: String, code: Int32) -> Never {
     let payload: [String: Any] = ["error": message]
-    if let data = try? JSONSerialization.data(withJSONObject: payload) {
-        FileHandle.standardOutput.write(data)
-        FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+    if var data = try? JSONSerialization.data(withJSONObject: payload) {
+        data.append(0x0A)
+        try? FileHandle.standardOutput.write(contentsOf: data)
     }
     exit(code)
 }

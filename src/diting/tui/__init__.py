@@ -1,8 +1,8 @@
 """Textual TUI package for diting.
 
-Re-exports the full public and helper surface from `app.py`, `list_panel.py`,
-and `scoring.py` so `from diting.tui import ...` and monkeypatching on
-`diting.tui` remain 100% compatible with the historical single-file module.
+Re-exports the full public and helper surface across the modular TUI
+submodules so ``from diting.tui import ...`` and monkeypatching on
+``diting.tui`` remain 100% compatible with the historical single-file module.
 """
 
 from __future__ import annotations
@@ -11,10 +11,26 @@ import sys
 import types
 
 from . import app as _app
+from . import detail_modals as _detail_modals
+from . import event_formatters as _event_formatters
+from . import formatters as _formatters
+from . import info_modals as _info_modals
 from . import list_panel as _list_panel
+from . import panels as _panels
 from . import scoring as _scoring
+from . import styles as _styles
 
-_SUBMODULES = (_scoring, _list_panel, _app)
+_SUBMODULES = (
+    _scoring,
+    _list_panel,
+    _styles,
+    _formatters,
+    _event_formatters,
+    _panels,
+    _info_modals,
+    _detail_modals,
+    _app,
+)
 
 
 class _TuiPackage(types.ModuleType):

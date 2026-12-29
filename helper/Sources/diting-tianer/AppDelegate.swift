@@ -162,6 +162,11 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
         return PermRow(container: h, icon: icon, label: label)
     }
 
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        DispatchQueue.main.async { self.handleLocationCallback(status) }
+    }
+
     func locationManager(_ manager: CLLocationManager, didChangeAuthorization status: CLAuthorizationStatus) {
         DispatchQueue.main.async { self.handleLocationCallback(status) }
     }

@@ -50,8 +50,14 @@ private final class CamSnapGrabber: NSObject, AVCaptureVideoDataOutputSampleBuff
     }
 }
 
-private func camSnapDownscale(_ image: CGImage, _ w: Int, _ h: Int) -> CGImage? {
-    guard w > 0, h > 0, image.width != w || image.height != h else { return image }
+private func camSnapDownscale(_ image: CGImage, _ maxW: Int, _ maxH: Int) -> CGImage? {
+    guard maxW > 0, maxH > 0, image.width > 0, image.height > 0 else { return image }
+    // Preserve aspect ratio within (maxW, maxH) rather than stretching
+    // e.g. 16:9 webcams into 4:3 boxes.
+    let scale = min(Double(maxW) / Double(image.width), Double(maxH) / Double(image.height))
+    guard scale < 1.0 else { return image }
+    let w = max(1, Int((Double(image.width) * scale).rounded()))
+    let h = max(1, Int((Double(image.height) * scale).rounded()))
     let space = CGColorSpaceCreateDeviceRGB()
     guard let ctx = CGContext(
         data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -155,9 +161,9 @@ func runCamSnapAndExit(args: [String]) -> Never {
         "h": cg.height,
         "b64": jpeg.base64EncodedString(),
     ]
-    if let data = try? JSONSerialization.data(withJSONObject: payload) {
-        FileHandle.standardOutput.write(data)
-        FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+    if var data = try? JSONSerialization.data(withJSONObject: payload) {
+        data.append(0x0A)
+        try? FileHandle.standardOutput.write(contentsOf: data)
     }
     exit(0)
 }
@@ -209,9 +215,13 @@ private final class CamStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferD
                 "schema": 1, "fmt": "jpeg", "w": cg.width, "h": cg.height,
                 "b64": jpeg.base64EncodedString(),
             ]
-            if let data = try? JSONSerialization.data(withJSONObject: payload) {
-                FileHandle.standardOutput.write(data)
-                FileHandle.standardOutput.write("\n".data(using: .utf8)!)
+            if var data = try? JSONSerialization.data(withJSONObject: payload) {
+                data.append(0x0A)
+                do {
+                    try FileHandle.standardOutput.write(contentsOf: data)
+                } catch {
+                    exit(0)
+                }
             }
             lastEmit = now
         }

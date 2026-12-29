@@ -17,7 +17,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import urllib.request
 
 # Same repo + install URL the README documents. `DITING_REPO` mirrors the
@@ -136,26 +135,7 @@ def fetch_latest_tag(*, timeout: float = 10.0) -> str:
     raise last_exc
 
 
-def _is_rosetta_on_arm64() -> bool:
-    """True when this process is running under Rosetta 2 on Apple Silicon."""
-    if sys.platform != "darwin":
-        return False
-    try:
-        import ctypes
-
-        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-        val = ctypes.c_int(0)
-        size = ctypes.c_size_t(ctypes.sizeof(val))
-        rc = libc.sysctlbyname(
-            b"sysctl.proc_translated",
-            ctypes.byref(val),
-            ctypes.byref(size),
-            None,
-            0,
-        )
-        return rc == 0 and val.value == 1
-    except (OSError, AttributeError):
-        return False
+from ._helper import _is_rosetta_on_arm64
 
 
 def run_installer(tag: str, *, lang: str | None = None,

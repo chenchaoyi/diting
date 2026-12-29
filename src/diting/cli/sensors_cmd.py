@@ -624,7 +624,16 @@ def _parse_sensors(raw: str | None, *, raise_on_error: bool = False) -> set[str]
             ), file=sys.stderr)
             sys.exit(2)
         out.add(tok)
-    return out or {"wifi", "latency", "rf"}
+    if not out:
+        valid = ", ".join((*ALL_SENSORS, "all"))
+        if raise_on_error:
+            raise ValueError(f"empty --sensors list; valid: {valid}")
+        print(
+            t("diting stream: --sensors requires at least one sensor ({valid})", valid=valid),
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    return out
 
 
 # ---------- calibrate ----------
@@ -645,20 +654,28 @@ async def _run_calibrate(args: list[str]) -> None:
     duration_s = 300
     dur_present, raw = _pop_arg_value(rest, "--duration")
     if dur_present:
-        if raw is None or not raw.strip():
+        if raw is None or not raw.strip() or raw.strip().startswith("--"):
             print(t("diting {cmd}: {flag} requires a value", cmd="calibrate", flag="--duration"), file=sys.stderr)
             sys.exit(2)
+        stripped = raw.strip()
         try:
-            parsed_duration = int(raw)
-        except ValueError:
+            if stripped.startswith("-"):
+                import math
+                fval = float(stripped)
+                if not math.isfinite(fval):
+                    raise ValueError(stripped)
+                parsed_duration = int(round(fval))
+            else:
+                parsed_duration = int(round(_parse_duration_seconds(stripped)))
+        except (ValueError, OverflowError):
             print(
-                t("diting calibrate: --duration expects an integer (got {raw!r})", raw=raw),
+                t("diting calibrate: --duration expects a duration like 300 or 5m (got {raw!r})", raw=raw),
                 file=sys.stderr,
             )
             sys.exit(2)
         if parsed_duration <= 0:
             print(
-                t("diting calibrate: --duration must be a positive integer (got {raw!r})", raw=raw),
+                t("diting calibrate: --duration must be a positive duration (got {raw!r})", raw=raw),
                 file=sys.stderr,
             )
             sys.exit(2)
