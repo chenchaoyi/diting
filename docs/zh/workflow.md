@@ -3,7 +3,8 @@
 # diting 开发流程
 
 一个改动从想法走到合入主干的全过程。简而言之：新分支 → 起 spec
-change → 实现 → 自测 → CI → 评审 → 归档。任何一步漏掉，PR 不合入。
+change（含 `## Surfaces`）→ 实现 + 测试 + 同类防控 → `make check` →
+**同 PR 归档** → CI → squash 合入。任何一步漏掉，PR 不合入。
 
 > **中英文同步**：本文档对应英文版
 > [`docs/workflow.md`](../workflow.md)。任何一边的修改都必须在同一个
@@ -28,93 +29,54 @@ change → 实现 → 自测 → CI → 评审 → 归档。任何一步漏掉�
 `main` 出问题需要紧急修时也走 `fix/`，不能直接 push。分支生命周期
 越短越好——长寿命的 feature 分支意味着痛苦的 rebase。
 
-## 单 change 的 spec 流程（OpenSpec）
+## 单 change 的 spec 流程（OpenSpec 2.x）
 
-每个会改变可观察行为的分支都带一个 OpenSpec change。整个流程接到了：
-
-- `openspec` CLI（npm `@fission-ai/openspec`，全局装一次：
-  `npm install -g @fission-ai/openspec`）
-- Claude Code 的 `/opsx:propose` / `/opsx:apply` / `/opsx:sync` /
-  `/opsx:archive` / `/opsx:explore` slash 命令，落在
-  `.claude/commands/opsx/`
-
-可以走 CLI、可以走 Claude Code slash 命令、也可以手写 Markdown——
-格式简单到工具只是辅助，不是必需。
+每个会改变可观察行为的分支都带一个 OpenSpec change，使用锁定的
+`@fission-ai/openspec@2.2.0`（`python3 scripts/openspec_check.py`）校验。
+跨客户端技能落在 `.agents/skills/openspec*` 与 `.claude/skills/openspec*`。
 
 ### 1. Propose（起草）
 
-Claude Code 里最快的路径：
-
-```
-/opsx:propose <kebab-name 或一句描述>
-```
-
-它会在 `openspec/changes/<name>/` 建好骨架：`.openspec.yaml` +
-`proposal.md` / `design.md` / `tasks.md` / `specs/<capability>/spec.md`。
-
-CLI 路径：
+使用 `openspec-propose` 技能或运行：
 
 ```bash
-openspec new change <kebab-name>
-# 然后手填四个文件
+npx --yes @fission-ai/openspec@2.2.0 new change <kebab-name>
 ```
 
 每个 change 含四个文件：
 
 | 文件 | 内容 |
 |---|---|
-| `proposal.md` | **Why** + **What Changes** + **Capabilities** (New / Modified / Removed) + **Impact**（影响的文件、依赖） |
+| `proposal.md` | **Why** + **What Changes** + **`## Surfaces`**（显式声明对 `CLI` / `TUI` / `Daemon` / `Menu Bar` / `Relay` / `Mobile` 6 个端面的影响，由 `./scripts/check-design.sh` 强制校验）+ **Impact** |
 | `design.md` | 关键决策、否决方案、风险 |
-| `tasks.md` | 实施 checklist（PR commit 推进时勾选） |
+| `tasks.md` | 实施 checklist（严禁把开 PR / 等 CI / 合入 / 真机手工验收写成复选框） |
 | `specs/<capability>/spec.md` | spec **delta** —— `### ADDED Requirement: ...`、`### MODIFIED Requirement: ...`、`### REMOVED Requirement: ...` |
 
-如果改动跨多个 capability，在 `specs/` 下每个 capability 一个目录。
+### 2. 实现与验证
 
-如果是纯文档改动（给已有代码补 spec），change 名用
-`document-<capability>`，并在 `proposal.md` 引用源文件。
+随实现推进勾选 `tasks.md`。先改 `tests/TESTING.md` 与 `docs/zh/TESTING.md`
+再补自动化测试，对新防线做变更敏感度校验（mutation sanity），push 前本地
+跑通 `make check`。若涉及 `src/diting/companion/protocol/` 或共享 BLE/OUI
+表，同步执行 `make sync-mobile` 验证 `../diting-mobile` 协议一致性。
 
-### 2. 实现
+### 3. 同 PR 归档
 
-`tasks.md` 的勾选随 commit 推进。代码在 `src/`，测试在 `tests/`。
-push 前本地跑一遍 `uv run pytest`。
-
-### 3. Merge
-
-PR 合入 `main`。测试必须全绿；spec delta 要能干净 apply 到
-canonical `openspec/specs/`（review 会看 delta diff）。
-
-### 4. 归档
-
-merge 后把 spec delta apply 到 `openspec/specs/<capability>/spec.md`，
-再把 change 目录搬到 archive。
-
-Claude Code 里：
-
-```
-/opsx:archive <change-name>
-```
-
-CLI：
+所有 `tasks.md` 勾完并校验通过后，**在同一个 PR 合入前完成归档**
+（`./scripts/check-design.sh` 会拦截全部勾完但未归档的 change）：
 
 ```bash
-openspec archive <change-name>
+npx --yes @fission-ai/openspec@2.2.0 archive <change-name> --yes
 ```
 
-两种都做：
-- `ADDED Requirement: …` → 追加到 canonical（去掉 ADDED 前缀）
-- `MODIFIED Requirement: …` → 替换匹配条目
-- `REMOVED Requirement: …` → 移除匹配条目
-- 把 `openspec/changes/<change-name>` 移到
-  `openspec/changes/archive/<YYYY-MM-DD>-<change-name>/`
+该命令会把 `ADDED` / `MODIFIED` / `REMOVED` delta 应用到权威规范
+`openspec/specs/<capability>/spec.md`，并将变更目录移入
+`openspec/changes/archive/<YYYY-MM-DD>-<change-name>/`。
 
-canonical specs 成为新的 source of truth；archive 保留历史。一个
-change 目录绝不会同时存在两边。
+### 4. PR、CI 与合入
 
-归档前可以校验：
-
-```bash
-openspec validate <change-name> --strict
-```
+用 `gh pr create --body-file <path>` 创建 PR，按模板填写 `## Surfaces`、
+`## Regression Guard & Class-Wide Sweep`（修 bug 必填）与 `## Acceptance`。
+必需 CI 全部绿灯后立即 `gh pr merge --squash --delete-branch` 并快进本地 `main`。
 
 ## Capability 与 change 的关系
 
@@ -138,6 +100,15 @@ openspec validate <change-name> --strict
 | 快照回归 | `scripts/tui_snapshot.py --mode regression` | `snapshot-output/` |
 
 `live_*` 类的快照场景（`--mode explore`）只能在真机上跑，不进 CI。
+
+### 缺陷防控与举一反三（修 bug 强制纪律）
+
+单点修掉表象不算收工。每次在迭代、评审或实机自检中发现既有缺陷时，必须走完四步：
+
+1. **针对性回归测试 + 变更敏感度校验（Mutation Sanity）**：补最小可复现回归测试，并故意破坏一次修复点确认测试确实变红。
+2. **举一反三同类排查（Class-Wide Sweep）**：提炼出根因模式（例如：漏处理某种权限态、无时区 ISO 时间比较、未转义 XML 属性、中文模式下漏翻译的 CLI 错误），在全仓（及跨端同源模块）检索同类调用点，把同类隐患一并修齐。
+3. **参数化 / 不变量级防线**：把单点用例升级为参数化矩阵或结构不变量断言，让整类问题未来无法再回退。
+4. **PR 与发版报告留痕**：在 PR 填写 `## Regression Guard & Class-Wide Sweep`，发版时汇总进结构化测试报告。
 
 ### 测试设计纪律
 

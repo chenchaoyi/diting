@@ -73,6 +73,42 @@ diting-X.Y.Z/
    `openspec/changes/archive/<since-last-tag>/`. Group as
    Added / Changed / Fixed / Removed.
 
+6. **Deliver a Structured Release Test Report (mandatory).** Every release
+   (Desktop `vX.Y.Z`, Relay deploy, or paired Mobile cut) MUST publish a
+   structured test report using the exact schema below (in the release summary
+   and/or GitHub Release notes):
+
+   ```markdown
+   ## Release Test Report — vX.Y.Z
+
+   ### 1. Executive Verdict
+   - **Verdict**: GO / NO-GO
+   - **Version / Commit / Tag**: `vX.Y.Z` (`<sha>`)
+   - **Artifacts Verified**: arm64 tarball (`sha256`), x86_64 tarball (`sha256`), universal2 bundle, Relay version ID (if deployed)
+   - **Known Limits / Untested Boundaries**: (e.g. Intel Rosetta hardware, physical iPhone TCC prompt)
+
+   ### 2. Changes & Risk Matrix
+   | PR / OpenSpec | Surfaces Affected | Risk Level | Mitigation / Guard |
+   |---|---|---|---|
+
+   ### 3. Test Cases & Class-Wide Regression Guards
+   - **New / Updated Feature Cases**: module + test function names (`tests/TESTING.md` rows)
+   - **Discovered Bugs → Regression Guards & Class-Wide Sweeps**:
+     | Discovered Defect | Root-Cause Pattern | Targeted Test (+ Mutation Sanity) | Class-Wide Sweep Scope & Parameterized Guard |
+     |---|---|---|---|
+
+   ### 4. Reproducible Execution Evidence
+   | Check | Command / CI Run | Result & Counts | Timestamp |
+   |---|---|---|---|
+   | Lint + Design + OpenSpec | `make design-check && make lint` | PASS | YYYY-MM-DD HH:MM |
+   | Python Suite (EN + ZH) | `make test-all` | X passed, 0 failed | YYYY-MM-DD HH:MM |
+   | Relay Worker Suite | `make relay-test` | X passed, 0 failed | YYYY-MM-DD HH:MM |
+   | TUI Regression Snapshots | `make test-system` | 16/16 scenarios, 48/48 asserts | YYYY-MM-DD HH:MM |
+   | Protocol Sync (if changed) | `make sync-mobile-check` | 0 drifted files | YYYY-MM-DD HH:MM |
+   | CI Release Workflow | GitHub Actions Run `#<id>` | success | YYYY-MM-DD HH:MM |
+   | Post-Install Live Smoke | installed `diting --version`, `setup --json`, `status`, `scan`, `checkup`, `stream`+`analyze` (EN+ZH) | PASS (summary) | YYYY-MM-DD HH:MM |
+   ```
+
 ## Manual / dry-run builds
 
 To verify the frozen-binary build without cutting a real tag,

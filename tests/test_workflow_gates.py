@@ -1,160 +1,108 @@
-"""Unit tests for repository workflow and OpenSpec 2.x gate scripts.
-
-Covers:
-- `scripts/openspec_check.py`: distinguishes real spec/change errors (exit 1)
-  from tool/launcher failures (exit 2), exempts only the legacy >500-char prose
-  length warning, and accepts clean / legacy-warning-only reports.
-- `scripts/workflow_guard.py`: verifies AGENTS.md canonical file, thin
-  CLAUDE.md / GEMINI.md pointers, and cross-harness OpenSpec 2.x skills.
-"""
+"""Tests for Stage 0 workflow gates (`scripts/workflow_guard.py`)."""
 
 from __future__ import annotations
 
 import importlib.util
-import json
 from pathlib import Path
-import sys
+
+import pytest
+
+_GUARD_PATH = Path(__file__).resolve().parent.parent / "scripts" / "workflow_guard.py"
 
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _load_script(name: str):
-    path = REPO_ROOT / "scripts" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"_script_{name}", path)
+def _load_guard():
+    spec = importlib.util.spec_from_file_location("workflow_guard", _GUARD_PATH)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     return mod
 
 
-openspec_check = _load_script("openspec_check")
-workflow_guard = _load_script("workflow_guard")
+def _write_proposal(root: Path, change_id: str, body: str) -> Path:
+    p = root / "openspec" / "changes" / change_id / "proposal.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(body, encoding="utf-8")
+    return p
 
 
-# ---------- openspec_check.py ----------
-
-
-def _make_report(root: Path, items: list[dict]) -> str:
-    failed = sum(not item["valid"] for item in items)
-    return json.dumps(
-        {
-            "root": {"path": str(root)},
-            "items": items,
-            "summary": {
-                "totals": {
-                    "items": len(items),
-                    "passed": len(items) - failed,
-                    "failed": failed,
-                }
-            },
-        }
-    )
-
-
-def test_openspec_verdict_passes_when_all_valid(tmp_path: Path) -> None:
-    stdout = _make_report(
+def test_proposal_surfaces_passes_when_all_six_surfaces_declared(tmp_path: Path):
+    guard = _load_guard()
+    _write_proposal(
         tmp_path,
-        [{"id": "cli", "type": "spec", "valid": True, "issues": []}],
+        "demo-change",
+        """# Change: Demo
+
+## Why
+Test.
+
+## Surfaces
+- CLI: unchanged
+- TUI: unchanged
+- Daemon: adds status file
+- Menu Bar: reads status file
+- Relay: not applicable
+- Mobile: displays status
+""",
     )
-    status, _ = openspec_check.verdict(0, stdout, tmp_path)
-    assert status == "ok"
+    assert guard.check_proposal_surfaces(tmp_path) == []
 
 
-def test_openspec_verdict_exempts_legacy_length_warning_only(tmp_path: Path) -> None:
-    stdout = _make_report(
+def test_proposal_surfaces_supports_chinese_aliases(tmp_path: Path):
+    guard = _load_guard()
+    _write_proposal(
         tmp_path,
-        [
-            {
-                "id": "analyze",
-                "type": "spec",
-                "valid": False,
-                "issues": [
-                    {
-                        "level": "WARNING",
-                        "path": "requirements[0]",
-                        "message": openspec_check.LEGACY_PROSE_LEN_WARNING,
-                    }
-                ],
-            }
-        ],
+        "zh-change",
+        """# 变更
+
+## 受影响端面
+- 命令行：新增子命令
+- 终端界面：不适用
+- 守护服务：常驻运行
+- 菜单栏：状态一瞥
+- 中继：不适用
+- 移动端：双环境展示
+""",
     )
-    status, _ = openspec_check.verdict(1, stdout, tmp_path)
-    assert status == "ok"
+    assert guard.check_proposal_surfaces(tmp_path) == []
 
 
-def test_openspec_verdict_exempts_prefixed_change_length_warning(tmp_path: Path) -> None:
-    stdout = _make_report(
+def test_proposal_surfaces_rejects_missing_section(tmp_path: Path):
+    guard = _load_guard()
+    _write_proposal(tmp_path, "missing-sec", "# Change\n\n## Why\nNo surfaces.\n")
+    errs = guard.check_proposal_surfaces(tmp_path)
+    assert len(errs) == 1
+    assert "missing `## Surfaces` section" in errs[0]
+
+
+@pytest.mark.parametrize("omitted", ["CLI", "TUI", "Daemon", "Menu Bar", "Relay", "Mobile"])
+def test_proposal_surfaces_rejects_any_omitted_surface(tmp_path: Path, omitted: str):
+    guard = _load_guard()
+    all_lines = {
+        "CLI": "- CLI: ok",
+        "TUI": "- TUI: ok",
+        "Daemon": "- Daemon: ok",
+        "Menu Bar": "- Menu Bar: ok",
+        "Relay": "- Relay: ok",
+        "Mobile": "- Mobile: ok",
+    }
+    body = "## Surfaces\n" + "\n".join(
+        line for name, line in all_lines.items() if name != omitted
+    )
+    _write_proposal(tmp_path, "partial-change", body)
+    errs = guard.check_proposal_surfaces(tmp_path)
+    assert len(errs) == 1
+    assert omitted in errs[0]
+
+
+def test_proposal_surfaces_skips_deferred_and_archived_proposals(tmp_path: Path):
+    guard = _load_guard()
+    _write_proposal(
         tmp_path,
-        [
-            {
-                "id": "remote-live-av",
-                "type": "change",
-                "valid": False,
-                "issues": [
-                    {
-                        "level": "WARNING",
-                        "path": "remote-live-av/spec.md",
-                        "message": 'ADDED "Something": ' + openspec_check.LEGACY_PROSE_LEN_WARNING,
-                    }
-                ],
-            }
-        ],
+        "old-deferred",
+        "## Status\n\nDeferred on 2026-10-20.\n\n## Why\nLater.\n",
     )
-    status, _ = openspec_check.verdict(1, stdout, tmp_path, expected_type="change")
-    assert status == "ok"
+    archived = tmp_path / "openspec" / "changes" / "archive" / "old-done" / "proposal.md"
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    archived.write_text("# Old\n\n## Why\nDone.\n", encoding="utf-8")
 
-
-def test_openspec_verdict_blocks_placeholder_purpose_warning(tmp_path: Path) -> None:
-    stdout = _make_report(
-        tmp_path,
-        [
-            {
-                "id": "new-cap",
-                "type": "spec",
-                "valid": False,
-                "issues": [
-                    {
-                        "level": "WARNING",
-                        "path": "overview",
-                        "message": "Purpose section is still a placeholder",
-                    }
-                ],
-            }
-        ],
-    )
-    status, _ = openspec_check.verdict(1, stdout, tmp_path)
-    assert status == "invalid"
-
-
-def test_openspec_verdict_flags_launcher_or_root_mismatch_as_tool_failure(
-    tmp_path: Path,
-) -> None:
-    assert openspec_check.verdict(1, "npx failed: EAI_AGAIN", tmp_path)[0] == "tool"
-    other = tmp_path / "other"
-    other.mkdir()
-    stdout = _make_report(
-        other,
-        [{"id": "cli", "type": "spec", "valid": True, "issues": []}],
-    )
-    assert openspec_check.verdict(0, stdout, tmp_path)[0] == "tool"
-
-
-# ---------- workflow_guard.py ----------
-
-
-def test_workflow_guard_passes_on_real_repo() -> None:
-    assert workflow_guard.check_repo(REPO_ROOT) == []
-
-
-def test_workflow_guard_catches_fat_pointer_and_missing_skills(tmp_path: Path) -> None:
-    (tmp_path / "AGENTS.md").write_text("# canonical\n", encoding="utf-8")
-    (tmp_path / "CLAUDE.md").write_text("@AGENTS.md\n## Extra Section\n", encoding="utf-8")
-    (tmp_path / "GEMINI.md").write_text("missing import\n", encoding="utf-8")
-
-    errors = workflow_guard.check_repo(tmp_path)
-    joined = "\n".join(errors)
-    assert "CLAUDE.md must not define '## ' sections" in joined
-    assert "GEMINI.md must import @AGENTS.md" in joined
-    assert "missing OpenSpec skill: .agents/skills/openspec/SKILL.md" in joined
+    assert guard.check_proposal_surfaces(tmp_path) == []

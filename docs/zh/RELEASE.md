@@ -69,6 +69,41 @@ diting-X.Y.Z/
    `openspec/changes/archive/<since-last-tag>/` 拉相关 proposals
    里的 bullets，分组为「新增 / 变更 / 修复 / 移除」。
 
+6. **输出结构化发版测试报告（强制门禁）。** 每次发版（Desktop `vX.Y.Z`、
+   Relay 生产部署或联动 Mobile 发版）都**必须**按以下固定结构给出完整
+   测试报告（交付在发版总结与/或 GitHub Release 说明中）：
+
+   ```markdown
+   ## 发版测试报告 — vX.Y.Z
+
+   ### 1. 核心结论
+   - **发版判定**：GO / NO-GO
+   - **版本 / Commit / Tag**：`vX.Y.Z`（`<sha>`）
+   - **已验证产物**：arm64 tarball（`sha256`）、x86_64 tarball（`sha256`）、universal2 bundle、Relay Version ID（若本次部署）
+   - **已知限制 / 未覆盖边界**：（如 Intel 真机、物理 iPhone 实机授权弹窗等，须诚实声明）
+
+   ### 2. 变更与风险矩阵
+   | PR / OpenSpec | 受影响端面 | 风险等级 | 缓解与防线 |
+   |---|---|---|---|
+
+   ### 3. 测试用例与同类防回归清单
+   - **新增/变更能力用例**：测试文件与用例名（对应 `tests/TESTING.md`）
+   - **本次发现的既有缺陷 → 防控用例与举一反三同类排查**：
+     | 发现的问题 | 根因模式 | 针对性回归用例（+ 变更敏感度验证） | 举一反三排查范围与参数化/不变量防线 |
+     |---|---|---|---|
+
+   ### 4. 可复现执行证据
+   | 检查项 | 执行命令 / CI Run | 结果与通过数 | 执行时间 |
+   |---|---|---|---|
+   | 静态检查 + 设计/OpenSpec 门禁 | `make design-check && make lint` | PASS | YYYY-MM-DD HH:MM |
+   | Python 全量单测（EN + ZH） | `make test-all` | X passed, 0 failed | YYYY-MM-DD HH:MM |
+   | Relay Worker 单测 | `make relay-test` | X passed, 0 failed | YYYY-MM-DD HH:MM |
+   | TUI 回归快照 | `make test-system` | 16/16 场景，48/48 断言 | YYYY-MM-DD HH:MM |
+   | 跨仓协议一致（若变更） | `make sync-mobile-check` | 0 文件漂移 | YYYY-MM-DD HH:MM |
+   | CI 发版流水线 | GitHub Actions Run `#<id>` | success | YYYY-MM-DD HH:MM |
+   | 安装后实机冒烟 | 已安装 `diting --version`、`setup --json`、`status`、`scan`、`checkup`、`stream`+`analyze`（EN+ZH） | PASS（摘要） | YYYY-MM-DD HH:MM |
+   ```
+
 ## 手动 / 干跑构建
 
 要在不打正式 tag 的情况下验证冻结 binary 构建，用
