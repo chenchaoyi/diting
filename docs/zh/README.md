@@ -9,7 +9,7 @@
 <p align="center">
   <strong>你的 Mac 听见了什么，告诉你。</strong>
   <br>
-  <sub>macOS 终端的信号监听台 —— Wi-Fi、BLE、链路健康、RF 环境。</sub>
+  <sub>macOS 上的无线与网络监听台 —— Wi-Fi、BLE、Bonjour、局域网设备、链路健康、RF 扰动、房间隐私巡检与手机端到端加密协同。</sub>
 </p>
 
 <p align="center">
@@ -23,603 +23,303 @@
 <p align="center">
   <img src="../preview.zh.svg" alt="diting TUI – Wi-Fi 视图" width="100%">
   <br>
-  <sub><i>Wi-Fi 视图（默认）</i></sub>
+  <sub><i>Wi-Fi 视图（默认）—— 可见 BSSID 按物理 AP 聚簇，实时网关 + 外网探针、信道诊断与漫游记录同屏呈现。</i></sub>
 </p>
 
 <p align="center">
   <img src="../preview-ble.zh.svg" alt="diting TUI – BLE 视图" width="100%">
   <br>
-  <sub><i>BLE 视图（按 <code>n</code> 在 Wi-Fi / BLE / Bonjour / LAN 四个视图间循环）—— 上方是「已连接」外设，下方是「正在广播」设备，每行都给出公开格式识别出的标签。</i></sub>
+  <sub><i>BLE 视图（按 <code>n</code> 在 Wi-Fi / BLE / Bonjour / LAN 四视图间循环）—— 上方「已连接」外设，下方「正在广播」设备，按公开广播协议精准解码标识。</i></sub>
 </p>
 
 <p align="center">
   <img src="../preview-events.zh.svg" alt="diting TUI – 事件浏览器" width="100%">
   <br>
-  <sub><i>事件浏览器（按 <code>m</code> 打开）—— 最近 1000 条 漫游 / 扰动 / 延迟 / 丢包 / 链路 事件，附各 AP σ 基线小表 + 最近一小时 σ 走势 sparkline。</i></sub>
+  <sub><i>事件浏览器（按 <code>m</code> 打开）—— 最近 1000 条漫游 / 扰动 / 延迟 / 丢包 / 链路 / 设备事件，附各 AP σ 基线表与最近一小时 σ 走势 sparkline。</i></sub>
 </p>
+
+## 能力速览
+
+`diting` 把一台 Mac 变成覆盖六个协同端面的无线与局域网监听仪器：
+
+| 端面 | 入口 | 核心职责 |
+|---|---|---|
+| **TUI 终端仪表盘** | `diting` | 高密度四面板终端界面：物理 AP 聚簇、BLE 协议解码、Bonjour TXT 透视、LAN 主机交互操作、实时 σ 曲线与 7 天网络健康周报弹窗（`w`）。 |
+| **菜单栏控制中心** | `diting.app` | 原生 SwiftUI `.accessory` 暗色仪器浮窗：实时 SSID / RSSI / 网关 / 外网状态、7 天稳定性评分与趋势线、零终端扫码配对手机、守护进程与开机自启开关、远程摄像头隐私开关，以及一键拉起 TUI / 隐私体检 / 周报。 |
+| **7x24 后台哨兵** | `diting daemon` | 用户级 `launchd` 常驻服务（`dev.ccy.diting.daemon`）：关闭终端后持续记录局域网设备进出、Wi-Fi / 网关 / 外网断网账本、7 天故障归因与陌生设备驻留，并响应手机端加密远程指令。 |
+| **Agent 与脚本 CLI** | `diting <cmd> --json` | 自描述（`diting capabilities --json`）、JSON 优先的命令行接口：规范 JSONL 事件流、稳定英文键、零 traceback 泄露与确定性退出码（`0` / `1` / `2`）。 |
+| **零知识盲中继** | `relay/`（`diting-relay.ccy.dev`） | Cloudflare Worker + Durable Object WebSocket + D1 盲中继：只存储转发 libsodium `secretbox` 密文，默认发送无明文内容的 `opaque` APNs 门铃通知。 |
+| **双环境手机伴侣** | `diting-mobile` | iOS / Android 双环境应用：**本机模式**（手机当前网络的 BLE 信号寻物雷达、反尾随检测、LAN 同网融合扫描、Bonjour、测速与 Bufferbloat / Wi-Fi 死角实测）+ **远端模式**（异地查看家中 Mac 链路概览、7 天周报卡、持久家中设备清单、远程体检 / WoL / 端口探测、按需远程摄像头）+ 跨环境统一通知中心。 |
+
+## 快速开始
+
+### 一行命令安装（推荐）
+
+国内网络可直接使用国内边缘加速入口（无需访问 `raw.githubusercontent.com`）：
+
+```bash
+curl -fsSL https://ccy.pub/diting/install | bash
+diting
+```
+
+海外网络可使用全球主站入口：
+
+```bash
+curl -fsSL https://ccy.dev/diting/install | bash
+```
+
+### 通过 Homebrew Tap 安装
+
+```bash
+brew install --cask chenchaoyi/tap/diting
+diting setup
+diting
+```
+
+`chenchaoyi/tap/diting` 会同步安装 `diting` 命令行工具与 `/Applications/diting.app` 菜单栏应用。
+
+### 官方公证签名与 macOS 权限继承
+
+- **零开发环境依赖。** 发布包自带独立可执行二进制与 universal2 原生 `diting.app` 包（`curl` 安装落于 `~/.local/share/diting/` 与 `~/Library/Application Support/diting/`；Homebrew Cask 落于 `/Applications/diting.app`），机器上不需要装 Python、`uv` 或 Xcode 命令行工具。
+- **Apple Developer ID 签名与官方公证（Notarized）。** 正式版 `diting` 与 `diting.app` 均以固定 Apple Developer ID 团队证书配合 Hardened Runtime 签名，并通过 Apple 公证与票据装订（Stapled）。Gatekeeper 直接放行，且 macOS **定位服务、蓝牙、通知、摄像头** TCC 授权锚定在开发者团队标识上——后续升级版本**永久保留既有授权，不会每次更新反复弹窗**。
+- **首次运行渐进授权。** 首次启动（或随时执行 `diting setup`）时，`diting.app` 会按顺序逐项引导授予「定位服务 → 蓝牙 → 通知」权限。
+
+> **为什么必须带 `.app` 包？** macOS 14.4+ 会将未获「定位服务」授权进程的 Wi-Fi SSID 与 BSSID 遮蔽为 `None`，CoreBluetooth 也强制要求 `.app` 声明蓝牙用途。纯终端二进制无法进入系统隐私授权列表；由 `diting.app` 一次性持有授权后，CLI、TUI、后台守护与菜单栏即可共享真实传感器数据。
+
+### 版本升级与镜像控制
+
+```bash
+diting update --check     # 检查是否有新版本
+diting update             # 原地升级（Homebrew 安装会自动委托执行 `brew upgrade --cask diting`）
+```
+
+锁定指定版本或显式指定 GitHub Release 资产镜像策略：
+
+```bash
+DITING_VERSION=v3.1.0 curl -fsSL https://ccy.pub/diting/install | bash
+DITING_INSTALL_MIRROR=ghproxy curl -fsSL https://ccy.pub/diting/install | bash
+```
+
+当 GitHub Release 直连下载超时（`curl --max-time 20`）时，安装脚本会自动轮询公开镜像链（`ghfast.top` → `gh-proxy.com` → `ghproxy.net`），自动识别并跳过伪装成 HTTP `200` 的 HTML 报错页，并强制用 `SHASUMS256.txt` 校验归档哈希，杜绝恶意镜像篡改安装包。`DITING_INSTALL_MIRROR` 其它可选值：
+
+- `github` —— 仅走 GitHub 官方源，禁用一切镜像回退。
+- `https://你的代理域名/` —— 使用自建前缀代理（格式 `<代理><github-url>`）。
+
+如果在特殊受限网络下连 `ccy.pub` 与 `raw.githubusercontent.com` 都无法直连（`SSL_ERROR_SYSCALL`），可通过代理前缀先将安装脚本下载到本地审阅后再运行（直接把第三方代理返回的脚本管道进 `bash` 意味着信任该代理的脚本正文，`SHASUMS256.txt` 仅保护后续下载的二进制归档）：
+
+```bash
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/chenchaoyi/diting/main/install.sh -o install.sh
+less install.sh
+bash install.sh
+```
+
+### 从源码运行（贡献者路径）
+
+需要 macOS 13+、Python 3.11+、[uv](https://docs.astral.sh/uv/) 与 Xcode 命令行工具（用于编译 Swift `helper/diting.app`）：
+
+```bash
+git clone https://github.com/chenchaoyi/diting.git
+cd diting
+uv sync --all-groups
+make helper               # 编译并签名 helper/diting.app
+open helper/diting.app    # 一次性授予「定位服务 → 蓝牙 → 通知」权限
+uv run diting
+```
+
+`uv run diting` 与线上安装的 `diting` 可在同一台 Mac 上互不干扰地共存：开发路径始终优先使用仓库内的 `helper/diting.app`。
 
 ## 为什么需要它
 
-macOS 其实「听见」了你 Mac 周围很多信号 —— Wi-Fi 网络进进出出、BLE
-设备广播、网关延迟变化、RF 噪声起伏 —— 但它自带的 UI 几乎一点都不
-告诉你。Apple 的 Wi-Fi 面板只显示*当前*信号；蓝牙设置只显示你已配对
-的设备，从不显示周围有什么；macOS 根本没有任何界面回答「我的网关
-还正常吗」或者「房间里刚才是不是有什么变化」。
+macOS 时刻感知着周围密集的无线与网络信号——Wi-Fi 广播进出、蓝牙信标在房间低语、局域网设备响应 ARP 与 Bonjour、网关延迟拉长、底噪起伏——但系统自带界面几乎什么都不告诉你。状态栏 Wi-Fi 只显示*当前*连着的那格信号；蓝牙设置只列配对过的配件，从不展示房间里正在广播什么；当信号满格却因上游丢包而视频卡顿时，系统没有任何入口帮你定位根因。
 
-谛听就是来填这个空缺的。终端里的四面板 TUI，跑在 Apple 自己也用的
-那批 macOS API 之上：
+`diting` 直接调用 CoreWLAN、CoreBluetooth、SCDynamicStore 与本地探针，把被隐藏的现场摊开在桌面上：
 
-- **Wi-Fi 可见性。** 范围内每个 BSSID，**按物理 AP 分组**。在密集
-  扫描数据上叠一层人话诊断 —— 可见 BSSID 数、信道拥挤度、最空信道
-  建议、当前链路健康度、带理由的漫游评分。漫游事件实时记录，标
-  `[同 AP 切频段]` 或 `[跨 AP 漫游]`。
-- **BLE 深度识别。** 分两段：*已连接*外设（AirPods、Magic Keyboard、
-  Apple Watch —— 它们不广播，普通 BLE 扫描看不见），*正在广播*的
-  设备 —— 直接标注成 `AirTag`、`iBeacon`、`Eddystone-URL`、`Tile`、
-  `SmartTag`、`iPhone`、`Mac`、`Apple Watch`、`HomePod`，不再是
-  「Apple, Inc.（匿名）Find My」那堵墙。任意列表视图（Wi-Fi / BLE /
-  Bonjour）里按 `i`（或鼠标点击）打开详情 modal：当前快照的每一个
-  字段都在，外加解码后载荷、RSSI 历史 sparkline、距离估算等数据允
-  许的拓展。
-- **链路健康。** 网关 + WAN 持续探针。`Link` 行类似
-  `gw 12 ms · 0% · WAN 18 ms · 0% · 抖动 3 ms`，让信号好看但上游
-  在丢包的 -55 dBm AP 也读得出来。
-- **RF 环境监测。** 按 AP 滚动算 RSSI 方差，标 `稳定` / `活跃`
-  标签（跑 `diting calibrate` 切到 `安静` 基线）。能告诉你「有变化
-  发生」，但不会硬塞「有人」这种因果断言 —— 是相关性，不是因果。
-  **不是** Wi-Fi sensing —— 我们刻意不声称的能力见
-  [`docs/explainers/wifi-sensing.md`](explainers/wifi-sensing.md)。
-- **统一事件日志。** 漫游 / RF 扰动 / 延迟尖峰 / 丢包风暴 / 链路状态
-  五种事件流入同一个环形缓冲。按 `m` 看最近 1000 条全屏浏览器，或者用
-  `diting stream` 把事件以 JSONL 流到 Home Assistant 管道、`tail -F`
-  审计窗口里。
+- **Wi-Fi 可见性。** 范围内每个 BSSID 按**物理 AP 聚簇**，在原始扫描数据之上给出可读诊断：可见 BSSID 数、AP 信道负载（`BSS Load` IE）、802.11r/k/v 快速漫游能力位、同频拥挤度、最空闲信道建议与 0–100 漫游评分。每次漫游实时落盘，明确区分 `[同 AP 切频段]` 与 `[跨 AP 漫游]`。
+- **BLE 深度识别。** 上下分区呈现：上方是当前**已连接**到 Mac 的外设（AirPods、Magic Keyboard、Apple Watch——连接后停止广播，普通 BLE 扫描器完全看不见），下方是周围**正在广播**的设备——基于公开广播帧直接解码识别为 `AirTag`、`Find My`、`iBeacon`、`Eddystone-URL`、`Tile`、`SmartTag`、`Google FMDN`、`小米 MiBeacon`、`RuuviTag`、`Swift Pair`、`iPhone`、`iPad`、`Mac`、`Apple Watch`、`HomePod`、`Apple TV`，告别满屏匿名的厂商代号墙。在任意视图（Wi-Fi / BLE / Bonjour / LAN）选中一行按 `Enter` 或 `i` 即可打开详情弹窗查看原始字段、解码载荷与 RSSI 历史曲线。
+- **链路健康度。** 1 Hz 持续探测网关与外网锚点。`Link` 行直观输出 `gw 4 ms · 0% · WAN 14 ms · 0% · 抖动 2 ms`——即便 AP 信号高达 `-52 dBm`，上游路由器或运营商丢包也能一眼识破。
+- **RF 环境扰动监测。** 按物理 AP 滚动计算 RSSI 标准差（`σ`），标定 `稳定` / `活跃`（运行 `diting calibrate` 后提供 `安静` 基线）。如实反映多径射频场是否发生扰动——只报相关性，绝不虚构因果。**不是** Wi-Fi 人员感知，边界说明见 [`docs/zh/explainers/wifi-sensing.md`](explainers/wifi-sensing.md)。
+- **统一事件流。** 漫游、RF 扰动、延迟尖峰、丢包风暴、链路切换、无线威胁与 BLE / LAN / Bonjour 设备进出统一汇入环形缓冲区。TUI 内按 `m` 检索最近 1000 条，或用 `diting stream` / `diting capture` 输出标准 JSONL 事件流。
 
-举个例子：你在房间之间走动，Mac 死死黏在五小时之前关联的那台 AP 上
-（-75 dBm），旁边明明就有 -45 dBm 同名 AP。Zoom 卡顿，你抱怨网络。
-Apple 的面板不会告诉你你连在哪台 AP；谛听会，而且按 `c` 一键循环关
-再开 Wi-Fi，让 macOS 重新 auto-join，关联到信号最强的 BSSID。和「点
-菜单关 Wi-Fi 再开」同一条路径，一次按键搞定。
+典型场景：你抱着笔记本从书房走到客厅，Mac 仍死死黏在五小时前关联的 `-75 dBm` 远端 AP 上，对三米外同 SSID 的 `-45 dBm` AP 视而不见。会议语音断续时，`diting` 直接标出当前绑定的物理 AP 与更优候选评分，按一下 `c` 即可自动循环开关网卡触发 macOS 重新关联到最强 BSSID。
 
-## 你能用它做什么
+## 菜单栏与 7x24 后台哨兵（`diting.app` 与 `diting daemon`）
 
-- **排查家里 / 办公室网络问题。** Zoom 卡 —— 是 RSSI？网关？WAN？
-  信道拥挤？还是有人在霸占带宽？诊断面板 + `Link` 行 + 事件条把
-  问题缩小到具体原因，你不用读原始包。
-- **找身边的蓝牙设备。** 这个房间里有哪些 IoT 设备？我那只 AirTag
-  在哪？BLE 列表对每个广播设备解析厂商 + 协议；详情模态里的 RSSI
-  sparkline 让你按信号强度走过去找。匿名广播（只有 vendor + RSSI、
-  没有名字）需要先被持续观察 5 秒才会触发 `seen` 事件，能压掉
-  密集 RF 环境里那种单包 ghost 闪现，又保留真实的路过接触；可以
-  通过 `--ble-presence-gate DURATION`（填 `0` 抓住每一个瞬态广播）
-  调整。
-- **看谁在用你的 Wi-Fi。** 第四个面板（按 `n` 切到 LAN 视图）列出
-  本地子网上每一台主机 —— IP、MAC、厂商、主机名、Bonjour 名字。
-  靠 ARP cache + ICMP sweep 实现，不用登路由器后台。默认扫 /24，
-  设环境变量 `DITING_LAN_INVENTORY_WIDE=1` 切到 /22 适合更大的
-  家庭子网。
-- **抓异常信号。** 延迟尖峰、丢包风暴、说不清原因的 RF 波动 ——
-  谛听会告诉你什么时候变了什么。长时间会话以 `--log` JSONL 留底，
-  事后用 `diting analyze` 复盘。
-- **读出一段长时抓取的节律。** 把 `diting analyze` 指向一份过夜
-  的长日志（或多个文件 + `--since 7d`），它会浮出逐会话报告看不
-  出的东西：BLE 到达节律（峰/谷小时）、停留分布（人流 vs 常驻）、
-  按*稳定*身份计数的设备人口（真实设备，而非轮换地址）、按场景的
-  off-hours 活动，以及跨信号共现（丢包集中在到达繁忙的时段 →
-  空口争用）—— 外加按小时 / 热力图 / 网络 / 每日趋势 / 主要贡献
-  来源等图表。
-- **用 agent 或脚本驱动它。** `status`、`scan`、`analyze`、`replay`、
-  `troubleshoot`、`checkup`、`outages`、`report`、`companion`、`daemon`、`capture`、
-  `setup`、`update`、`capabilities` 都接受 `--json`，输出干净的机器可读结果
-  （即使 `--lang zh`，键也保持稳定英文），`stream` 则输出规范 JSONL；CLI 绝不
-  打印 traceback，且退出码有明确约定。见 [给 agent / 脚本调用](#给-agent--脚本调用)。
-- **7x24 后台哨兵与 macOS 菜单栏。** `diting daemon install` 可注册用户级
-  `launchd` 后台常驻服务（`dev.ccy.diting.daemon`），在关闭终端后依然持续监测
-  局域网设备进出、断网记录（`diting outages`）、7 天网络稳定性与陌生设备驻留周报
-  （`diting report`）并响应 `diting-mobile` 加密远程指令；配合 `diting.app`
-  原生菜单栏浮窗，无需打开终端即可扫码配对手机、查看实时链路与 7 天健康度趋势、
-  一键启停守护进程及切换远程摄像头开关。启动交互式 TUI 时会自动识别运行中的守护进程
-  （`守护进程：运行中`），避免重复同步冲突。
-- **把数据交给 AI 聊天做更深的解读。**
-  `diting analyze --for-llm` 写出**一个**自包含的 `.md`（分析师
-  提示词 + 完整报告）并**复制到剪贴板** —— 打开任意 AI 聊天
-  （Claude / ChatGPT / DeepSeek / Gemini / Kimi / ……），粘贴，
-  就能拿回模式聚类、假设排序、后续调查建议。加 `--anonymize`
-  在粘到公网 LLM 前把 SSID / BSSID / RFC1918 IP / 主机名 / BLE
-  标识 / LAN MAC 全部替换为稳定句柄。句柄↔原值的对应表只打到
-  你的终端 —— 不会写进文件，也不会进剪贴板。
-- **（未来）室内人员感知。** 长期目标，需要外置硬件配合。详见
-  [路线图](#路线图)。
+日常守望网络无需一直开着终端窗口：
+
+- **`diting daemon`（用户级 `launchd` 常驻服务）。** 执行 `diting daemon install` 即可在当前用户下注册并启动 `~/Library/LaunchAgents/dev.ccy.diting.daemon.plist`（无需 `sudo` 或 root 权限）。守护进程在后台持续追踪链路切换、断网起止、局域网设备上下线、陌生设备驻留时长与 `diting-mobile` 加密指令同步，并将最新运行态原子写入 `~/.diting/daemon-status.json`（`0600`）。
+- **`diting.app` 菜单栏浮窗。** 启动 `diting.app`（或在浮窗内勾选**开机自启**）即可在 macOS 顶部菜单栏驻留原生 SwiftUI 暗色控制面板：
+  - 一眼查看当前 SSID / 物理 AP、RSSI、信道、网关与外网延迟及当前场景；
+  - 内置 7 天网络稳定性评分（`0–100`）、等级、迷你趋势图、故障归因与长时间驻留新设备提醒；
+  - **零终端扫码配对手机**：直接在菜单栏展开配对二维码、查看在线手机连接数、随时开关**远程摄像头**隐私授权；
+  - 一键启停后台守护、切换开机自启，或一键在终端拉起 **TUI 仪表盘**、**房间隐私体检**与 **7 天周报**。
+- **守护进程与 TUI 无缝共存。** 当后台 `daemon` 正在运行时打开终端 `diting` TUI，界面会自动识别 `~/.diting/daemon.lock` 并在顶栏提示 `守护进程：运行中`，同时自动静默 TUI 自身的重复推送与断网落盘，避免多进程序号竞争。
+- **断网账本与 7 天网络周报（`diting outages` 与 `diting report` / TUI `w`）。** 每次 Wi-Fi 掉线、网关失联或运营商外网中断都会连同根因归类（`wifi_drop` / `gateway_unreachable` / `wan_unreachable`）记录进 `~/.diting/outages.jsonl`。在 TUI 内按 `w` 或执行 `diting report --days 7 --markdown`，即可生成包含 0–100 健康度评分、运营商 vs 路由器 vs Wi-Fi 责任占比、24 小时抖动高发时段聚类与未确认新设备驻留明细的完整周报。
+
+## 房间隐私与路由器安全体检（`diting checkup`）
+
+入住酒店、民宿、进入会议室，或定期排查自家网络时，`diting checkup` 提供显式触发的四维安全巡检（终端可读报告用 `diting checkup`，机器集成用 `diting checkup --json`）：
+
+1. **局域网隐藏摄像头与流媒体终端排查。** 扫描当前子网主机，发送 ONVIF WS-Discovery 探测，对常见摄像头 TCP 端口（`80`、`443`、`554`、`8000`、`8080`、`8554`、`37777` 等）做有界探测，并进一步通过 RTSP `OPTIONS` 握手与 HTTP 服务指纹核实真实网络摄像头与 NVR，区分普通电脑与视频采集设备。
+2. **周边直连 Wi-Fi 偷拍热点扫描。** 识别未接入当前路由器、但正在附近广播点对点热点的常见针孔/电池摄像头 SSID 与厂商 OUI 特征。
+3. **陌生蓝牙追踪器排查。** 从耳机、电脑等日常蓝牙设备中剥离出个人定位追踪器（`AirTag`、离群 `Find My` 配件、`SmartTag`、`Tile`、Google Find My Device 标签）及摄像头配网蓝牙信标。
+4. **路由器网关只读安全审计。** 向默认网关查询 UPnP IGD 端口映射表与 NAT-PMP 暴露项，扫描网关暴露的高危管理端口（`21`、`23`、`7547` TR-069、`5555` ADB、`3389` 等），并通过随机域名 NXDOMAIN 对照可信公共 DNS 检测路由器 DNS 劫持。
+
+**诚实的物理边界：** `diting checkup` 审计无线电与 IP 网络控制面。如果某台微型摄像头完全关闭了 Wi-Fi/蓝牙、仅往本地 SD 卡离线录像，它不会发出任何射频报文——高风险场所请务必结合肉眼光学镜头排查与红外补光检查。
+
+## 手机双环境协同（`diting-mobile` 与 `diting companion`）
+
+将桌面端 `diting` 与手机端 **diting-mobile** 配对后，手机既能远程看护家里的网络，又能随身扫描手机当前所在的网络：
+
+- **双环境独立工作区（`本机 | 远端`）。** 轻点手机顶栏切换器即可在两套环境间干净重排底部导航栏（零灰置失效页签）：
+  - **本机模式（调用手机自身传感器）：** BLE 近场信号寻物雷达（按信号冷热梯度找回 AirTag / 耳机）+ `follows_you` 跨地点反尾随告警、局域网扫描（回家连上同一 Wi-Fi 时自动融合桌面端完整 ARP 设备库）、Bonjour 服务透视，以及连接诊断（蜂窝/网卡状态、网关/外网探针、上下行测速与 Bufferbloat 评级、房间 Wi-Fi 死角打点实测）。
+  - **远端模式（随时随地连接家中配对 Mac）：** 在公司或 5G 网络下实时查看家中 Mac 链路与守护状态、7 天网络稳定性与新设备周报卡片、持久化的家中完整 LAN 设备清单、跨网远程控制（触发 `checkup.run` 隐私网关体检、`lan.refresh` 重扫、`lan.wol` 远程唤醒局域网电脑、`lan.port_scan` 内网端口探测、修改设备备注与信任标记），以及按需开启的远程摄像头巡视。
+  - **跨环境统一通知中心。** 默认按时间流混排 `[本机]` 与 `[远端]` 全部事件，无需来回切模式；抽屉内支持按来源（`全部 / 本机 / 远端`）、`仅告警`、事件类别、时间窗口与关键词组合过滤。
+- **端到端加密（E2EE）。** 在 `diting.app` 菜单栏浮窗、TUI 按 `k` 或命令行 `diting companion pair` 生成配对二维码。256 位对称密钥**只存在于二维码中**（`diting-pair://v1?...`）；所有事件、设备快照、控制指令与相机画面均在本地经 libsodium XSalsa20-Poly1305（`secretbox`）加密封装。
+- **零知识盲中继（`https://diting-relay.ccy.dev`）。** Cloudflare Worker + Durable Object WebSocket + D1 中继仅通过 `sha256(HMAC(key, "diting-companion/v1 relay-auth"))` 校验通道权限，只存储与转发密文，解绑通道立即写入 `410 Gone` 墓碑；APNs 推送默认采用 `opaque` 无内容门铃模式，由手机本地 Notification Service Extension 在设备端解密渲染通知正文（SSID、BSSID、IP、MAC 与设备名永不以明文经过 Cloudflare 或 Apple）。
+- **诚实的边界。** 远端数据源是配对的那台 Mac：在保持唤醒的桌面 Mac（Mac mini、iMac 或接电源常开的 MacBook）上执行 `diting daemon install` 即可获得 7x24 家庭守护；笔记本合盖休眠期间远端采集会暂停，唤醒后自动恢复。
 
 ## 场景（`--scene SCENE`）
 
-diting 内置「你现在身处什么环境」的概念。当前支持四种场景，
-每种针对一类环境调过：
+`diting` 根据当前所处环境自动调整蓝牙去噪门限与局域网主动探测礼仪：
 
-| Scene | 适用场合 | 改了什么 |
-|---|---|---|
-| `home`（默认） | 公寓 / 自有 Wi-Fi、≤ 15 BLE、单 AP | BLE presence gate **5 s** —— 杀掉 0 s ghost 闪现，保留短时接触 |
-| `office` | 公司楼层、企业 Wi-Fi、密集 BLE + 多 AP | BLE presence gate **15 s** —— 吸收掉 Continuity RPA 轮换基线 |
-| `public` | 咖啡馆 / 高铁 / 飞机 / 公共 Wi-Fi | BLE presence gate **30 s** —— 几乎都是路人 |
-| `audit` | 主动排查（安全研究、设备调试、取证） | BLE presence gate **0 s** —— 每个广播都记 |
+| 场景 | 典型环境 | BLE 匿名出现门限 | LAN 主动探测 |
+|---|---|---|---|
+| `home`（默认） | 家庭 / 自有公寓 Wi-Fi | **5 s** —— 过滤单包幽灵闪现，保留真实短暂停留 | **默认开启** |
+| `office` | 公司办公区、802.1X 企业网、高密多 AP | **15 s** —— 吸收 Apple Continuity 地址轮换底噪 | **默认开启** |
+| `public` | 咖啡馆 / 酒店 / 机场 / 高铁公共 Wi-Fi | **30 s** —— 过滤高频流动路人 | **默认关闭**（按大写 `P` 弹单次确认框） |
+| `audit` | 安全研究、实验室联调、全量取证排查 | **0 s** —— 记录每一条原始广播报文 | **默认开启** |
 
-### 自动识别（默认）
+### 自动识别与 `scenes.yaml` 固定策略
 
-不传 `--scene`、也不设 `DITING_SCENE` 时，diting 启动时会自己看
-当前 Wi-Fi 连接来选场景。规则简单、固定、只读本地状态 ——
-不发探测、不调云：
+未传 `--scene` 且未设 `DITING_SCENE` 时，`diting` 启动时仅读取本机关联状态完成确定性判定（不发任何外部探测包）：
 
-1. **企业认证**（WPA2 Enterprise / WPA3 Enterprise / 802.1X）→ `office`
-2. **CoreWLAN 缓存里有 ≥ 30 个 BSSID** → `office`
-3. **其他** → `home`
-
-`public` 保持手动（无主动探测时区分不开公共 Wi-Fi 和邻居开放 AP）。
-自动识别命中时，diting 会往 stderr 打一行 banner 说明选了什么、
-为什么：
-
-```
-$ diting
-auto-detected scene: office (WPA2 Enterprise auth)
-```
-
-设 `DITING_SCENE_QUIET=1` 可以静音。
-
-### 用 `scenes.yaml` 锁定常用网络
-
-经常去的网络，把 `scenes.example.yaml` 拷成 `scenes.yaml`（已
-git-ignored），把 SSID → 场景固定下来：
+1. 命中 `~/.config/diting/scenes.yaml`（支持按 `ssid` 或 `gateway_mac` 区分 `eduroam` 等同名网络）→ 采用锁定场景；
+2. 当前连接为 WPA2 / WPA3 Enterprise（802.1X）认证，或最近一次扫描可见 `≥ 30` 个 BSSID → `office`；
+3. 其余情况 → `home`（`public` 保持显式指定，避免被动状态下误判开放热点）。
 
 ```yaml
+# ~/.config/diting/scenes.yaml（可从 scenes.example.yaml 复制）
 networks:
   - ssid: HomeNet
     scene: home
-  - ssid: Meituan
+  - ssid: CorpWiFi
     scene: office
-  # SSID 重名时（比如 eduroam）用 gateway_mac 区分：
   - gateway_mac: 14:51:7e:71:5a:1a
     scene: office
 ```
 
-yaml 命中优先级高于启发式判断。banner 变成：
+设置 `DITING_SCENE_QUIET=1` 可隐藏启动时 stderr 上的场景提示；单次运行可用 `--ble-presence-gate 0s` 覆盖蓝牙门限。
 
-```
-pinned scene: office (matched "Meituan" in scenes.yaml)
-```
+## 局域网设备识别
 
-环境变量 `DITING_SCENES_FILE=/path/to/scenes.yaml` 可以换路径。
+按 `n` 切到第四个视图（LAN），无需登录路由器后台即可盘点本地 `/24` 子网（设 `DITING_LAN_INVENTORY_WIDE=1` 可扩展至 `/22` 共 1022 台主机）：
 
-### 强制指定
+- **三级 IEEE OUI 最长前缀匹配** —— 依次检索 MA-L（24 位）→ MA-M（28 位）→ MA-S（36 位）共约 5.7 万条离线厂商映射，连涂鸦、Aqara、Tapo、乐橙等仅注册 36 位子段的智能家居模组也能准确识别，并自动清洗冗长工商后缀（`NEW H3C TECHNOLOGIES CO., LTD` → `New H3C`）。
+- **反向 DNS + 实时 Bonjour 交叉融合** —— 关联路由器 PTR 主机名与同 IP 下的 mDNS 服务记录（`_airplay._tcp`、`_hap._tcp`、`_smb._tcp`、`_ipp._tcp` 等）。
+- **场景门控主动发现** —— 单播 NBNS 状态查询（`UDP 137`）、组播 SSDP `M-SEARCH`（`UDP 1900`）、mDNS 元服务枚举（`UDP 5353`）以及带安全加固的 UPnP `LOCATION` XML `friendlyName` / `modelName` 提取（严格校验内网源 IP 一致、禁重定向、防 XXE 注入）。
+- **TTL 指纹与 12 类设备归类** —— 综合 ICMP TTL 操作系统分桶（`unix` 50–64 / `windows` 100–128 / `router` 200–255）、厂商、Bonjour 服务与 NBNS/UPnP 字段，自动归类为 `phone | tablet | laptop | desktop | tv | camera | smart-home | printer | nas | gaming | speaker | router`。
+- **主机详情交互操作（选中行按 `Enter` 或 `i`）** —— 支持实时 ICMP 连通探测（`p`）、常见服务 TCP 端口扫描（`s`）、发送 Wake-on-LAN 魔术包唤醒主机（`w`），以及切换 `已确认 / 未确认` 信任标记（`t`）。首次发现未满 24 小时的设备自动标注 `[新]`。
 
-CLI flag 和环境变量仍然优先级最高，能覆盖 scenes.yaml 和启发式：
+在 `public` 公共网络场景下，主动探测默认关闭；在 LAN 面板按大写 **`P`** 会弹出带 2 秒防误触冷却的知情确认框，确认后仅执行**单轮**主动扫描（写入 `lan_active_probe_consented` 审计事件），随后立即恢复纯被动监听。
 
-```
-diting --scene office             # 本次会话
-DITING_SCENE=office diting        # 长期偏好（写进 shell rc）
-```
+## 事后时序分析（`diting analyze`）
 
-激活的场景会被打进 JSONL 会话头（`session_meta`），让 `diting
-analyze` 按场景分组做跨会话聚合；`--for-llm` bundle 会把场景的
-基线预期注入到 prompt template —— LLM 把 office 环境的噪声读
-作「正常基线」而不是「异常」，把 home 环境的小波动读作「值得
-注意」而不是「噪声」。
-
-`--ble-presence-gate D` 仍然可以覆盖场景默认的门控，给你单次
-会话的精细控制空间。
-
-## LAN 识别能力
-
-LAN 视图（第四次按 `n`）通过 ARP + ICMP 扫遍本地 /24 子网的每一
-台主机，再分层富集：
-
-- **多层级 OUI 查询** —— IEEE MA-L（24 位）→ MA-M（28 位）→
-  MA-S（36 位），最长前缀胜出。三个 JSON 一共带 ~5.7 万条厂商
-  映射，所以 Tuya / Aqara / Tapo / Imou 这类只在 MA-S 注册子段
-  的小白牌 IoT 厂商也能被命中。
-- **厂商名规范化** —— 把 IEEE 原文缩短为列宽内可读形式
-  （`NEW H3C TECHNOLOGIES CO., LTD` → `New H3C`，
-  `SHENZHEN BILIAN ELECTRONIC CO.,LTD` → `Bilian`）。原文在
-  详情模态里以 dim 续行展示，方便核对。
-- **反向 DNS + Bonjour 交叉引用** —— 路由器有 PTR 记录时走
-  `gethostbyaddr`；同时遍历当前的 Bonjour 状态，把对得上 IP
-  的 host 名 + service 类目带进来。
-- **主动探测** —— NBNS Status Query（UDP 137 unicast）、SSDP
-  M-SEARCH（UDP 1900 multicast）、以及一条 mDNS browse query
-  到 meta-service 记录。可选地再 HTTP 拉一下 UPnP LOCATION
-  XML，提取 `friendlyName` + `modelName`。这一层是给那些不发
-  Bonjour 也没有反向 DNS 的设备（多数 Windows 机器、摄像头、
-  智能电视、NAS）打开身份的关键。
-- **TTL 指纹** —— ICMP 回包本来就带 TTL，diting 把它分桶为
-  `unix`（50-64）/ `windows`（100-128）/ `router`（200-255），
-  在详情模态里渲染为 `TTL 64 (unix)`。
-- **设备分类** —— 一张规则表消费 vendor、Bonjour 类目、
-  NBNS / UPnP 字段、TTL，输出 12 类之一：`phone | tablet | laptop |
-  desktop | tv | camera | smart-home | printer | nas | gaming
-  | speaker | router`。在 LAN 行的最左侧数据列展示。
-
-首次出现时间在 24 小时以内的行，前面带 `[新]` chip，让陌生
-设备一眼能挑出来。
-
-### 主动探测按场景门控
-
-主动探测是 LAN 识别里**唯一向其他主机发包**的一环。为了保持
-礼貌，diting 按当前 scene 决定要不要默认开：
-
-| 场景     | NBNS + SSDP + mDNS-meta | 理由                                                                              |
-|----------|--------------------------|-----------------------------------------------------------------------------------|
-| `home`   | 默认开                   | 自己的网络，探测的是自己买的设备                                                    |
-| `office` | 默认开                   | 公司网络底噪里本来就有这些协议，多发不显眼                                          |
-| `audit`  | 默认开                   | 你正在主动排查，把能挖的都挖出来                                                    |
-| `public` | **默认关**               | 咖啡馆 / 酒店 / 机场 —— 不是你的网络，别人的设备没同意被你扫                       |
-
-两个 env 在启动时可以覆盖 scene 默认值：
-
-- `DITING_LAN_PROBE=0|1` —— 不管 scene 如何，强制把探测关掉 / 打开
-- `DITING_LAN_UPNP_FETCH=0|1` —— 控制 UPnP LOCATION URL 的可选
-  HTTP 拉取（`0` 时 M-SEARCH 仍然发，但跳过后续的 fetch）。默认开。
-
-### Public scene 的一次性确认
-
-在 `public` scene 下，LAN 视图的大写 **`P`** 键打开一个确认
-模态：
-
-```
-┌─ LAN 主动探测 ────────────────────────────────────────┐
-│  场景：public        网络：HotelGuest                 │
-│                                                       │
-│  主动探测会向当前网络中的**其他**设备发送 UDP 报文：  │
-│    · NBNS UDP 137 unicast                             │
-│    · SSDP M-SEARCH UDP 1900 multicast                 │
-│    · mDNS UDP 5353 multicast                          │
-│                                                       │
-│  在公共网络下你需要明确：                             │
-│    · 其他客人的设备会收到你的探测包                   │
-│    · 酒店 / 机场的 IDS 可能将其判定为扫描行为         │
-│    · 网关 captive portal 可能限速甚至踢出网络         │
-│                                                       │
-│  单次探测。下次再按需重新确认。                       │
-│                                                       │
-│  [ esc 取消 ]   [ 等待 2 秒 ]                         │
-└───────────────────────────────────────────────────────┘
-```
-
-等 2 秒冷却之后按 `y`（冷却用来防误触），运行**一次**主动探测
-sweep 并向 JSONL log 写入 `lan_active_probe_consented` 这一行。
-之后所有 sweep 都回到 passive；每次按 `P` 都会重新弹模态，没有
-sticky state。
-
-## 名字由来
-
-**谛听** 是中国佛教传说中的一头神兽 —— 地藏王菩萨的坐骑。
-相传它能听见天上、地下以及十方一切声音；伏耳贴地，便能辨
-善恶、识真伪、知前世今生。你的 Mac 桌前也有一片小小的十方
-—— Wi-Fi 来来去去、BLE 设备在身旁低声广播、上游链路在悄悄
-丢包 —— 它却从来不替你转述一句。
-
-**天耳**（tianer）—— 字面意思「天上的耳朵」—— 是佛家
-「六神通」之一「天耳通」所凭借的那只耳：能闻凡夫之耳所不能
-闻 —— 无论太远、太轻、还是太隐蔽。谛听之所以能闻十方一切声，
-凭的正是这只耳 —— 它是听者，天耳才是它真正用以听的那只耳。
-
-## 快速开始
-
-```bash
-curl -fsSL https://ccy.dev/diting/install | bash
-diting
-```
-
-或者直接通过 Homebrew Tap 安装（一条命令同时装好 `diting` CLI 与 `/Applications/diting.app` 菜单栏应用）：
-
-```bash
-brew install --cask chenchaoyi/tap/diting
-```
-
-一行搞定。你的机器上**不需要** Python、`uv`、Xcode 命令行工具——
-curl 安装脚本会下载一份自包含的二进制 + `diting.app` bundle，分别落到
-`~/.local/share/diting/` 和 `~/Library/Application Support/diting/`
-（同样兼容原 GitHub 地址 `https://raw.githubusercontent.com/chenchaoyi/diting/main/install.sh`，国内镜像同步后亦可使用 `https://ccy.pub/diting/install`）。
-首次运行 `diting.app` 会弹一个状态小窗口，依次引导你走过三个 macOS 权限
-弹窗——「定位服务 → 蓝牙 → 通知」——每次只出现一个。每个都点 Allow，
-TUI 就会启动并显示完整的 SSID / BSSID / BLE 数据；之后 watchdog 检测
-到异常时发出的通知也会带 diting 自己的 logo。
-
-> **为什么需要辅助进程？** macOS 14.4+ 把 SSID 与 BSSID 隐藏成 None，
-> 除非调用进程已被授予「定位服务」权限。从 Terminal 启动的 Python CLI
-> 进不了那个权限列表，但一个小 `.app` bundle 可以。`diting` 调用它取
-> 扫描数据，从而拿回真实值。在 TUI 里按 `?` 看完整说明。
-
-锁版本：
-
-```bash
-DITING_VERSION=v3.1.0 curl -fsSL https://ccy.dev/diting/install | bash
-```
-
-国内网络？GitHub 直连下载卡住时（`curl --max-time 20`），installer 会
-依次走一串公开镜像（`ghfast.top` → `gh-proxy.com` → `ghproxy.net`），
-并且每次下载前都做内容校验——镜像如果返回的是 HTML 报错/落地页（`200`
-但不是真文件）会被跳过，自动试下一个。`SHASUMS256.txt` 始终优先从 GitHub
-直连获取（与 tarball 来源无关），SHA256 校验也始终锚定它，所以恶意镜像
-没法塞进伪造的 tarball。如果你已经知道 GitHub 在你的网络上完全不通，可以
-跳过 20 秒的 GitHub 首次尝试：
-
-```bash
-DITING_INSTALL_MIRROR=ghproxy curl -fsSL https://ccy.dev/diting/install | bash
-```
-
-`DITING_INSTALL_MIRROR` 的其它取值：
-
-- `github` —— 仅 canonical，不走任何镜像（单一信任路径）。
-- `https://你的代理/` —— 用自定义/自建的 GitHub 代理作为唯一镜像（前缀
-  形式：`<代理><github-url>`）。自己跑代理、想完全掌控信任路径时最合适。
-
-如果连 `install.sh` 本身都拉不下来——典型报错是 `curl: (35) …
-SSL_ERROR_SYSCALL in connection to raw.githubusercontent.com:443`——
-拦截发生在脚本运行之前，脚本里写什么都救不了。用同样的代理前缀拉脚本
-本身：
-
-```bash
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/chenchaoyi/diting/main/install.sh | bash
-```
-
-诚实的提醒：把代理给的脚本直接管道进 `bash`，等于把脚本内容托付给该
-代理（脚本内部的 SHA256 校验只保护后续下载的 release 资产）。介意的话
-先下载、读一遍、再执行：
-
-```bash
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/chenchaoyi/diting/main/install.sh -o install.sh
-less install.sh   # 约 700 行带注释的 bash
-bash install.sh
-```
-
-### 源码安装（贡献者路径）
-
-需要 Python 3.11+、[uv](https://docs.astral.sh/uv/) 与 Xcode 命令行工具
-（辅助进程会从 Swift 源码现场编译）。
-
-```bash
-git clone git@github.com:chenchaoyi/diting.git
-cd diting
-uv sync
-make helper          # 一次：编译 + 签 Swift 辅助 bundle
-open helper/diting-tianer.app   # 一次：授予「定位 → 蓝牙 → 通知」
-uv run diting
-```
-
-`uv run diting` 与 curl 装的 `diting` 可以同机共存——开发者路径继续从
-仓库内的 helper 取数据，安装好的 binary 走自己的 Application Support
-副本。
-
-## 事后分析（`diting analyze`）
-
-把 `diting analyze <log.jsonl>` 指向 `--log` 产出的 JSONL，会
-得到一份基于规则的报告 —— 命中各种启发式（`频繁的跨 AP 漫游`、
-`观察到真正的丢包`、`反复断开重连` 等等）+ 连接时间线 +
-按 insight 给出可落地的 TODO。
-
-指向多个文件（shell 通配符）+ 可选 `--since DURATION` 过滤
-窗口，就能看到单会话报告看不出的模式：
+用 `diting --log` 记录交互会话，或用 `diting stream --sensors all --out cap.jsonl` / `diting capture start --name nightwatch --sensors all` 长期采集后，交给 `diting analyze` 复盘：
 
 ```bash
 diting analyze diting-*.jsonl --since 30d
 ```
 
-…在每个会话块之后，只要这是一次长时段抓取（一份过夜的长日志
-≥ 2 小时、多个文件、或带 `--since` 窗口），就会追加**时序与人口
-洞察**：
+除单次会话的规则诊断与待办建议（`频繁的跨 AP 漫游`、`观察到真正的丢包`、`反复断开重连` 等）外，跨文件或长时段（`≥ 2 小时`）日志还会自动生成**时序与设备人口洞察**：
 
-- **BLE 到达节律** —— 峰/谷小时，以及活动是明显的日周期（人进进
-  出出）还是平的背景
-- **停留分布** —— 短暂过客 vs 逗留 vs 常驻（p50 / p90），把高短暂
-  占比读作人流，而非固定设备群
-- **设备人口** —— 按**稳定身份**计数的不同*物理*设备（绝不用滚动的
-  BLE 地址，否则会报出成千上万的幻影），分为贯穿全程的固定装置 vs
-  单小时过客
-- **off-hours 活动** —— 按场景：在本应安静的时段（公司夜间、家里
-  工作日）出现的活动会被标记，比同样的活动出现在正常时段更值得注意
-- **跨信号共现** —— 当丢包 / 延迟 / 扰动集中在到达繁忙的时段，给出
-  一个假设（例如人到达带来的空口争用）+ 一个具体的后续抓取窗口 ——
-  绝不断言因果
-- **按小时分布** / **星期 × 小时热力图** —— 24 行 ASCII 柱状图 +
-  7×24 `▁▂▃▄▅▆▇█` 密度网格
-- **网络榜** —— 按关联 BSSID 分组的事件量排名
-- **每日趋势** —— 每天总数 + 7 天滚动均值
-- **主要贡献来源** —— BSSID 按 roam + RF-stir 次数；**BLE 设备按
-  出现次数**（按稳定身份计，隐私轮换设备的多个地址折叠为一行）；
-  LAN 主机按 DHCP 轮换次数
-- **监听覆盖** —— 哪些信号被监听，以及*安静*意味着什么：活跃探测下
-  的 0 个 `latency_spike` 读作「已探测、链路稳定」，不是「未知」；
-  未活跃的监听标为「未监听」。于是一份安静的抓取也能说出点东西。
-- **连接质量** —— RSSI p50 / min / max、SNR，以及稳定的信道 / 频段 /
-  PHY，所以即使是静止的单 BSSID 会话也能传达信号强度。
-- **邻居** —— 可见 BSSID 数 + 同信道数，提供 roam 事件无法传达的干扰
-  背景。
+- **BLE 到达节律与停留分布** —— 识别每日峰谷时段，区分匆匆路过、短时逗留与常驻设备（`p50` / `p90`），全程按抗地址轮换的**稳定物理设备身份**去重计数（原理见 [`docs/zh/explainers/ble-identity.md`](explainers/ble-identity.md)）。
+- **场景感知的非工作时段活动与跨信号共现** —— 自动标记办公区深夜异常活跃，或在丢包集中于人员到达高峰时提出空口争用假设与下一步验证窗口。
+- **ASCII 密度图表与「静默语义」** —— 输出 24 小时柱状分布、7x24 `▁▂▃▄▅▆▇█` 星期×小时热力图、7 日滚动趋势、主要贡献源排行，以及明确的监听覆盖证明（严格区分「已持续探测且 0 尖峰」与「未开启该传感器」）。
 
-`--since` 接受 `30d` / `7d` / `24h` / `90m` / `60s`。短的单会话
-日志（无 `--since`、不到约 2 小时）保持精简的逐会话布局。整份报告
-也能通过 `diting analyze --json` 输出为单个 JSON 文档 —— 见
-[给 agent / 脚本调用](#给-agent--脚本调用)。
-
-### 把数据交给 AI 聊天做更深解读
-
-```bash
-diting analyze diting-*.jsonl --since 30d --for-llm
-```
-
-写出**一个**自包含文件 —— `./diting-analysis-for-llm-<时间戳>.md`
-—— 并**复制到剪贴板**。文件里先是分析师提示词，紧接着内联整份
-Markdown 报告（排行数据用表格、ASCII 图用围栏代码块、附 Glossary
-段定义 diting 术语），所以模型一次就拿到指令 + 数据。流程就是：
-
-```
-运行 → 打开任意 AI 聊天 → ⌘V → 提交
-```
-
-不用拖拽、不用复制第二次。在 `--lang zh` 下，整份文档 —— 分析师
-提示词和报告 —— 都用中文写，且提示词要求模型用中文回答，所以你拿回
-的是中文分析（`ble_device_seen` 这类技术 token 保持原样）。任何有
-能力的聊天都行 —— Claude（`claude.ai`）、ChatGPT（`chat.openai.com`）、
-DeepSeek（`chat.deepseek.com`）、Gemini、Kimi，随你用。`-o PATH` 指定
-输出（`-o run.md` 给文件，`-o dir/` 给目录）。没有 API key、没有
-遥测、没有上传 —— diting 把文件写在本地、放进你的剪贴板，谁能看
-由你决定。
-
-想让模型拿到完整的事件日志、而不只是提炼后的简报？加 `--raw`：
-
-```bash
-diting analyze diting-20260608.jsonl --for-llm --raw
-```
-
-简报照样进剪贴板；`--raw` 额外提示你把**已有的 `.jsonl` 附**到同一个
-聊天（它引用原文件 —— 不复制、不重写），且提示词会告诉模型原始日志已
-附上，供深挖细节（精确时间戳、RSSI 序列、事件顺序），而人口计数仍以
-简报里按稳定身份的数字为准。原始日志很大，所以是文件附件、不是粘贴。
-加 `--anonymize` 时，diting 唯一会写的文件是脱敏的
-`diting-raw-anonymized-<时间戳>.jsonl`（真实标识符 —— 含设备名 —— 用
-简报的句柄替换），你附它而不是原文件。
-
-要粘进公网 LLM 时加 `--anonymize`：
+### 一键生成 AI 深度解读简报（`--for-llm --anonymize`）
 
 ```bash
 diting analyze diting-*.jsonl --since 30d --for-llm --anonymize
 ```
 
-SSID / BSSID / RFC1918 IP / 主机名 / BLE 标识 / LAN MAC 全部
-被替换为稳定句柄（`SSID_1`、`AP_1`、`IP_1`、`HOST_1`、`BLE_1`、
-`MAC_1`）。公网 IP（`8.8.8.8`、`1.1.1.1`）和厂商名（`Apple,
-Inc.`、`Cisco Systems`）原样保留。句柄↔原值的对应表只打到
-终端 —— 永远不写进文件、也不进剪贴板 —— 所以你事后能解码 LLM
-的引用，又不会把映射泄露到聊天里。
+生成**单份**自包含 `./diting-analysis-for-llm-<时间戳>.md`（内置领域分析师提示词 + 术语表 + 完整报告）并**自动复制到系统剪贴板**——打开 Claude、ChatGPT、DeepSeek、Gemini 或 Kimi 直接 `⌘V` 即可获得模式聚类与假设排序（`--lang zh` 下提示词与报告全中文输出）。
 
-### 给 agent / 脚本调用
+- 粘贴到公网大模型前加上 `--anonymize`：SSID、BSSID、内网 IP、主机名、BLE 名称/标识与 LAN MAC 会全部替换为确定性句柄（`SSID_1`、`AP_1`、`IP_1`、`HOST_1`、`BLE_1`、`MAC_1`）；句柄与原值的对照表**只打印在你的本地终端**，绝不写入文件或剪贴板。
+- 需要让模型下钻到逐秒原始事件时可加 `--raw`（配合 `--anonymize` 时会额外写出脱敏后的 `diting-raw-anonymized-<时间戳>.jsonl` 供作为附件上传）。
 
-CLI 是 JSON 优先且自描述的，编码 agent（Claude Code 等）或脚本无需
-抓取文字就能采集信号。先用 `diting capabilities --json` 发现整个命令面：
+## 给 agent / 脚本调用
+
+所有查询与控制子命令均采用 JSON 优先、自描述设计。先用 `diting capabilities --json` 发现完整命令契约：
 
 ```bash
-diting capabilities --json | jq '.commands[].name'   # 发现所有动词
-diting status --json | jq .connection.rssi_dbm       # 当前 RSSI
-diting scan --json | jq '.wifi | length'             # 一次性 Wi-Fi + BLE
-diting analyze diting-20260608.jsonl --json | jq .insights
-diting stream --duration 5m | jq -c 'select(.type=="roam")'  # 限时 JSONL
+diting capabilities --json | jq '.commands[].name'           # 枚举全部 16 个规范子命令
+diting status --json | jq .connection.rssi_dbm               # 读取当前 RSSI（未关联时退出码为 1）
+diting scan --wifi --ble --lan --mdns --json                 # 多传感器一次性快照
+diting checkup --json | jq '{verdict, gateway_audit}'        # 房间隐私与网关安全结构化结论
+diting troubleshoot zoom --json | jq .recommendations        # 场景化网络故障诊断建议
+diting outages --days 7 --json | jq .uptime_pct              # 最近 7 天可用率与断网账本
+diting report --days 7 --json | jq '{score, grade, devices}' # 7 天稳定性评分与新设备摘要
+diting daemon status --json                                  # 7x24 后台守护进程状态
+diting stream --sensors all --duration 5m | jq -c 'select(.type=="roam")'
 ```
 
-`status` / `scan` / `analyze` / `troubleshoot` / `checkup` / `setup` / `update` / `capabilities` 都接受
-`--json` 并打印单个 JSON 文档；`stream` / `replay`（以及 `capture`）输出规范事件日志
-JSONL（与 `analyze` 消费的格式相同）。JSON 走 stdout，所有人类文案（横幅、提示）走 stderr，且
-无论 `--lang` 如何，JSON 的键始终是稳定的英文。CLI 绝不打印
-traceback —— 意外错误只是一行 `diting: <消息>`（`--json` 下是
-`{"error", "code"}` JSON 对象），退出码稳定：`0` 正常 · `1` 运行时
-错误（含 `status` 未关联）· `2` 用法错误。`DITING_DEBUG=1` 可恢复
-traceback 便于调试。运行 `diting <子命令> --help` 查看每个命令的用法
-与示例，或参见 [agent 指南](agents.md)。
-
-动词为更贴合 agent 使用而重命名：`once` → `status`，`watch` /
-`monitor` → `stream`。旧名仍作为弃用别名可用（先在 stderr 打印一行
-提示，再转发）。
-
-## 切换语言
-
-```bash
-uv run diting --lang zh           # 强制中文
-DITING_LANG=zh uv run diting   # 用环境变量
-```
-
-不传任何参数时，`diting` 会自动嗅探系统 locale —— `LANG=zh_CN.UTF-8`
-默认走中文，其余默认英文。
+- **支持 `--json` 的命令：** `status` / `scan` / `analyze` / `replay` / `troubleshoot` / `checkup` / `outages` / `report` / `companion` / `daemon` / `capture` / `setup` / `update` / `capabilities` 均接受 `--json`；`stream` 与 `replay --json` 输出按行分隔的规范事件流 JSONL。
+- **确定性契约：** `--json` 模式下 `stdout` 只输出纯净 JSON，横幅、场景提示与结构化错误（`{"error": "...", "code": N}`）一律走 `stderr`；无论 `--lang` 为何，JSON 键名恒为稳定英文；除非显式设置 `DITING_DEBUG=1`，否则绝不打印 Python traceback；退出码固定为 `0` 成功 · `1` 运行时/未关联错误 · `2` 参数用法错误。
+- 完整调用范式见 [`docs/zh/agents.md`](agents.md)。
 
 ## 按键
 
 | 键 | 作用 |
 |-----|--------|
-| `q` | 退出 |
+| `q` | 退出 TUI |
 | `p` | 暂停 / 恢复轮询 |
-| `r` | 立即重扫（CoreWLAN ~5 秒限流仍然会生效） |
-| `s` | 排序切换 —— Wi-Fi：按 AP ↔ 按信号；Bonjour：service ↔ 按 host |
-| `n` | 切换附近视图：Wi-Fi BSSID → BLE → Bonjour → LAN |
-| `z` | 放大 —— 把附近列表面板放大到全屏（实时刷新、排序、选行照常可用）；再按 `z` 或 Esc 还原，按 `n` 切视图时放大状态会跟过去 |
-| `c` | 仅 Wi-Fi 视图：断开重连 —— 关再开 Wi-Fi，让系统重新挑选最强的 BSSID |
-| `m` | 打开 / 关闭事件浏览器 —— 最近 1000 条 漫游 / 扰动 / 延迟 / 丢包 / 链路 |
-| `k` | 打开 / 关闭 Companion 联动弹窗 —— 配对二维码、在线连接数与按 `c` 开关远程摄像头 |
+| `r` | 立即触发重扫（仍受 CoreWLAN ~5 秒硬件限流约束） |
+| `s` | 切换排序方式 —— Wi-Fi：按物理 AP ↔ 按信号强弱；Bonjour：按服务类型 ↔ 按主机 |
+| `n` | 切换「附近」面板视图：Wi-Fi BSSID → BLE → Bonjour → LAN |
+| `z` / `Esc` | 将「附近」列表面板全屏放大 / 还原（放大状态下按 `n` 切视图保持全屏） |
+| `↑` / `↓` | 在当前列表中上下移动选中行 |
+| `Enter` / `i` | 打开当前选中 Wi-Fi、BLE、Bonjour 或 LAN 行的详情弹窗 |
+| `c` | Wi-Fi 视图：强制重漫游（自动循环开关 Wi-Fi，触发 macOS 重新关联最强 BSSID） |
+| `j` | Wi-Fi 详情弹窗：加入当前查看的 SSID（已存网络走 Touch ID / 钥匙串确认；新个人网络弹出系统原生密码框） |
+| `p` / `s` / `w` / `t` | LAN 主机详情弹窗：ICMP 连通探测（`p`）· TCP 端口探测（`s`）· Wake-on-LAN 唤醒（`w`）· 切换已确认信任态（`t`） |
+| `P` | LAN 视图（仅 `public` 场景）：弹出带 2 秒冷却的单次局域网主动探测确认框 |
+| `m` | 打开 / 关闭事件浏览器（按 `0`–`8` 按类别过滤；`Enter` / `→` 展开启动基线普查） |
+| `w` | 打开 / 关闭 7 天网络健康与新设备周报弹窗 |
+| `k` | 打开 / 关闭手机协同配对弹窗（`r` 重新生成配对 · `u` 解除配对 · `c` 开关远程摄像头） |
+| `b` | 打开 / 关闭无线与网络术语速查手册（`Basics`） |
 | `?` | 打开 / 关闭应用内帮助页 |
-| `b` | 打开 / 关闭 Wi-Fi 基础知识：SSID、BSSID、信道、频段、加密、漫游评分 |
-| `j` | （在 Wi-Fi 详情页内）加入当前查看的 SSID —— 已保存过的网络通过 Touch ID（无指纹传感器的 Mac 则走登录密码）确认后无感加入，新网络弹出原生 macOS 密码框。**不是无损切换**：跨 SSID 会断开当前连接 ~2–5 秒。企业 / 802.1X 网络会被拒绝并提示。 |
 
-不走 TUI 的子命令 —— `status`、`scan`、`stream`、`calibrate`、`analyze`、
-`replay`、`troubleshoot`、`checkup`、`companion`、`capture`、`setup`、`update`、`capabilities` —— 都不走 dashboard：
+## 命令行速查
+
+全部 16 个非 TUI 子命令 —— `status`、`scan`、`stream`、`calibrate`、`analyze`、`replay`、`troubleshoot`、`checkup`、`outages`、`report`、`companion`、`daemon`、`capture`、`setup`、`update`、`capabilities` —— 均可在无头模式下直接执行：
 
 ```bash
-uv run diting status                     # 当前连接快照，随即退出
-uv run diting scan                       # 一次性 Wi-Fi + BLE 传感器快照
-uv run diting scan --lan --mdns          # 一次性 LAN 主机 + Bonjour 快照
-uv run diting stream                     # 无 TUI，逐行规范 JSONL（wifi+latency+rf）
-uv run diting stream --sensors all       # 全套传感器（加上 BLE / LAN / mDNS）
-uv run diting stream --out events.jsonl  # 追加 JSONL 到文件
-uv run diting stream --duration 5m       # 限时运行后退出
-uv run diting stream --notify            # 高置信度事件触发 macOS 通知
-uv run diting capture start --name watch --sensors all  # detached 长时观测
-uv run diting capture list               # 会话 + 实时状态
-uv run diting capture tail --name watch -n 50 -f        # 跟随某会话的 JSONL
-uv run diting capture stop --name watch  # 干净 SIGTERM 停止（捕获完整）
-uv run diting setup                      # （重新）授予 helper 的 macOS 权限
-uv run diting setup --json               # 检查权限状态（非阻塞）
-uv run diting update --check             # 是否有新版本可用？
-uv run diting update                     # 自更新到最新发布版
-uv run diting replay cap.jsonl --no-delay  # 按时间顺序回放录制的 JSONL 日志
-uv run diting troubleshoot zoom --log cap.jsonl  # 场景化诊断（zoom / slow / roam）
-uv run diting checkup                    # 显式房间防偷拍、蓝牙追踪器与路由器网关安全体检（ONVIF / RTSP / HTTP / BLE / UPnP / NAT-PMP / DNS）
-uv run diting checkup --json             # 结构化 JSON 巡检结论、网关审计明细与物理边界提示
-uv run diting outages --days 7 --json    # 查看最近 7 天 Wi-Fi / 网关 / 外网断网记录与可用率汇总
-uv run diting report --days 7 --markdown # 生成 7 天网络稳定性评分、故障归因、抖动时段与未确认设备驻留周报
-uv run diting calibrate                  # 5 分钟「房间没人」基线 → ./diting-baseline.json
-uv run diting companion pair             # 配对手机 —— 渲染给 diting-mobile 扫的二维码（亦可直接在菜单栏点击扫码配对）
-uv run diting companion status           # 查看配对 + 中继队列状态
-uv run diting companion camera on        # 开启远程摄像头（会弹授权，默认关闭）
-uv run diting capabilities --json        # 机器可读的 CLI 清单
+diting --lang zh                              # 强制中文启动 TUI（默认按 zh_CN 系统语言自动切换）
+diting status [--json]                        # 打印当前 Wi-Fi 连接与权限快照后退出
+diting scan [--wifi] [--ble] [--lan] [--mdns] [--duration 4s] [--json]
+diting stream [--sensors wifi,latency,rf|all] [--duration 5m] [--out cap.jsonl] [--notify]
+diting capture start --name watch --sensors all   # 启动后台命名抓取会话（list / status / tail / stop）
+diting analyze [cap.jsonl ...] [--since 7d] [--for-llm] [--anonymize] [--raw] [--json]
+diting replay cap.jsonl [--type roam,loss_burst] [--no-delay] [--json]
+diting troubleshoot <zoom|slow|roam> [--log cap.jsonl] [--json]
+diting checkup [--no-ports] [--no-wifi] [--no-ble] [--no-gateway] [--json]
+diting outages [--days 7] [--json]            # 查询最近 N 天 Wi-Fi / 网关 / 外网断网记录与可用率
+diting report [--days 7] [--markdown] [--json]    # 生成 7 天网络稳定性评分、故障归因与新设备驻留周报
+diting daemon <install|uninstall|start|stop|restart|status|logs> [--json]
+diting companion <pair|status|unpair|camera> [--relay URL] [--json]
+diting calibrate [--duration 300]             # 采集 5 分钟空房间 RSSI 基线写入 ./diting-baseline.json
+diting setup [--json]                         # 引导或校验 macOS 定位 / 蓝牙 / 通知权限状态
+diting update [--check] [--json]              # 检查或升级到最新发布版本
+diting capabilities [--json]                  # 输出 CLI 自描述机器清单
 ```
 
-`stream` 子命令（兼容旧别名 `monitor`）是长时运行 / Home Assistant 集成场景：每一次漫游、RF
-扰动、延迟尖峰、丢包风暴、链路状态变化都会输出一行符合规范的 JSON。规范事件契约见
-[`openspec/specs/events/spec.md`](../../openspec/specs/events/spec.md) 与
-[`openspec/specs/event-log/spec.md`](../../openspec/specs/event-log/spec.md)。
-
-### 与 diting-mobile 配对（`diting companion`）
-
-把事件转发到配套的 **diting-mobile** app，让手机也能知道 Mac 看到了
-什么 —— 不限同一个 Wi-Fi，随时随地。`diting companion pair` 生成
-channel + 密钥并打印二维码；在 app 里扫一下即可。之后只要 `diting`
-（TUI、`stream` 或 `capture`）在跑，就会把值得推送的事件转发出去，手机拉取并
-解密。
-
-- **默认加密。** 完整事件用 libsodium secretbox 封装，密钥只在二维码里
-  传递；中继（一个 Cloudflare Worker）只存转这份密文。默认隐私模式
-  （`DITING_COMPANION_PUSH_PRIVACY=opaque`）下，APNs 通知仅携带不含具体
-  内容的粗粒度类别，由手机本地的 Notification Service Extension 解密展示
-  详情。仅当你显式设置 `DITING_COMPANION_PUSH_PRIVACY=summary` 时，推送才会
-  附带一行明文摘要（传输途中中继与 Apple 可见）；结构化事件始终封在加密信封里。
-- **默认关闭。** 配对前不会有任何数据离开 Mac。`diting companion
-  unpair` 停止转发；`DITING_COMPANION=0`（或 `--no-companion` 标志，例如自测时
-  不想骚扰手机）可在不解除配对的情况下禁用转发。配对后 TUI 标题栏会显示
-  `companion:` 状态片，标出中继队列。
-- **配对界面显示已连接数。** 二维码界面（`k`）会显示当前是否有手机正在
-  拉取本频道 —— 只计数、不列设备（中继用一个不透明的按连接哈希跟踪近期
-  拉取方，不存身份）。
-- **诚实的边界。** 事件源是这台 Mac —— 笔记本睡了就没有事件。7×24 的
-  家庭监听是另一台常开设备的事，不是这个功能。
-
-配对状态默认存在 `~/.config/diting/diting-companion.json`（`0600` 权限，
-序号游标拆分为同目录 `.seq` 文件，并自动兼容已有的 `./diting-companion.json`）。
-app 关闭时的推送需要中继配置好 APNs，见
-[`relay/README.md`](../../relay/README.md)。
+早期动词别名（`once` → `status`、`watch` / `monitor` → `stream`）仍保持兼容转发，并在 `stderr` 打印一行迁移提示。
 
 ## 配置
 
-### AP 别名（可选）
+### AP 空间别名（`aps.yaml`，可选）
 
-`diting` 不需要任何 AP 名字配置就能跑 —— 每个 BSSID 都会被分配一个形如
-`?AB:CD:EF` 的自动聚簇标签，同一台物理 AP 的所有无线电会被分到同一组，
-跨 AP 漫游分类也照常工作。
-
-如果你想在扫描列表和漫游日志里看到**可读的 AP 名字**（比如 `2F-客厅`
-而不是 `?40:fe:95`），在 `~/.config/diting/aps.yaml` 放一份配置（如果当前目录
-已有旧的 `./aps.yaml`，仍会自动回退加载；模板见 `aps.example.yaml`）：
+零配置下，`diting` 会自动将同一台物理 AP 的多个射频聚簇为 `?40:fe:95` 形式的标签。若希望在列表和漫游事件中看到空间位置名（如 `2F-客厅 (5G)` 与 `[同 AP 切频段 2F-客厅: 5G → 2.4G]`），可在 `~/.config/diting/aps.yaml` 放置配置文件（示例见 [`aps.example.yaml`](../../aps.example.yaml)）：
 
 ```yaml
 aps:
@@ -627,199 +327,84 @@ aps:
     mgmt_mac: 40:fe:95:8a:3c:07
   - name: 2F-客厅
     mgmt_mac: 40:fe:95:8a:3c:54
-  - name: 3F-阁楼
-    mgmt_mac: bc:22:47:ca:79:46
 ```
 
-`diting` 会用 **`2F-客厅 (5G)` (40:fe:95:8a:3c:58)** 这种形式替换原始
-BSSID，漫游事件会显示成 `[同 AP 切频段 2F-客厅: 5G → 2.4G]` 或
-`[跨 AP 漫游]`。
-
-**管理 MAC 从哪来。** 大多数控制器（H3C / Aruba / Ubiquiti / Cisco /
-华硕 mesh 等）只暴露每台 AP 的**管理 MAC**，并不暴露 AP 实际广播的每个
-无线电的 BSSID。从控制器 Web UI 的 **AP 列表页**（一般叫 "Access Points"
-/ "AP 列表" / "Devices"）抄出来，按你能记住的空间标签起名字写进
-`aps.yaml`。
-
-**什么时候直接跳过。** 在企业网 / 共享网 / 不熟悉的网络里，你拿不到
-控制器，那就不要建 `aps.yaml`。自动聚簇标签（`?AB:CD:EF`）已经能正确
-把同一台物理 AP 的所有无线电归到一起 —— 你只是少了人可读的名字，其他
-功能不受影响。
-
-如果你的 AP 厂商对每个无线电随机化 MAC（少见，部分 Cisco Meraki SKU
-会这么做），可以再加一段 `radio_overrides`，把指定 BSSID 直接映射到 AP
-名字。示例见 [`aps.example.yaml`](../../aps.example.yaml)。
-
-设 `DITING_INVENTORY=/some/path/aps.yaml` 可以让 diting 从当前
-目录之外的位置加载这份文件。
+从无线控制器后台（Ubiquiti、Aruba、H3C、Cisco、华硕 Mesh 等）复制每台 AP 的管理 MAC，`diting` 会自动按末字节 `+8` 窗口归并各频段 BSSID；极少数随机化射频 MAC 的型号可通过 `radio_overrides` 显式绑定。
 
 ### 环境变量
 
 | 变量 | 默认值 | 作用 |
 |---|---|---|
-| `DITING_LANG` | 自动嗅探 | 界面语言：`en` 或 `zh`。也可用 `--lang`。 |
-| `DITING_CONFIG_DIR` | `~/.config/diting`（或 `$XDG_CONFIG_HOME/diting`） | `aps.yaml`、`scenes.yaml`、`diting-familiarity.json`、`diting-companion.json` 的默认目录；该目录不存在对应文件时自动回退读取当前目录已有文件。 |
-| `DITING_INVENTORY` | `~/.config/diting/aps.yaml`（回退 `./aps.yaml`） | AP 别名 YAML 路径。文件可选，没有就走自动聚簇标签。 |
-| `DITING_HELPER` | 在 `/Applications`、`~/Applications`、仓库 `helper/` 中查找 | 指定 `diting-tianer.app` 包或其二进制路径。 |
-| `DITING_SCAN_INTERVAL` | `7` | 扫描间隔秒数。CoreWLAN 大约 5 秒限流一次，低于 ~6 秒时每隔一次返回空。最小 3。 |
-| `DITING_LATENCY_WAN_TARGET` | 由 `scutil --dns` 自动检测 | WAN 延迟探针的 IP。默认从 `SCDynamicStoreCopyValue("State:/Network/Global/DNS")` 取第一条非网关 DNS；如果配置的 DNS 就是网关，WAN 探测被跳过，诊断行写 `WAN n/a (DNS = 网关)`。可以指定固定 IP（如 `1.1.1.1`，仅在网络允许时使用）。 |
-| `DITING_LAN_INVENTORY_WIDE` | 未设置 | 设为 `1` 时，LAN 视图把扫描范围从默认的 /24（254 台）放宽到 /22（1022 台）；在企业 /16 及以上子网仍然会截断到本机 IP 周围的 /22。家庭子网比 /24 大时有用。 |
-| `DITING_COMPANION` | 未设置 | 设为 `0` 可在不解除配对的情况下禁用 companion 转发；其它值（或未设置）在已配对时保持启用。 |
-| `DITING_COMPANION_RELAY` | `https://diting-companion-relay.ccy-chenchaoyi.workers.dev` | 覆盖 `diting companion pair` 使用的中继地址。 |
-| `DITING_COMPANION_STATE` | `~/.config/diting/diting-companion.json`（回退 `./diting-companion.json`） | companion 配对状态文件路径（内含密钥；`0600` 权限，配独立 `.seq` 游标）。 |
-| `DITING_COMPANION_PUSH_PRIVACY` | `opaque` | APNs 推送隐私模式：`opaque` 仅发粗粒度类别门铃（不把 SSID/BSSID/IP/设备名以明文发给中继或 Apple）；设为 `summary` 可显式开启一行明文摘要通知。 |
+| `DITING_LANG` | 自动嗅探 | 界面语言（`en` 或 `zh`），等价于 `--lang`。 |
+| `DITING_CONFIG_DIR` | `~/.config/diting`（`$XDG_CONFIG_HOME/diting`） | `aps.yaml`、`scenes.yaml`、`diting-familiarity.json`、`diting-companion.json` 的默认目录（不存在时兼容回退当前工作目录同名文件）。 |
+| `DITING_STATE_DIR` | `~/.diting` | 运行态目录：存放 `daemon-status.json`、`daemon.lock`、`outages.jsonl`、`capture` 会话与滚动守护日志。 |
+| `DITING_INVENTORY` | `~/.config/diting/aps.yaml` | 显式指定 `aps.yaml` 路径。 |
+| `DITING_SCENES_FILE` | `~/.config/diting/scenes.yaml` | 显式指定 `scenes.yaml` 路径；`DITING_SCENE` 可直接强制指定当前场景。 |
+| `DITING_HELPER` | 自动按序查找 | 显式指定 `diting.app`（或旧版 `diting-tianer.app`）路径。查找顺序：`<仓库>/helper/diting.app` → `/Applications/diting.app` → `~/Applications/diting.app` → `~/Library/Application Support/diting/diting.app`。 |
+| `DITING_SCAN_INTERVAL` | `7` | Wi-Fi 扫描间隔秒数（下限 `3`；CoreWLAN 在 ~5 秒内有系统级限流）。 |
+| `DITING_LATENCY_WAN_TARGET` | `scutil --dns` 首条非网关 DNS | 显式指定外网延迟探测目标 IP（例如网络允许时可设为 `1.1.1.1`）。 |
+| `DITING_LAN_INVENTORY_WIDE` | 未设置 | 设为 `1` 时将局域网扫描范围从 `/24`（254 台）扩展至 `/22`（1022 台）。 |
+| `DITING_LAN_PROBE` | 跟随当前场景 | 设为 `0` 或 `1` 时忽略场景默认值，强制关闭或开启 LAN 主动探测（NBNS / SSDP / mDNS-meta）。 |
+| `DITING_LAN_UPNP_FETCH` | `1` | 设为 `0` 时保留 SSDP `M-SEARCH`，但跳过后续 UPnP `LOCATION` XML 拉取。 |
+| `DITING_COMPANION` | 未设置 | 设为 `0`（或传 `--no-companion`）可在不解绑的前提下临时暂停本次运行的手机推送。 |
+| `DITING_COMPANION_RELAY` | `https://diting-relay.ccy.dev` | 覆盖 `diting companion pair` 使用的盲中继服务地址。 |
+| `DITING_COMPANION_STATE` | `~/.config/diting/diting-companion.json` | 显式指定 `0600` 手机配对密钥文件路径（配同目录 `.seq` 序号游标）。 |
+| `DITING_COMPANION_PUSH_PRIVACY` | `opaque` | APNs 推送门铃隐私级别：`opaque` 仅发无明文类别门铃并由手机本地解密；`summary` 显式开启单行明文推送摘要。 |
+| `DITING_INSTALL_MIRROR` | `auto` | 安装脚本与 `diting update` 的镜像策略：`auto`、`ghproxy`、`github` 或 `https://自定义代理/`。 |
+| `DITING_DEBUG` | 未设置 | 设为 `1` 时在 CLI 未预期异常处打印完整 Python traceback 供调试。 |
 
 ## macOS 注意事项
 
-**部分邻居的 SSID 显示为 `(隐藏)`。** 这是 802.11 的隐藏 SSID 位 —— AP 在
-正常广播，只是 SSID 信息字段被刻意空置。BSSID、信道、信号、能力都还能看见。
-隐藏 ≠ 不可探测。
+- **`(隐藏)` 与 `(已遮蔽)` 的区别。** `(隐藏)` 是路由器主动开启了 802.11 隐藏 SSID 位，BSSID、信道、信号强度与加密方式仍完全可见；`(已遮蔽)` 则表示 `diting.app` 尚未获得 macOS「定位服务」权限，运行 `diting setup` 授权后即可恢复真实 SSID 与 BSSID。
+- **`Tx Rate` 与 `Max Link Speed` 可能不一致。** 两者取自不同的 CoreWLAN 接口（实时帧聚合速率 vs 当前协商 PHY/MCS 理论上限），并不保证「当前速率 ≤ 最大速率」。
+- **诊断建议是指引，而非 Apple 内部漫游算法。** 信道推荐与漫游评分基于最近一次扫描可见的 BSSID 计算，请将其视作「下一步排查方向」的线索。
+- **BLE 隐私地址轮换与有效距离。** 现代手机、手表与防丢器约每 15 分钟轮换一次蓝牙地址，且 macOS CoreBluetooth 仅暴露主机侧 UUID 而非底层蓝牙 MAC。`diting` 对明确重复项做保守合并（`(合并 N)`），基于不可轻易伪造的广播载荷锚点推导跨轮换稳定身份（[`docs/zh/explainers/ble-identity.md`](explainers/ble-identity.md)），绝不主动连接私有 GATT 服务去刺探具体手机子型号。
+- **已连接蓝牙外设信号列显示 `—`。** 对正在工作的音频或键鼠连接调用 `readRSSI()` 会干扰活跃链路，因此「已连接」分区刻意只展示设备与服务，不注入额外射频轮询。
+- **Tier 0 RF 扰动监测 ≠ Wi-Fi 人员感知。** macOS 不开放 802.11 信道状态信息（CSI）。`Environment` 行反映的是滚动 RSSI 方差（`稳定` / `活跃` / `安静`），绝不声称人数统计、姿态识别或呼吸检测（[`docs/zh/explainers/wifi-sensing.md`](explainers/wifi-sensing.md)）。
 
-**`Tx Rate` 与 `Max Link Speed` 可能不一致。** Apple 的 `transmitRate`
-（当前数据速率，可能含帧聚合）与 `maximumLinkSpeed`（在已协商的 PHY/MCS/NSS
-下的能力上限）取自不同的 CoreWLAN API；并不保证「当前 ≤ 最大」。Connection
-面板同时显示两者并附说明。
+## 名字由来
 
-**诊断面板是引导，不是 RF 勘测工具。** 信道建议和漫游评分都由 CoreWLAN 最近
-一次扫描里可见的 BSSID 估算而来。它会奖励更强 RSSI、更好 SNR、更干净的频段
-和更空的信道，惩罚开放网络与加密类型不一致的候选。请把它当成「下一步该看
-哪里」的提示，而不是 Apple 官方的漫游决策依据。
+**谛听（diting）** 是中国佛教传说中地藏王菩萨的坐骑神兽，伏耳贴地，能闻十方一切声、辨世间真伪。你的 Mac 桌前同样有一片小小的十方——Wi-Fi 射频切换、蓝牙信标低语、上游链路暗自丢包——只是系统平时从不替你转述。
 
-**`OPEN` 表示 Wi-Fi 层没有密码 / 加密。** Captive portal 仍可能在关联后要求
-登录，但无线电链路本身是开放的。附近 BSSID 面板会标记这类行，便于快速评估
-访客网络与意外开放的 SSID。
+*（早期版本曾将持有系统权限的辅助包独立命名为 **天耳 / `diting-tianer.app`**，取自佛家六神通之「天耳通」；自 v3 起，这只传感器之耳已与 macOS 菜单栏控制中心融合为统一的 **`diting.app`**。）*
 
-**没有辅助进程时，附近 BSSID 扫描列表会被完全隐藏。** RSSI、信道、频段、
-带宽仍然可读，但每个 SSID 都显示成 `(已遮蔽)`，每个 BSSID 也是
-`(已遮蔽)`。Connection 面板不受影响 —— `diting` 通过另一条 SCDynamicStore
-旁路读取*当前*关联 AP 的 SSID 与 BSSID，而 macOS 忘了对这条路径脱敏。
+## 文档索引
 
-**BLE 设备会为隐私轮换标识。** 同一台物理设备（AirTag、手机、Apple
-Watch）会在不同时段以不同 CoreBluetooth UUID 出现。diting 的
-模糊合并器会把 `(vendor_id, name)` 一致且 RSSI 在 ±10 dB 以内的条目
-合并成一行，并在合并后的行上显示 `(合并 N)` 徽章 —— 但策略保守：完全
-匿名（厂商和名字都为空）的信标永远不合并，否则会静默吞掉真实信号。
-名字时有时无的设备多半会多出一两行，属于预期。diting 如何跨轮换推导一个
-*稳定*的按设备身份（用于熟悉度 / 复现——厂商 payload → MiBeacon service-data
-MAC → 公司 id+名字 → 厂商分组，绝不用可伪造的名字），见
-[`docs/zh/explainers/ble-identity.md`](explainers/ble-identity.md)。
-
-**BLE 距离短**（约 10 m，Wi-Fi 约 30 m），所以 BLE 列表通常会比
-Wi-Fi 扫描"小一圈"，即便在密集楼层也是如此。
-
-**macOS 不暴露 BLE 的底层 MAC**。CoreBluetooth 只给出每台主机一个
-UUID；厂商识别只能走 manufacturer-data 公司 ID 字段。diting 解析
-Apple Continuity 的*公开*部分（Nearby Info 里未加密的设备类别 nibble
-—— `iPhone` / `iPad` / `Mac` / `Apple TV` / `HomePod` / `Apple Watch`）
-以及 Find My / iBeacon 的签名，但加密载荷（锁屏状态、AirDrop、正在
-播放音乐、Handoff 会话信息）保持不可见。**单机型识别**（iPhone 14 vs
-15）不在任何公开广告报文里 —— 谁要是声称做到了，那是 connect 之后
-读取专有 GATT 服务，我们不做这件事。
-
-**`Environment` 行不是 Wi-Fi sensing。** diting 处于 Wi-Fi 感知
-能力阶梯的 Tier 0：用 CoreWLAN 已经暴露的数据做滚动 RSSI 方差。
-我们只输出 `稳定` / `活跃`（跑过 `diting calibrate` 之后是
-`安静` / `活跃`）这种二值标签 —— 永远不会做人数统计、姿态识别、
-呼吸频率检测。CSI（学界 sensing 真正用的数据）在 macOS 上不开放，
-即使在 ESP32 / Linux 下的 Intel 5300 上也开放，那些 Tier-3+ demo
-也是研究级工程，不是 `pip install`。完整说明见
-[`docs/explainers/wifi-sensing.md`](explainers/wifi-sensing.md)；
-`Environment` 行就是「我们用 RSSI 老实做了什么」的现场示例。
-
-**已连接外设没有 RSSI。** `retrieveConnectedPeripherals` 给出当前与
-Mac 关联的外设（你正在听的 AirPods、正在敲的 Magic Keyboard），但要
-中途读它们的信号需要对活动连接调用 `readRSSI()` —— 这是一次有副作用
-的打扰，我们刻意不做。已连接段在信号列里写 `—`，按名字字母排序。
-
-**`disassociate()` 在强制漫游上不可靠。** `diting` 早期版本曾用
-`iface.disassociate()` 实现 `c` 键；在 802.1X 企业网络上，它会把链路拆掉
-但 macOS 不会自动重连。改成 `setPower(false)` + `setPower(true)` 之后
-路径与 Wi-Fi 菜单的关再开一致，能可靠触发完整 auto-join，复用 Keychain
-凭据。
-
-## 贡献
-
-参与开发？请看 [`DEVELOPMENT.md`](DEVELOPMENT.md)（[English](../../DEVELOPMENT.md)）：
-SDD 工作流、能力索引、本地开发命令、双语纪律，以及实现细节
-（BSSID 解析、信道处理、可插拔 backend）都在那里。
-
-版本变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。
+| 文档 | 内容范围 |
+|---|---|
+| [`docs/zh/architecture.md`](architecture.md)（[English](../architecture.md)） | 六端面产品架构蓝图（`CLI` / `TUI` / `Daemon` / `Menu Bar` / `Relay` / `Mobile`）与跨仓加密协议边界 |
+| [`docs/zh/agents.md`](agents.md)（[English](../agents.md)） | Agent 与自动化调用指南：`capabilities --json`、`stdout`/`stderr` 契约、退出码与 `jq` 范式 |
+| [`docs/zh/DEVELOPMENT.md`](DEVELOPMENT.md)（[English](../../DEVELOPMENT.md)） | 本地开发环境、`make check` 全量门禁、中英双语纪律、BSSID 聚簇原理与跨仓协议同步 |
+| [`docs/zh/workflow.md`](workflow.md)（[English](../workflow.md)） | OpenSpec 2.x 规范驱动工作流、分支规则、缺陷防控与举一反三纪律、同 PR 归档规范 |
+| [`docs/zh/RELEASE.md`](RELEASE.md)（[English](../RELEASE.md)） | 发版流水线、Developer ID 签名与 Apple 公证、Homebrew Tap 自动发布与结构化发版测试报告模板 |
+| [`docs/zh/TESTING.md`](TESTING.md)（[English](../../tests/TESTING.md)） | 权威测试方案：OpenSpec 需求与自动化回归防线映射表 |
+| [`docs/zh/HELPER.md`](HELPER.md)（[English](../../helper/README.md)） | `diting.app` 菜单栏与 macOS TCC 权限包内部机制、子命令协议与 802.11 Beacon IE 字段 |
+| [`relay/README.md`](../../relay/README.md) | Cloudflare Worker + Durable Object WebSocket + D1 + APNs 盲中继部署与安全契约 |
+| [`SECURITY.md`](../../SECURITY.md) | 密钥与本地隐私存储边界、凭据轮换流程、盲中继保证与主动探测 SSRF/XXE 防护 |
+| [`docs/TROUBLESHOOTING.md`](../TROUBLESHOOTING.md) | 高频工程踩坑与确定性排查手册 |
+| [`docs/zh/explainers/wifi-sensing.md`](explainers/wifi-sensing.md)（[English](../explainers/wifi-sensing.md)） | 从 Tier 0 RSSI 方差到 CSI 感知的能力阶梯——`diting` 刻意不声称什么 |
+| [`docs/zh/explainers/ble-identity.md`](explainers/ble-identity.md)（[English](../explainers/ble-identity.md)） | 如何在蓝牙隐私地址轮换下推导稳定的物理设备身份 |
+| [`docs/zh/explainers/lan-inventory-arp.md`](explainers/lan-inventory-arp.md)（[English](../explainers/lan-inventory-arp.md)） | ARP、三级 OUI、Bonjour、NBNS、SSDP/UPnP 与 TTL 分层设备识别设计 |
 
 ## 路线图
 
-分三档：*近期*正在做或马上做，*中期*在队列上、形态已经清楚，
-*远期*只是方向，没有时间承诺。不写具体日期 —— 谛听是个人项目，
-顺序代表意图。
+已交付里程碑（四视图 TUI、`diting.app` 原生菜单栏、`diting daemon` 7x24 后台哨兵、7 天网络健康周报、`diting checkup` 摄像头/追踪器/路由器安全体检、`diting troubleshoot`、`diting replay` 以及双环境 `diting-mobile` 端到端加密协同）详见 [`docs/zh/CHANGELOG.md`](CHANGELOG.md)（[English](../../CHANGELOG.md)）。后续演进方向：
 
-### 近期
-
-- ~~**mDNS / Bonjour LAN 设备清单。**~~ **[已发布]** `n` 键切换的
-  一个视图，与 Wi-Fi / BLE / LAN 平级，列出本地网络上每台 Sonos、
-  Apple TV、HomePod、NAS、打印机、可 AirDrop 的 Mac、HomeKit 网关、
-  Time Capsule —— 比单纯 ARP 信息丰富得多。
-- **异常守望模式。** 无 TUI 长跑模式，对高置信度事件（扰动、丢包
-  风暴、延迟尖峰）推 macOS 通知中心提醒。`diting stream --notify`
-  是种子；下一步加可配置阈值、按事件类型设置静默窗口。
-- **单设备方向感（"近 / 远"罗盘）。** BLE 详情模态打开时，对当前
-  选中行渲染一个按 RSSI 强弱变化的「热 / 冷」罗盘 —— 顺着信号
-  梯度走过去找 AirTag、Tile 等任意广播设备。
-- **蜂窝状态（Mac 硅芯片暴露的范围内）。** 少数 Mac 机型有蜂窝调制
-  解调器；通过 `pymobiledevice3` 类似的方式可以读取 tethered iPhone
-  的蜂窝状态。有就显示信号格 + 运营商 + 网络制式，没有就优雅省略。
-
-### 中期
-
-- **场景化 / 排查模式。** 一组 guided 入口 —— `diting troubleshoot
-  zoom`、`diting find <name>` —— 引导非高级用户走一遍相关面板，
-  给出人话结论。Power user 仍然可以用 dashboard 视图。
-- **JSONL 会话回放。** `diting replay <file.jsonl>` 把历史日志重新
-  喂进 TUI，模拟事件实时发生，用于事后复盘网络故障。
-- **TUI 内的趋势图。** RSSI / 延迟 / 信道利用率随时间变化，每个
-  BSSID 的关联时长。基于已有的 JSONL 日志。
-- **自动漫游模式。** 门控、保守。当同名 SSID 候选明显更优持续
-  ≥ N 秒后自动循环关再开 Wi-Fi。无人值守解决卡死弱 AP 的原始痛点。
-- **指定 BSSID 加入（pin-a-BSSID）。** 扩展 Wi-Fi 详情页 `j` 动作，
-  让用户在同名 SSID 的多个 AP 之间显式指定具体某一个 BSSID 来连接。
-  目前 CoreWLAN 的 `associate(toNetwork:password:)` 只吃 SSID，
-  实际 BSSID 由系统挑 —— 普通使用没问题，但「是不是这一台 AP 出
-  问题」这种排查场景就完全无效。可能的实现路径：关联期间临时关
-  auto-join 与 802.11r/k/v 漫游，或落到 per-BSSID 的
-  `CWConfiguration` profile。诊断价值：用户不用在房间之间走动，
-  就能 A/B 对比两台 AP。
-
-### 远期
-
-- **室内人员感知 —— 旗舰能力。** 把 RF 环境监测从「有变化」推进到
-  「有人进了客厅」。这件事很难；Tier-3+ 级别的 sensing 需要 CSI
-  （macOS 不暴露）或者一个外置硬件探针。长期、需要硬件、谨慎推进。
-  详见 [`docs/zh/explainers/wifi-sensing.md`](explainers/wifi-sensing.md)
-  里关于「能做到什么」的诚实评估。
-- **专用边缘硬件配合。** 给 diting 配一台常在线的小盒子（Raspberry
-  Pi 级别），补两件 macOS 前台 TUI 做不到的事：**24/7 持续观察**
-  （凌晨 3 点一个陌生人上来 5 分钟，你的 Mac 早合盖了）和 **Wi-Fi
-  sensing 所需的「固定位置、监听模式」的电台**（sensing explainer
-  里 Tier-1+ 能力的前提）。独立的产品 / 代码库（Linux + Python），
-  macOS TUI 仍然是前端，通过 Bonjour 订阅边缘盒子上的数据。LAN
-  清单这一半（不需要边缘盒子也能做的部分）的设计稿见
-  [`docs/zh/explainers/lan-inventory-arp.md`](explainers/lan-inventory-arp.md)。
-- ~~**任意设备的 LAN 清单（基于 ARP）。**~~ **[已上线]**
-  新增第四个面板，列出本地子网上每一台主机 —— IP、MAC、厂商
-  （OUI 推断）、主机名（反向 DNS）、Bonjour 交叉关联、首次见到 /
-  最近见到。按 `n` 切到第四个视图即可。默认扫描 /24；想覆盖更
-  宽的家庭子网，设环境变量 `DITING_LAN_INVENTORY_WIDE=1` 切到
-  /22 扫描。设计稿见
-  [`docs/zh/explainers/lan-inventory-arp.md`](explainers/lan-inventory-arp.md)。
-- **可选的菜单栏 App。** 不开终端也能 ambient 感知。
-- **Linux backend。** 通过 `pyroute2` 调 `nl80211`，或 fork `iw scan`。
-  架构上 `WiFiBackend` 抽象层已经为它留好位置；只是没实现。
-- **Continuity / 个人热点 / iCloud Private Relay 状态。** Mac 专属
-  整合，在它们对「我的网络为什么现在怪怪的」起决定作用时呈现在
-  诊断面板里。
+- **近期**
+  - **指定 BSSID 关联（Pin-a-BSSID）。** 扩展 Wi-Fi 详情页 `j` 动作，支持在同 SSID 多台 AP 间显式锁定某一具体 BSSID 连接，无需走动即可完成多吸顶 AP 的 A/B 对比测试。
+  - **保守型自动漫游模式。** 可选开启：当同 SSID 更优候选持续稳定领先 `≥ +12 dB` 且当前无实时音视频流量时，自动完成无感重选。
+  - **TUI 内置多小时趋势条。** 直接复用后台 `daemon` 滚动日志，在终端内渲染过去数小时的 RSSI、网关/外网 RTT 与信道利用率曲线。
+- **中期**
+  - **macOS Continuity / 个人热点 / iCloud 专用代理状态诊断。** 当 AWDL、热点回传或 Private Relay 导致路由与延迟异常时，在诊断面板直接给出归因。
+  - **蜂窝与联动 iPhone 信号状态。** 在支持蜂窝或连接 iPhone 热点时展示运营商、制式与信号强度。
+  - **Linux `nl80211` 后端。** 基于 `nl80211` / BlueZ / `/proc/net/arp` 实现 `WiFiBackend`，让树莓派或软路由等无头 Linux 主机也能直接运行 `diting daemon` 与 `diting stream`。
+- **远期**
+  - **专用常驻边缘探针与硬件辅助室内感知。** 通过 Bonjour / 加密中继联动小型 Linux + ESP32/CSI 固定节点，补齐监听模式（Monitor Mode）空口抓包与 Tier-3+ 硬件级室内存在感知（[`docs/zh/explainers/wifi-sensing.md`](explainers/wifi-sensing.md)）。
 
 ## 致谢
 
-- **MAC OUI 厂商映射** 来源于 [IEEE 注册管理局](https://standards.ieee.org/products-programs/regauth/) 的 MA-L（24-bit）注册表。`src/diting/data/*_ouis.json` 里 bundle 的快照在每次发布前用 `uv run python scripts/refresh_ouis.py` 重抓一次，脚本拉的是 IEEE 官方 CSV `https://standards-oui.ieee.org/oui/oui.csv`。
+- **IEEE OUI 注册表**（MA-L 24 位、MA-M 28 位、MA-S 36 位）与 **Bluetooth SIG 官方分配号库**驱动了本地离线厂商与广播协议解析（`src/diting/data/`，发布前经 `scripts/refresh_ouis.py` 刷新）。
 
-## License
+## 许可协议
 
 MIT。见 [`LICENSE`](../../LICENSE)。

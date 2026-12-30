@@ -1,12 +1,10 @@
+<sub>**English** · [中文](zh/agents.md)</sub>
+
 # diting for agents
 
-diting's command line is the agent-facing surface. Every read command is
-JSON-first — pure JSON on stdout, human prose and errors on stderr — and
-exits cleanly, so you can drive diting as a tool without scraping help
-text or parsing tables.
+`diting`'s command line is the agent-facing surface. Every inspection and control verb is JSON-first — pure JSON on `stdout`, human prose and structured errors on `stderr` — and exits deterministically so an agent or script never scrapes help text or parses ASCII tables.
 
-The TUI (bare `diting`) is for a human at a terminal. Everything below is
-for you.
+Bare `diting` launches the interactive TUI for a human at a terminal. Everything below is for automation.
 
 ## Discover the surface first
 
@@ -14,7 +12,7 @@ for you.
 diting capabilities --json
 ```
 
-returns a stable manifest you can pin against:
+returns a self-describing manifest built directly from the CLI parser table (`src/diting/cli/registry.py`):
 
 ```json
 {
@@ -24,7 +22,7 @@ returns a stable manifest you can pin against:
   "commands": [
     {
       "name": "status",
-      "summary": "...",
+      "summary": "print the current connection + permission snapshot and exit",
       "output": "json-object",
       "exit_codes": {"0": "associated", "1": "not associated", "2": "usage error"},
       "flags": [{"name": "--json", "type": "bool", "default": false, "repeatable": false}]
@@ -33,131 +31,91 @@ returns a stable manifest you can pin against:
 }
 ```
 
-`commands[].output` is one of `json-object` (one JSON document on
-stdout), `json-lines` (newline-delimited JSON, one object per line), or
-`text`. `schema_version` starts at `1`; if it changes, re-read the
-manifest before relying on a field.
+`commands[].output` is one of `json-object` (one JSON document on `stdout`), `json-lines` (newline-delimited JSONL, one object per line), or `text`. Re-read `capabilities --json` whenever `schema_version` increments.
 
-## The commands
+## All 16 canonical commands
 
-| Command | Output | Use it to |
+| Command | `--json` / stream output | Use it to |
 |---|---|---|
-| `diting status [--json]` | json-object | read the current connection + permission state once |
-| `diting scan [--wifi] [--ble] [--lan] [--mdns] [--duration D] [--json]` | json-object | take a one-shot sensor snapshot |
-| `diting stream [--sensors …] [--duration D] [--out FILE] [--notify]` | json-lines | capture a live event stream (bounded or until killed) |
-| `diting capture start\|list\|status\|stop\|tail` | text/json | manage a detached named long watch |
-| `diting setup [--json]` | text/json | drive + verify the helper's macOS permission grants |
-| `diting update [--check] [--json]` | text/json | check for / install the latest release (`--json` → `{current,latest,update_available}`) |
-| `diting analyze [PATH ...] [--since D] [--json]` | json-object | post-process a captured JSONL log into a report |
-| `diting capabilities [--json]` | json-object | discover the surface |
+| `diting status [--json]` | `json-object` | read the current Wi-Fi association + permission snapshot once (exits `1` when disassociated; JSON payload remains complete) |
+| `diting scan [--wifi] [--ble] [--lan] [--mdns] [--duration D] [--json]` | `json-object` | take a one-shot multi-sensor snapshot keyed by requested sensor (`wifi`, `ble`, `lan`, `mdns`) |
+| `diting stream [--sensors …] [--duration D] [--out FILE] [--notify]` | `json-lines` | stream live canonical JSONL events (`wifi,latency,rf` by default; `--sensors all` adds `ble,lan,mdns`) |
+| `diting calibrate [--duration SECS]` | `text` | record an empty-room RSSI variance baseline (`./diting-baseline.json`) |
+| `diting analyze [PATH ...] [--since D] [--for-llm] [--anonymize] [--raw] [--json]` | `json-object` | post-process captured JSONL logs into rule-based fault diagnostics and multi-day temporal/population insights |
+| `diting replay [PATH ...] [--type TYPES] [--limit N] [--no-delay] [--json]` | `json-lines` | replay recorded JSONL logs chronologically with optional event-type filtering |
+| `diting troubleshoot <zoom\|slow\|roam> [--log PATH] [--json]` | `json-object` | run scenario-guided Wi-Fi link diagnosis (`{scenario, source, verdict, checks, recommendations}`) |
+| `diting checkup [--no-ports] [--no-wifi] [--no-ble] [--no-gateway] [--duration D] [--json]` | `json-object` | run an explicit room hidden-camera, BLE personal-tracker, and router UPnP/NAT-PMP/DNS security audit |
+| `diting outages [--days N] [--json]` | `json-object` | query recorded Wi-Fi, gateway, and WAN outage intervals and trailing uptime percentage |
+| `diting report [--days N] [--markdown] [--json]` | `json-object` | compute the 7-day network stability score (`0–100`), ISP/router/Wi-Fi fault attribution, peak jitter window, and newcomer dwell digest |
+| `diting companion <pair\|status\|unpair\|camera> [--relay URL] [--json]` | `json-object` | inspect or manage `diting-mobile` E2EE pairing state, relay queue health, and remote-camera opt-in |
+| `diting daemon <status\|start\|stop\|restart\|install\|uninstall\|logs\|run> [--json]` | `json-object` | manage or query the user-level `launchd` 24x7 background sentinel (`dev.ccy.diting.daemon`) |
+| `diting capture <start\|list\|status\|stop\|tail> [--name NAME] [--sensors …] [--json]` | `json-object` / `json-lines` | manage detached named background capture sessions under `~/.diting` (`DITING_STATE_DIR`) |
+| `diting setup [--json]` | `json-object` | probe (non-blocking under `--json`) or interactively drive macOS Location, Bluetooth, and Notification grants |
+| `diting update [--check] [--json]` | `json-object` | check `{current, latest, update_available}` under `--json` or upgrade in place (Homebrew-aware) |
+| `diting capabilities [--json]` | `json-object` | emit the machine-readable CLI surface manifest |
 
-`status` exits `1` when the host is not associated (the snapshot is still
-well-formed). `scan` runs Wi-Fi + BLE when no sensor flag is given, and keys
-its JSON by sensor (`wifi`/`ble`/`lan`/`mdns` — only the requested keys); if a
-sensor is unavailable its value is a `{"error": ..., "code": ...}` object and
-the others still return. `stream` emits the canonical event-log JSONL — the
-exact schema `analyze` consumes — so a captured stream round-trips through
-`analyze`.
-
-`stream --sensors a,b,…` selects which sensors the capture engine drives, from
-`wifi`, `latency`, `rf`, `ble`, `lan`, `mdns`, plus `all`. The default is
-`wifi,latency,rf` (the historical headless set), so an unflagged `stream` never
-starts BLE scanning or LAN active-probing unasked. Opt into the rest with, e.g.,
-`--sensors all` or `--sensors wifi,ble,lan`; when BLE/LAN/mDNS are active the
-stream emits their device-discovery events (`ble_device_seen`/`_left`,
-`lan_host_seen`/`_left`, `bonjour_service_seen`/`_left`) on the same JSONL
-stream, and `session_meta.monitors` reports exactly what was wired.
-
-`--duration` (on `scan` / `stream`) and `--since` (on `analyze`) share
-one grammar: a bare integer (seconds) or an integer with an `s` / `m` /
-`h` suffix — `30`, `45s`, `5m`, `2h`.
+`--duration` (`scan`, `stream`, `checkup`, `capture`, `daemon run`) and `--since` (`analyze`) share one duration grammar: bare seconds (`30`) or `<int>` with `s` / `m` / `h` / `d` (`45s`, `5m`, `2h`, `7d`).
 
 ## Contracts you can rely on
 
-- **stdout is pure.** Under `--json`, stdout carries only JSON. Every
-  banner, hint, scene line, and deprecation notice goes to stderr. Pipe
-  stdout straight into `jq` without filtering.
-- **errors are structured.** A failed `--json` run prints
-  `{"error": "<message>", "code": <int>}` to stderr and exits with the
-  matching code. The CLI never prints a Python traceback (set
-  `DITING_DEBUG=1` to restore it while debugging).
-- **exit codes are stable.** `0` success · `1` runtime error (including
-  `status` when not associated) · `2` usage error (unknown flag, bad
-  argument, unknown subcommand).
-- **keys are locale-stable English.** JSON keys and values stay English
-  regardless of `--lang`; only human prose on stderr localizes.
+- **`stdout` is pure JSON.** Under `--json` (and on `stream`), `stdout` carries machine-parsable JSON only. Every scene banner, progress hint, and deprecation notice goes to `stderr`. Pipe straight into `jq`.
+- **Errors are structured and traceback-free.** Failed `--json` runs write `{"error": "<message>", "code": <int>}` to `stderr` and exit with `<int>`. Python tracebacks are suppressed unless `DITING_DEBUG=1` is set.
+- **Exit codes are deterministic.** `0` success · `1` runtime / sensor / unassociated state · `2` usage error (bad flag, bad duration, unknown subcommand).
+- **JSON keys are locale-stable English.** Passing `--lang zh` or `DITING_LANG=zh` localizes human prose only; JSON keys and enum tokens stay English.
 
-## Patterns
+## Common agent patterns
 
-Discover, then read one signal:
+Discover capabilities and check permission + link readiness first:
 
 ```bash
 diting capabilities --json | jq -r '.commands[].name'
-diting status --json | jq '.connection.rssi_dbm'
+diting setup --json        # {"location":true,"bluetooth":true,"notifications":true,"ready":true}
+diting status --json | jq '{ssid: .connection.ssid, bssid: .connection.bssid, rssi: .connection.rssi_dbm}'
 ```
 
-One-shot environment snapshot:
+Diagnose a user complaint ("Zoom keeps freezing" / "Wi-Fi feels slow"):
 
 ```bash
-diting scan --json | jq '{aps: (.wifi | length), ble: (.ble | length)}'
+diting troubleshoot zoom --json | jq '{verdict, checks, recommendations}'
+diting outages --days 7 --json | jq '{uptime_pct, count, outages: .outages[:5]}'
+diting report --days 7 --json | jq '{score, grade, attribution, peak_issue_window}'
 ```
 
-Capture a bounded full-sensor window, then analyze it:
+Run a room privacy and router security audit:
 
 ```bash
-diting stream --sensors all --duration 5m --out /tmp/cap.jsonl
-diting analyze /tmp/cap.jsonl --json | jq '.insights'
+diting checkup --json | jq '{
+  verdict,
+  cameras: (.lan_findings | length),
+  trackers: (.ble_findings | length),
+  upnp_mappings: (.gateway_audit.upnp_mappings | length),
+  dns_hijacked: .gateway_audit.dns_hijack_detected
+}'
 ```
 
-Launch a long watch, leave, come back and analyze it (managed session):
+Manage a detached full-sensor capture session and analyze it later:
 
 ```bash
-diting capture start --name nightwatch --sensors all
-# ... later, from any shell ...
-diting capture list --json | jq -r '.[] | "\(.name) \(.status)"'
-diting capture tail --name nightwatch -n 50 | jq -c 'select(.type=="threat")'
-diting capture stop --name nightwatch
-diting analyze "$(diting capture status --name nightwatch --json | jq -r .capture_path)"
+diting capture start --name nightwatch --sensors all --json
+diting capture status --name nightwatch --json
+diting capture stop --name nightwatch --json
+diting analyze "$(diting capture status --name nightwatch --json | jq -r .capture_path)" --json | jq '.insights'
 ```
 
-Sessions live under `~/.diting` (override `DITING_STATE_DIR`); `stop` sends
-SIGTERM, which `stream` handles as a clean flush so the capture is complete.
-`status`/`list` report live status (`running` / `exited` / `stopped`),
-derived from process liveness — a crashed session shows up, not a phantom
-`running`.
-
-Tail a live stream for a specific event:
+Inspect or control the 24x7 background daemon and mobile companion bridge:
 
 ```bash
-diting stream | jq -c 'select(.type == "roam")'
+diting daemon status --json
+diting companion status --json
 ```
 
-## Deprecated verbs
+## Permissions (`diting.app`)
 
-`once`, `watch`, and `monitor` still work — they print one deprecation
-notice to stderr and forward to `status`, `stream`, and `stream`. The
-manifest's `deprecated_aliases` map is the source of truth; migrate to
-the canonical names.
+macOS gates unredacted Wi-Fi SSID/BSSID behind Location Services and BLE scanning behind Bluetooth authorization on an `.app` bundle (`diting.app`). Always run `diting setup --json` before assuming empty SSIDs mean hidden networks:
 
-## Permissions
+- `"ready": true` — Location and Bluetooth are authorized.
+- `"ready": false` — ask the human operator to run `diting setup` (or click Allow in `diting.app`); macOS TCC forbids silent programmatic self-authorization. Official notarized Developer ID releases preserve these grants across `diting update` and `brew upgrade`.
 
-diting's helper needs macOS Location + Bluetooth (and optionally Notifications)
-grants. The installer drives these to completion, but you can check or (re)drive
-them anytime with `diting setup`. `diting setup --json` is non-blocking and
-reports the state for an agent:
+## Deprecated aliases
 
-```bash
-diting setup --json    # {"location":true,"bluetooth":true,"notifications":false,"ready":true}
-```
-
-macOS requires the user to click "Allow" — `setup` drives the prompts and
-verifies the outcome; it cannot grant silently. On a previously-denied grant it
-opens System Settings to the right Privacy pane.
-
-## Notes
-
-The headless stream observes the full sensor set (Wi-Fi, latency, RF, BLE,
-LAN, mDNS) via `--sensors`, and `capture` manages detached long-watch
-sessions. The TUI keeps its own poller wiring; converging it onto the shared
-`CaptureEngine` is possible future work but not required to drive diting as
-a tool.
+`once` (`→ status`), `watch` (`→ stream`), and `monitor` (`→ stream`) remain wired for backward compatibility, printing one deprecation line to `stderr` before forwarding. Always target the canonical verb names from `capabilities --json`.

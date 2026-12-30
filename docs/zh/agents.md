@@ -1,18 +1,18 @@
+<sub>[English](../agents.md) · **中文**</sub>
+
 # 给 agent 的 diting 指南
 
-diting 的命令行就是面向 agent 的接口。每个 read 命令都是 JSON 优先的
-—— stdout 只有 JSON，人类文案和报错走 stderr —— 并且干净退出，所以你
-可以把 diting 当工具来驱动，无需抓取 help 文本或解析表格。
+`diting` 的命令行是专为 AI Agent 与自动化脚本设计的接口面。所有读取与控制动词均遵循 JSON 优先原则——`stdout` 只输出纯净 JSON，人类提示与结构化错误一律走 `stderr`，退出码严格确定，无需抓取 `--help` 文本或解析终端表格。
 
-TUI（裸 `diting`）是给终端前的人用的。下面的内容都是给你用的。
+裸跑 `diting` 会打开面向人类工程师的交互式 TUI；下文全部面向自动化调用者。
 
-## 先发现命令面
+## 先发现命令契约
 
 ```bash
 diting capabilities --json
 ```
 
-返回一个可以据以固定（pin）的稳定清单：
+返回直接由 CLI 注册表（`src/diting/cli/registry.py`）生成的自描述清单，永不与真实参数漂移：
 
 ```json
 {
@@ -22,7 +22,7 @@ diting capabilities --json
   "commands": [
     {
       "name": "status",
-      "summary": "...",
+      "summary": "print the current connection + permission snapshot and exit",
       "output": "json-object",
       "exit_codes": {"0": "associated", "1": "not associated", "2": "usage error"},
       "flags": [{"name": "--json", "type": "bool", "default": false, "repeatable": false}]
@@ -31,119 +31,91 @@ diting capabilities --json
 }
 ```
 
-`commands[].output` 取值之一为 `json-object`（stdout 上一个 JSON 文档）、
-`json-lines`（换行分隔的 JSON，每行一个对象）或 `text`。
-`schema_version` 从 `1` 起；一旦变化，依赖某字段前先重新读取清单。
+`commands[].output` 取值为 `json-object`（`stdout` 输出单个 JSON 对象）、`json-lines`（按行分隔的规范 JSONL 流）或 `text`。若未来 `schema_version` 递增，请先重新读取该清单再绑定字段。
 
-## 命令一览
+## 全部 16 个规范子命令
 
-| 命令 | 输出 | 用途 |
+| 命令 | `--json` / 流输出格式 | 用途 |
 |---|---|---|
-| `diting status [--json]` | json-object | 一次性读取当前连接 + 权限状态 |
-| `diting scan [--wifi] [--ble] [--lan] [--mdns] [--duration D] [--json]` | json-object | 拍一张一次性的传感器快照 |
-| `diting stream [--sensors …] [--duration D] [--out FILE] [--notify]` | json-lines | 捕获实时事件流（限时或直到被杀） |
-| `diting capture start\|list\|status\|stop\|tail` | text/json | 管理一个 detached 的命名长时观测 |
-| `diting setup [--json]` | text/json | 驱动并验证 helper 的 macOS 权限授权 |
-| `diting update [--check] [--json]` | text/json | 检查 / 安装最新发布版（`--json` → `{current,latest,update_available}`） |
-| `diting analyze [PATH ...] [--since D] [--json]` | json-object | 把已捕获的 JSONL 日志后处理成报告 |
-| `diting capabilities [--json]` | json-object | 发现命令面 |
+| `diting status [--json]` | `json-object` | 一次性读取当前 Wi-Fi 关联与权限快照（未关联时退出码为 `1`，JSON 结构仍完整） |
+| `diting scan [--wifi] [--ble] [--lan] [--mdns] [--duration D] [--json]` | `json-object` | 采集多传感器一次性快照，按所请求传感器建键（`wifi`、`ble`、`lan`、`mdns`） |
+| `diting stream [--sensors …] [--duration D] [--out FILE] [--notify]` | `json-lines` | 持续输出规范事件流 JSONL（默认 `wifi,latency,rf`；`--sensors all` 纳入 `ble,lan,mdns`） |
+| `diting calibrate [--duration SECS]` | `text` | 采集空房间 RSSI 方差基线（写入 `./diting-baseline.json`） |
+| `diting analyze [PATH ...] [--since D] [--for-llm] [--anonymize] [--raw] [--json]` | `json-object` | 将 JSONL 日志后处理为规则故障诊断及跨天时序/设备人口洞察 |
+| `diting replay [PATH ...] [--type TYPES] [--limit N] [--no-delay] [--json]` | `json-lines` | 按时间顺序回放历史 JSONL 事件流，支持按事件类型过滤 |
+| `diting troubleshoot <zoom\|slow\|roam> [--log PATH] [--json]` | `json-object` | 场景化链路故障诊断（输出 `{scenario, source, verdict, checks, recommendations}`） |
+| `diting checkup [--no-ports] [--no-wifi] [--no-ble] [--no-gateway] [--duration D] [--json]` | `json-object` | 执行显式房间防偷拍、陌生蓝牙追踪器与路由器 UPnP/NAT-PMP/DNS 安全审计 |
+| `diting outages [--days N] [--json]` | `json-object` | 查询最近 N 天 Wi-Fi / 网关 / 外网断网区间账本与整体可用率百分比 |
+| `diting report [--days N] [--markdown] [--json]` | `json-object` | 计算 7 天网络稳定性评分（`0–100`）、运营商/路由器/Wi-Fi 故障归因、高发抖动时段与新设备驻留摘要 |
+| `diting companion <pair\|status\|unpair\|camera> [--relay URL] [--json]` | `json-object` | 查询或管理 `diting-mobile` 端到端加密配对状态、中继队列与远程摄像头开关 |
+| `diting daemon <status\|start\|stop\|restart\|install\|uninstall\|logs\|run> [--json]` | `json-object` | 管理或查询用户级 `launchd` 7x24 后台哨兵服务（`dev.ccy.diting.daemon`） |
+| `diting capture <start\|list\|status\|stop\|tail> [--name NAME] [--sensors …] [--json]` | `json-object` / `json-lines` | 管理 `~/.diting`（`DITING_STATE_DIR`）下的后台命名长时抓取会话 |
+| `diting setup [--json]` | `json-object` | 非阻塞探测（`--json`）或交互式引导授予 macOS 定位、蓝牙与通知权限 |
+| `diting update [--check] [--json]` | `json-object` | `--json` 下无副作用返回 `{current, latest, update_available}`，或原地执行版本升级（自动识别 Homebrew） |
+| `diting capabilities [--json]` | `json-object` | 输出 CLI 自描述机器清单 |
 
-主机未关联时 `status` 退出 `1`（快照仍然结构完整）。不给传感器旗标时
-`scan` 跑 Wi-Fi + BLE，并按传感器给 JSON 建键（`wifi`/`ble`/`lan`/`mdns`
-—— 只含被请求的键）；若某个传感器不可用，其值是 `{"error": ..., "code": ...}`
-对象，其余照常返回。`stream` 输出规范事件日志 JSONL —— 与 `analyze`
-消费的格式完全一致 —— 所以捕获的流可以原样过一遍 `analyze`。
+`--duration`（用于 `scan`、`stream`、`checkup`、`capture`、`daemon run`）与 `--since`（用于 `analyze`）共用同一套时长语法：纯整数秒（`30`）或带 `s` / `m` / `h` / `d` 后缀（`45s`、`5m`、`2h`、`7d`）。
 
-`stream --sensors a,b,…` 选择捕获引擎驱动哪些传感器，可选
-`wifi`、`latency`、`rf`、`ble`、`lan`、`mdns`，外加 `all`。默认是
-`wifi,latency,rf`（历史上的无头集合），所以无旗标的 `stream` 绝不会擅自
-启动 BLE 扫描或 LAN 主动探测。用 `--sensors all` 或 `--sensors wifi,ble,lan`
-等开启其余传感器；当 BLE/LAN/mDNS 激活时，流会在同一条 JSONL 流上输出它们的
-设备发现事件（`ble_device_seen`/`_left`、`lan_host_seen`/`_left`、
-`bonjour_service_seen`/`_left`），且 `session_meta.monitors` 如实反映实际接入的传感器。
+## 可依赖的硬性契约
 
-`--duration`（用于 `scan` / `stream`）与 `--since`（用于 `analyze`）
-共用一套语法：裸整数（秒）或整数加 `s` / `m` / `h` 后缀 ——
-`30`、`45s`、`5m`、`2h`。
+- **`stdout` 纯净无杂音。** `--json` 模式及 `stream` 下，`stdout` 仅承载 JSON。场景识别提示、进度说明与弃用警告全部走 `stderr`，可直接管道进 `jq`。
+- **报错结构化且零 traceback。** `--json` 执行失败时向 `stderr` 输出 `{"error": "<消息>", "code": <int>}` 并以对应码退出；除非设置 `DITING_DEBUG=1`，绝不打印 Python traceback。
+- **退出码恒定。** `0` 成功 · `1` 运行时/传感器不可用/未关联 Wi-Fi · `2` 参数或用法错误。
+- **JSON 键名恒为英文。** 无论是否传入 `--lang zh` 或 `DITING_LANG=zh`，所有 JSON 键名与协议枚举值始终保持稳定英文，仅人类可读提示做本地化。
 
-## 你可以依赖的契约
+## 常用自动化模式
 
-- **stdout 纯净。** `--json` 下 stdout 只承载 JSON。所有横幅、提示、
-  场景行、弃用提示都走 stderr。stdout 可直接管进 `jq`，无需过滤。
-- **报错结构化。** `--json` 运行失败时向 stderr 打印
-  `{"error": "<消息>", "code": <int>}` 并以对应码退出。CLI 绝不打印
-  Python traceback（调试时设 `DITING_DEBUG=1` 可恢复）。
-- **退出码稳定。** `0` 成功 · `1` 运行时错误（含 `status` 未关联）·
-  `2` 用法错误（未知旗标、错误参数、未知子命令）。
-- **键是稳定英文。** 无论 `--lang` 如何，JSON 的键与值保持英文；
-  只有 stderr 上的人类文案会本地化。
-
-## 常用模式
-
-先发现，再读单个信号：
+先探测命令面、系统权限就绪态与当前连接质量：
 
 ```bash
 diting capabilities --json | jq -r '.commands[].name'
-diting status --json | jq '.connection.rssi_dbm'
+diting setup --json        # {"location":true,"bluetooth":true,"notifications":true,"ready":true}
+diting status --json | jq '{ssid: .connection.ssid, bssid: .connection.bssid, rssi: .connection.rssi_dbm}'
 ```
 
-一次性环境快照：
+排查用户反馈的网络卡顿（会议冻结 / 网页慢 / 黏在远端 AP）：
 
 ```bash
-diting scan --json | jq '{aps: (.wifi | length), ble: (.ble | length)}'
+diting troubleshoot zoom --json | jq '{verdict, checks, recommendations}'
+diting outages --days 7 --json | jq '{uptime_pct, count, outages: .outages[:5]}'
+diting report --days 7 --json | jq '{score, grade, attribution, peak_issue_window}'
 ```
 
-捕获一个限时的全传感器窗口，再分析它：
+执行房间隐私与路由器网关安全审计：
 
 ```bash
-diting stream --sensors all --duration 5m --out /tmp/cap.jsonl
-diting analyze /tmp/cap.jsonl --json | jq '.insights'
+diting checkup --json | jq '{
+  verdict,
+  cameras: (.lan_findings | length),
+  trackers: (.ble_findings | length),
+  upnp_mappings: (.gateway_audit.upnp_mappings | length),
+  dns_hijacked: .gateway_audit.dns_hijack_detected
+}'
 ```
 
-启动一个长时观测，离开，回来再分析它（托管会话）：
+拉起后台全传感器长时观测并在稍后回收分析：
 
 ```bash
-diting capture start --name nightwatch --sensors all
-# …稍后，在任意 shell 里…
-diting capture list --json | jq -r '.[] | "\(.name) \(.status)"'
-diting capture tail --name nightwatch -n 50 | jq -c 'select(.type=="threat")'
-diting capture stop --name nightwatch
-diting analyze "$(diting capture status --name nightwatch --json | jq -r .capture_path)"
+diting capture start --name nightwatch --sensors all --json
+diting capture status --name nightwatch --json
+diting capture stop --name nightwatch --json
+diting analyze "$(diting capture status --name nightwatch --json | jq -r .capture_path)" --json | jq '.insights'
 ```
 
-会话存于 `~/.diting`（用 `DITING_STATE_DIR` 覆盖）；`stop` 发 SIGTERM，
-`stream` 将其作为干净 flush 处理，所以捕获是完整的。`status`/`list` 报告
-实时状态（`running` / `exited` / `stopped`），由进程存活推导 —— 崩溃的会话
-会如实显示，而不是假报 `running`。
-
-跟踪实时流里的某类事件：
+检查 7x24 后台守护进程与手机加密通道状态：
 
 ```bash
-diting stream | jq -c 'select(.type == "roam")'
+diting daemon status --json
+diting companion status --json
 ```
 
-## 弃用的动词
+## 权限前置检查（`diting.app`）
 
-`once`、`watch`、`monitor` 仍然可用 —— 它们向 stderr 打印一行弃用提示，
-再分别转发到 `status`、`stream`、`stream`。清单里的 `deprecated_aliases`
-映射是权威来源；请迁移到规范名。
+macOS 要求持有 `.app` 包身份（`diting.app`）并获授「定位服务」与「蓝牙」权限后，才会返回未遮蔽的 SSID/BSSID 与 BLE 广播。在判断 SSID 为空是否代表隐藏网络前，请先调用 `diting setup --json`：
 
-## 权限
+- `"ready": true` —— 定位与蓝牙权限均已就绪；
+- `"ready": false` —— 提示用户在桌面执行 `diting setup`（或在 `diting.app` 弹窗点允许）；macOS TCC 机制不允许后台进程静默自授权限。官方公证的 Developer ID 版本在后续 `diting update` 或 `brew upgrade` 升级中会自动继承该授权。
 
-diting 的 helper 需要 macOS 的定位 + 蓝牙（以及可选的通知）授权。安装程序会把这些
-驱动到完成；你也可以随时用 `diting setup` 检查或（重新）驱动它们。`diting setup
---json` 非阻塞，向 agent 报告状态：
+## 历史兼容动词
 
-```bash
-diting setup --json    # {"location":true,"bluetooth":true,"notifications":false,"ready":true}
-```
-
-macOS 要求用户点击 “Allow” —— `setup` 驱动弹窗并验证结果，无法静默授权。对于此前
-被拒绝的授权，它会打开 系统设置 到相应的隐私面板。
-
-## 说明
-
-无头流经 `--sensors` 观测全套传感器（Wi-Fi、延迟、RF、BLE、LAN、mDNS），
-`capture` 管理 detached 的长时观测会话。TUI 仍保留自己的 poller 接线；把它
-也收敛到共享的 `CaptureEngine` 上是可能的后续工作，但不是把 diting 当工具
-驱动所必需的。
+`once`（`→ status`）、`watch`（`→ stream`）与 `monitor`（`→ stream`）仍保留兼容转发（向 `stderr` 输出一行弃用提示），新脚本与 Agent 请统一使用 `capabilities --json` 中的规范动词名。

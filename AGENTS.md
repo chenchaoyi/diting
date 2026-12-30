@@ -1,10 +1,11 @@
 # diting (谛听) — canonical agent & contributor guide
 
-A real-time macOS terminal listening post for Wi-Fi, BLE, Bonjour, LAN
-inventory, link health, RF environment monitoring, and encrypted companion
-sync with `diting-mobile`. Pure Python TUI/CLI on top of a small Swift helper
-bundle (`diting-tianer.app`) that owns macOS TCC permissions, plus a blind
-Cloudflare Worker + D1 relay (`relay/`).
+A real-time macOS listening post for Wi-Fi, BLE, Bonjour, LAN inventory, link
+health, RF environment monitoring, room privacy & gateway security audits, and
+encrypted companion sync with `diting-mobile`. Pure Python TUI/CLI/Daemon on
+top of a unified native Swift Menu Bar & TCC bundle (`diting.app`, with legacy
+`diting-tianer.app` fallback), plus a blind Cloudflare Worker + Durable Object
++ D1 relay (`relay/`).
 
 > **Single source of truth.** `CLAUDE.md` and `GEMINI.md` are thin `@AGENTS.md`
 > pointers. Add repo rules here, never in those pointers.
@@ -28,8 +29,8 @@ Do not assume merging code to `main` deploys every surface:
 
 | Artifact | Source | How it ships |
 |---|---|---|
-| **Desktop CLI + Helper tarball** | `src/diting/`, `helper/` | Git tag `vX.Y.Z` → `.github/workflows/release.yml` (arm64 + x86_64 tarballs + universal2 helper + `SHASUMS256.txt`) |
-| **Companion Relay** | `relay/` | Manual deploy: `cd relay && npm run migrate:remote && npm run deploy` (code changes on `main` do **not** auto-deploy) |
+| **Desktop CLI + Menu Bar Bundle + Homebrew Cask** | `src/diting/`, `helper/`, `scripts/render_homebrew_cask.py` | Git tag `vX.Y.Z` → `.github/workflows/release.yml` (Developer ID signed + Apple-notarized arm64 & x86_64 tarballs + universal2 `diting.app` + `SHASUMS256.txt` + auto-push to `chenchaoyi/homebrew-tap`); sync `ccy.dev`/`ccy.pub` only when `install.sh` changes |
+| **Companion Relay** | `relay/` | Manual deploy to `https://diting-relay.ccy.dev`: `cd relay && npm run migrate:remote && npm run deploy` (code changes on `main` do **not** auto-deploy) |
 | **Companion Wire Contract** | `src/diting/companion/protocol/` | Regenerate here (`python -m diting.companion.protocol._generate`), then re-vendor into sibling repo `../diting-mobile/protocol/` |
 | **Mobile App** | sibling repo `../diting-mobile` | Independent Flutter release cadence; never merge into a monorepo |
 

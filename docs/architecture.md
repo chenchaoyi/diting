@@ -1,105 +1,71 @@
-# diting Architecture & Surfaces Blueprint
+<sub>**English** · [中文](zh/architecture.md)</sub>
+
+# diting Architecture & Six-Surface Blueprint
 
 > **Chinese mirror**: [`docs/zh/architecture.md`](zh/architecture.md). Any edit
 > to either file MUST land with a matching edit to the other in the same PR.
 
-`diting` is one listening-post product spanning **two repositories** and **six
-surfaces**, backed by one core engine (`src/diting/`) and one versioned E2EE
+`diting` is one wireless and local-network listening-post product spanning **two
+repositories** and **six coordinated surfaces**, backed by one Python + Swift
+desktop engine (`src/diting/` + `helper/`) and one versioned end-to-end-encrypted
 wire contract (`src/diting/companion/protocol/`).
 
-## 1. Repository Topology
+## 1. Repository & Distribution Topology
 
 | Repository | Visibility | Owns | Ships via |
 |---|---|---|---|
-| `chenchaoyi/diting` (`wifiscope`) | PUBLIC (MIT) | Python core, CLI, TUI, `diting daemon`, native macOS Swift app (`diting.app`, retiring `diting-tianer.app`), Cloudflare Worker Relay (`relay/`), canonical `companion-protocol` + shared BLE/OUI lookup tables | Git tag `vX.Y.Z` → `.github/workflows/release.yml` (arm64/x86_64 tarballs + universal2 bundle); manual `cd relay && npm run migrate:remote && npm run deploy` |
-| `chenchaoyi/diting-mobile` | PRIVATE | Dual-environment Flutter companion (iOS/Android), vendored `protocol/` + shared `assets/` | Independent mobile release cadence (`scripts/deliver_ios.py` / App Store) |
+| `chenchaoyi/diting` (`wifiscope`) | PUBLIC (MIT) | Python sensing/analysis engine, CLI, TUI, `diting daemon`, native macOS Menu Bar & TCC app (`diting.app`), Cloudflare Worker + Durable Object + D1 Relay (`relay/`), canonical `companion-protocol` + shared BLE/OUI data tables | Git tag `vX.Y.Z` → `.github/workflows/release.yml` (Developer ID signed + Apple-notarized/stapled arm64 & x86_64 tarballs + universal2 `diting.app` + automatic `chenchaoyi/homebrew-tap` Cask update); short installers `https://ccy.dev/diting/install` & `https://ccy.pub/diting/install`; manual `cd relay && npm run migrate:remote && npm run deploy` (`https://diting-relay.ccy.dev`) |
+| `chenchaoyi/diting-mobile` | PRIVATE | Dual-environment Flutter companion (iOS / Android), iOS Notification Service Extension (`opaque` E2EE push decryption), vendored `protocol/` + shared `assets/` | Independent mobile release cadence (`scripts/deliver_ios.py` / Ad Hoc OTA / App Store) |
 
-Cross-repo sync is automated via `make sync-mobile` (`scripts/sync_protocol.py`)
-and verified by `test/protocol/conformance_test.dart` in `diting-mobile`.
+Cross-repo wire-contract synchronization runs via `make sync-mobile`
+(`scripts/sync_protocol.py`) and is enforced by `./scripts/check-design.sh`
+(desktop) and `test/protocol/conformance_test.dart` (mobile).
 
 ## 2. Six-Surface Ownership & Anti-Drift Boundaries
 
-Every active OpenSpec proposal (`openspec/changes/<id>/proposal.md`) MUST carry
-a `## Surfaces` section stating what it does on each of the six surfaces (or
-explicitly marking `not applicable` with a reason).
+Every behaviour-affecting OpenSpec proposal (`openspec/changes/<id>/proposal.md`)
+MUST carry a `## Surfaces` section stating its impact across all six surfaces
+(or explicitly marking `not applicable` with a reason).
 
 | Surface | Primary Persona | Owns | Explicitly NOT Here |
 |---|---|---|---|
-| **CLI** (`diting <cmd> --json`) | AI Agents & scripts | Machine-readable snapshots, JSONL streaming, exit-code contracts, headless `checkup` / `analyze` / `troubleshoot` / `daemon` control | Interactive GUI prompts |
-| **TUI** (`diting`) | Engineers | High-density 4-panel terminal instrument (BSSID grouping, channel crowding, raw BLE decoders, Bonjour TXT, live σ sparkline, keyboard drill-down) | 24×7 launchd ownership (auto-mutes own companion egress when `daemon` is active) |
-| **Daemon** (`diting daemon`) | 24×7 unattended Mac sentinel | User-level macOS `launchd` service (`~/Library/LaunchAgents/dev.ccy.diting.daemon.plist`), continuous sensing, E2EE companion push/sync/commands, rolling logs, atomic `~/.diting/daemon-status.json` (`0600`) | UI chrome; root privileges |
-| **Menu Bar** (`diting.app`) | Everyday Mac operator | Lightweight native Swift `.accessory` menu bar popover (≤15 Swift files): ambient link/agent glance, daemon start/stop & login toggle, pairing QR, remote camera privacy toggle, TCC permission guidance, 1-click checkup / open TUI, notification click target; plus headless subcommands (`scan`, `ble-scan`, `camstream`, …) | Re-implementing TUI's dense BSSID/BLE tables or heavy multi-tab desktop windows |
-| **Relay** (`relay/`) | Cross-network blind transport | Ciphertext store-and-forward, WebSocket real-time wake, APNs doorbell push, revoked-channel tombstones | Plaintext inspection, user accounts, SaaS paywalls |
-| **Mobile** (`diting-mobile`) | Dual-environment portable companion | **Local** mode (phone sensors: BLE finder/anti-stalking, LAN sweep with same-network Mac ARP enrichment, Bonjour, Link+Radio/Outage/Speed) + **Remote** mode (paired Mac overview, full remote ARP devices, remote camera, remote checkup/WoL) + **Unified Notification Center** (cross-environment feed + multi-dimensional filters) | ARP-spoof blocking; opaque marketing security scores |
+| **CLI** (`diting <cmd> --json`) | AI Agents & scripts | Self-describing `capabilities --json` manifest, 16 canonical verbs, pure-JSON `stdout` snapshots, canonical JSONL streaming, headless `checkup` / `troubleshoot` / `outages` / `report` / `daemon` / `companion` control, deterministic exit codes (`0` / `1` / `2`) | Interactive GUI modals or unstructured tracebacks |
+| **TUI** (`diting`) | Engineers at a terminal | High-density 4-panel terminal instrument (physical AP grouping, channel load, BLE decoders, Bonjour TXT, interactive LAN host actions, live σ sparkline, `w` 7-day weekly report modal) | 24x7 `launchd` residency (automatically detects `daemon.lock` and mutes duplicate companion egress + outage writes) |
+| **Daemon** (`diting daemon`) | 24x7 unattended Mac sentinel | User-level macOS `launchd` service (`~/Library/LaunchAgents/dev.ccy.diting.daemon.plist`), continuous LAN/link/outage sensing, 7-day stability & newcomer dwell rollups, E2EE companion push & inbound command execution, atomic `~/.diting/daemon-status.json` (`0600`) | UI chrome; `sudo` / root privileges |
+| **Menu Bar** (`diting.app`) | Everyday Mac operator | Native SwiftUI `.accessory` 5-zone dark-instrument popover (`dev.ccy.diting.desktop`, ≤15 Swift files): live SSID/RSSI/gateway/WAN status, 7-day stability score + sparkline, inline zero-terminal QR phone pairing & presence badge, daemon + Login Item toggles, remote camera privacy switch, 1-click Terminal launchers (`TUI` / `Checkup` / `Weekly Report`), TCC onboarding, and headless sensor subcommands (`scan`, `connection`, `ble-scan`, `camstream`, `notify`, …) | Duplicating TUI's dense 130-column BSSID/BLE tables or heavy multi-window desktop chrome |
+| **Relay** (`relay/` @ `diting-relay.ccy.dev`) | Cross-network blind transport | Ciphertext store-and-forward (D1), real-time Durable Object WebSocket push (`ChannelHub`), content-free `opaque` APNs doorbell delivery, `410 Gone` unpaired-channel tombstones | Plaintext inspection, secretbox keys, user accounts, SaaS paywalls |
+| **Mobile** (`diting-mobile`) | Dual-environment portable companion | **Local** workspace (phone BLE proximity radar + `follows_you` anti-stalking, LAN sweep fused with same-network Mac ARP, Bonjour, Link + Radio / Speed & Bufferbloat / Wi-Fi SweetSpot) + **Remote** workspace (paired Mac live overview, 7-day weekly insights card, persistent cross-network home LAN inventory, remote checkup / WoL / port probe / alias & trust, opt-in live camera) + **Unified Notification Center** (`All / Local / Remote` + multi-filter inbox) | ARP-spoof network blocking; opaque black-box security scores |
 
-## 3. Desktop Evolution: `diting daemon` & `diting.app`
+## 3. Unified Desktop Runtime: `diting daemon` & `diting.app`
 
-1. **Retiring `diting-tianer`**: The existing `helper/` Swift bundle already
-   sets `LSUIElement=true`, ships `AppIcon.icns`, and owns Location, Bluetooth,
-   Notifications, and Camera TCC grants. Merging the Menu Bar UI directly into
-   this single bundle produces **`diting.app`** (display name `diting`,
-   executable `diting-app`, bundle ID `dev.ccy.diting.desktop`).
-   - Headless CLI subcommands (`scan`, `ble-scan`, `camstream`, `notify`, …)
-     continue to run as short-lived subprocesses with zero single-instance lock.
-   - Launching with no args / `--menubar` runs a single-instance menu bar
-     popover consuming `~/.diting/daemon-status.json` via filesystem watcher
-     (near-zero idle CPU) and invoking `diting <cmd> --json` only on explicit
-     user actions.
-   - Optional Developer ID signing keeps TCC grants intact across upgrades;
-     open-source local builds retain ad-hoc fallback. `_helper.find_helper()`
-     checks `diting.app` first and falls back to legacy `diting-tianer.app`
-     during migration; `install.sh` / `diting update` gracefully stops the
-     running menu bar, removes legacy `diting-tianer.app`, installs `diting.app`,
-     and relaunches the menu bar if it was running.
-2. **Daemon ↔ TUI Coexistence**: `diting daemon` holds `~/.diting/daemon.lock`.
-   When an engineer launches the TUI while `daemon` is active, the TUI detects
-   the lock, suppresses duplicate companion pushing/command polling, and shows
-   `daemon: active` in the subtitle.
+1. **Single signed bundle (`diting.app`)**:
+   - Retires standalone `diting-tianer.app` while maintaining seamless fallback in `_helper.find_helper()` for legacy installations.
+   - Launched with no CLI subcommand (or `--menubar`), `diting-app` acquires an exclusive `flock` on `~/.diting/menubar.lock` and runs the `.accessory` Menu Bar popover watching `~/.diting/daemon-status.json` via filesystem events (near-zero idle CPU).
+   - Launched with a sensor subcommand (`scan`, `connection`, `associate`, `ble-scan`, `camsnap`, `camstream`, `notify`, `*-status`), `diting-app` bypasses the Menu Bar lock and runs headlessly so multiple CLI/TUI/Daemon probes execute concurrently.
+   - Official releases are signed with an Apple Developer ID Application identity (`Team 2337SY8FRT`) under Hardened Runtime and notarized + stapled by Apple, anchoring Location, Bluetooth, Camera, and Notification TCC grants to the stable Team Designated Requirement across upgrades.
+2. **Daemon ↔ TUI Coexistence**:
+   - `diting daemon` verifies PID + `lstart` process identity in `~/.diting/daemon.lock` (preventing stale PID reuse).
+   - When an engineer opens `diting` TUI alongside a running daemon, the TUI shows `daemon: active` in the header and yields companion relay sequence numbers (`.seq`) and `~/.diting/outages.jsonl` writes to the daemon.
 
-## 4. Mobile Dual-Environment & Unified Notification Center
+## 4. Dual-Environment Mobile & Unified Notification Center
 
-- **Global top switcher (`Local | Remote`)**: Cleanly flips the entire workspace
-  between the phone's current network and the paired Mac's network.
-- **Adaptive 4 + 4 bottom tab bar** (zero greyed-out tabs):
-  - **Local**: `BLE` · `Devices (LAN)` · `Services (Bonjour)` · `Link` (folding
-    `Radio` cellular/interface status into Link's top card).
-  - **Remote**: `Overview` · `Devices` · `Camera` · `Security`.
-- **Cross-network LAN visibility**: `diting-mobile` persists the paired Mac's
-  `lan_snapshot` so users at the office or on 5G can inspect home devices under
-  `Remote → Devices`, while same-network visits continue to enrich `Local →
-  Devices` automatically.
-- **Unified Notification Center (`EventsDrawer`)**: Always environment-agnostic
-  (defaults to `All` chronological feed with `[Local]` / `[Remote]` origin
-  badges), with combinable filters (origin `All / Local / Remote`, `Alerts
-  only`, category chips, time window, full-text search) and direct
-  cross-environment actions from `EventDetailSheet`.
+- **Global top environment switcher (`Local | Remote`)**: cleanly flips the active workspace between the phone's local radio interfaces and the paired Mac's home network.
+- **Adaptive 4 + 4 bottom navigation** (zero disabled tabs):
+  - **Local**: `BLE` · `Devices (LAN)` · `Services (Bonjour)` · `Link` (integrating cellular/interface telemetry, outage history, speed/bufferbloat, and room sweet-spot mapping).
+  - **Remote**: `Overview` (live link + 7-day weekly stability & newcomer card) · `Devices` (persistent cross-network Mac ARP inventory) · `Camera` · `Security` (remote `checkup` & gateway audit).
+- **Unified Notification Center (`EventsDrawer`)**: remains cross-environment at all times (`[Local]` and `[Remote]` origin chips in one timeline) with combinable origin, `Alerts only`, category, time-window, and full-text filters, plus on-device iOS NSE decryption for background `opaque` APNs pushes.
 
-## 5. Companion Protocol v4 Evolution
+## 5. Companion Protocol (`companion-protocol` v4)
 
-Additive, strictly E2EE-sealed extensions owned in
-`src/diting/companion/protocol/` and synced via `make sync-mobile`:
+Owned canonically in `src/diting/companion/protocol/` and sealed end-to-end with libsodium XSalsa20-Poly1305 (`secretbox`):
 
-- **Silent telemetry events (Desktop → Mobile)**: `desktop_status` (heartbeat +
-  link/scene/counts/camera), `checkup_result`, `command_ack`, and optional
-  `alias` / `trust_state` on `lan_snapshot` hosts.
-- **Sealed control commands (Mobile → Desktop)**: `lan.refresh`, `lan.wol`
-  (strict unicast MAC check), `device.alias`, `checkup.run`, and `lan.port_scan`
-  (strictly restricted to desktop's active private LAN subnet).
+- **Desktop → Mobile sealed events**: salience-gated wireless/LAN/link anomalies, `lan_snapshot` (including host `alias` and `trust_state`), `desktop_status` (link, scene, device counts, camera opt-in, and 7-day weekly health summary), `checkup_result` (camera, tracker, and UPnP/NAT-PMP/DNS gateway audit), `command_ack`, and `cam_frame` / `cam_state`.
+- **Mobile → Desktop sealed control commands**: `lan.refresh`, `lan.wol` (strict unicast MAC validation), `device.alias` (alias + trust state), `checkup.run`, `lan.port_scan` (strictly pinned to the desktop's active private RFC 1918 subnet), and `cam.snap` / `cam.start` / `cam.stop`.
 
-## 6. Phased Delivery Roadmap
+## 6. Delivered Architecture Milestones
 
-1. **Stage 0 — Architecture & Workflow Hardening (both repos)**: Canonical
-   architecture docs, updated OpenSpec/release/testing workflow, `## Surfaces`
-   CI gate, bug-to-guard + class-wide sweep discipline, structured Release Test
-   Report gate, `make sync-mobile`.
-2. **Stage 1 — `diting-mobile` Dual-Environment + Unified Notification Center**:
-   Global switcher, 4+4 adaptive tab bar, persistent cross-network remote LAN
-   list, unified multi-filter `EventsDrawer`.
-3. **Stage 2 — Companion Protocol v4 + Desktop Interactive Parity**:
-   `desktop_status` / `checkup_result` / `command_ack` + remote commands,
-   desktop `LANDetailScreen` actions (port scan / ping / WoL / alias / trust),
-   desktop `Outage Log`.
-4. **Stage 3 — `diting daemon` + `diting.app` Menu Bar + Mobile Depth**:
-   `launchd` daemon, unified `diting.app` menu bar (retiring `diting-tianer`),
-   Developer ID signing option, mobile anti-stalking (`follows_you`), Speed Test
-   / Bufferbloat / Wi-Fi SweetSpot.
+- **Stage 0 — Architecture & SDD Guardrails**: Six-surface OpenSpec `## Surfaces` gate, Bug-to-Guard class-wide sweep policy, structured Release Test Report gate, `make sync-mobile`.
+- **Stage 1 — Mobile Dual-Environment & Unified Inbox**: `Local | Remote` workspace switcher, 4+4 adaptive tab bar, persistent cross-network remote LAN inventory, multi-filter `EventsDrawer`.
+- **Stage 2 — Protocol v4, Gateway Audit & Interactive LAN**: `desktop_status` / `checkup_result` / `command_ack` + 5 remote control commands, UPnP/NAT-PMP/DNS router security audit, interactive desktop `LANDetailScreen` actions, `diting outages`.
+- **Stage 3 — `diting daemon`, `diting.app` Menu Bar & Mobile Depth**: User-level `launchd` sentinel, unified 5-zone SwiftUI `diting.app` Menu Bar with inline QR pairing, mobile `follows_you` anti-stalking, Speed/Bufferbloat & Wi-Fi SweetSpot.
+- **v3.1 — Distribution, Notarization & 7x24 Weekly Insights**: Apple Developer ID signing + notarization/stapling in CI, `chenchaoyi/homebrew-tap` Cask automation, `ccy.dev` / `ccy.pub` short installer endpoints, and 7-day network stability, fault attribution & newcomer dwell reporting across CLI/TUI/Daemon/Menu Bar/Mobile.

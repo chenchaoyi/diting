@@ -1,104 +1,85 @@
+<sub>[English](../RELEASE.md) · **中文**</sub>
+
 # 发布 diting
 
-如何 cut 一个新版本，让 curl-bash 一行命令能装上。
+如何切出新版本、完成云端 Apple 公证、自动更新 `chenchaoyi/homebrew-tap`，并通过短链安装器（`ccy.pub` / `ccy.dev`）与 GitHub Releases 交付给用户。
 
-> 英文版镜像：[`docs/RELEASE.md`](../RELEASE.md)。任何一边的修改都必须
+> **英文版镜像**：[`docs/RELEASE.md`](../RELEASE.md)。任何一边的修改都必须
 > 在同一个 PR 里同步另一边。
 
-## 发布产物
+## 发布产物与分发渠道
 
-每个 tag 对应 GitHub Release 上的这些 asset：
+推送 `vX.Y.Z` Git 标签会自动触发 `.github/workflows/release.yml`，产出并同步：
 
-| Asset | 由谁构建 | 谁消费 |
+| 产物 / 渠道 | 构建与更新方 | 消费方 |
 |---|---|---|
-| `diting-X.Y.Z-darwin-arm64.tar.gz` | `macos-14` runner（原生） | install.sh（Apple Silicon） |
-| `diting-X.Y.Z-darwin-x86_64.tar.gz` | `macos-14` runner 上 Rosetta 2 | install.sh（Intel） |
-| `<arch>.tar.gz.sha256`（×2） | `package_release.sh`（每 arch 一份） | sidecar，由 `shasums` job 汇总 |
-| `SHASUMS256.txt` | 两个 arch 都构建完后的 `shasums` job | install.sh 的 SHA 校验 |
+| `diting-X.Y.Z-darwin-arm64.tar.gz` | `macos-14` runner（原生 arm64 + 已公证 universal2 `diting.app`） | Apple Silicon 上的 `install.sh` 与 Homebrew Cask |
+| `diting-X.Y.Z-darwin-x86_64.tar.gz` | `macos-14` runner 上 Rosetta 2（`arch -x86_64` + 同一份 universal2 `diting.app`） | Intel Mac 上的 `install.sh` 与 Homebrew Cask |
+| `SHASUMS256.txt`（及 `.sha256`） | `release.yml` 原子校验汇总步 | `install.sh` SHA-256 强校验与 Homebrew Cask 渲染 |
+| `chenchaoyi/homebrew-tap`（`Casks/diting.rb`） | `scripts/render_homebrew_cask.py` + `HOMEBREW_TAP_TOKEN` 自动推送 | `brew install --cask chenchaoyi/tap/diting` 与 `diting update` |
+| `https://ccy.pub/diting/install` 与 `https://ccy.dev/diting/install` | 部署在 `ccy.pub`（国内边缘）与 `ccy.dev`（Cloudflare 全球）的溯源锁定版 `install.sh` | 一行 `curl -fsSL ... \| bash` 安装与独立安装态 `diting update` |
 
-两种 arch 都从**同一个** `macos-14`（arm64）runner 上构建。Swift
-helper 只编译一次，产出 universal2 binary（单个 Mach-O 里同时包含
-arm64 与 x86_64 两个 slice），两份 tarball 都用这同一个 helper。
-PyInstaller 冻结的 Python 是 arch-specific，所以分两次构建：arm64
-走原生，x86_64 走 Rosetta 2（`arch -x86_64`）。完整顺序见
-`.github/workflows/release.yml` 里的 `build` job。
-
-每个 tarball 含一个 PyInstaller 冻结后的 `diting` 二进制 + 一份
-universal2 的 Swift 菜单栏与辅助应用 bundle（`diting.app`）。结构：
+双架构归档在同一个 `macos-14` 任务内完成：universal2 `diting.app` 只编译、Developer ID 签名、Apple 公证并装订票据**一次**，随后复用到两份 tarball 中，保证双架构包内的 `.app` 签名完全一致：
 
 ```
 diting-X.Y.Z/
-├── bin/diting             # 相对 symlink → libexec/diting/diting
-├── libexec/diting/        # PyInstaller --onedir 输出
+├── bin/diting             # 相对软链 → ../libexec/diting/diting
+├── libexec/diting/        # PyInstaller --onedir 独立二进制（已 Developer ID 签名并公证）
 │   ├── diting
 │   └── _internal/
-└── share/diting.app/
+└── share/diting.app/      # universal2 菜单栏与 macOS TCC 权限包（已 Developer ID 签名、公证并装订票据）
 ```
 
-## Developer ID 签名与 Apple 公证（Notarization）
+## Developer ID 签名与 Apple 官方公证
 
-非 `CI` 环境下构建时，`scripts/resolve_sign_id.py` 会自动探测钥匙串中的
-`"Developer ID Application: ..."` 证书，并以 Hardened Runtime（`--options
-runtime --timestamp`）配合 `helper/diting.entitlements` 与
-`scripts/pyinstaller.entitlements` 完成由内向外的签名校验。使用固定
-Developer ID Team 签名后，macOS TCC 权限（定位、蓝牙、摄像头、通知）
-将绑定到稳定的开发者团队标识而非临时 `cdhash`，后续版本升级**永久保留既有授权、
-无需重复弹窗**。如需强制 ad-hoc 签名，可传入 `DITING_ALLOW_ADHOC=1` 或
-`DITING_CODESIGN_IDENTITY=-`。
+- **本地打包（`helper/build.sh` 与 `scripts/package_release.sh`）**：`scripts/resolve_sign_id.py` 自动探测钥匙串中的 `"Developer ID Application: ..."` 证书，以 Hardened Runtime（`--options runtime --timestamp`）配合 `helper/diting.entitlements` 与 `scripts/pyinstaller.entitlements` 由内向外逐层签名。签名锚定在固定开发者团队标识（`Team 2337SY8FRT`）后，macOS 定位、蓝牙、摄像头、通知四项 TCC 权限在版本升级后**永久保留，不再重复弹窗**。无证书的开源贡献者机器可传 `DITING_ALLOW_ADHOC=1` 或自动回退至 ad-hoc 签名。
+- **GitHub Actions 云端自动签名、公证与 Tap 推版**：`chenchaoyi/diting` 仓库已配置 6 个 Secret 驱动全自动闭环：
+  - `MACOS_CERT_P12`（base64 编码的 Developer ID `.p12` 证书）
+  - `MACOS_CERT_PASSWORD`（`.p12` 导入密码）
+  - `MACOS_NOTARY_KEY_P8`（base64 编码的 App Store Connect API `.p8` 私钥）
+  - `MACOS_NOTARY_KEY_ID`（App Store Connect Key ID）
+  - `MACOS_NOTARY_ISSUER`（App Store Connect Issuer UUID）
+  - `HOMEBREW_TAP_TOKEN`（对 `chenchaoyi/homebrew-tap` 具备 `contents:write` 权限的 PAT）
 
-在 GitHub Actions 正式发版中，配置以下 5 个仓库 Secret 后将自动启用
-Developer ID 签名、`notarytool` 提交公证与 `stapler` 票据装订：
-`MACOS_CERT_P12`（base64 `.p12`）、`MACOS_CERT_PASSWORD`、
-`MACOS_NOTARY_KEY_P8`（base64 App Store Connect `.p8`）、
-`MACOS_NOTARY_KEY_ID`、`MACOS_NOTARY_ISSUER`。本地手动公证可设置
-`DITING_NOTARY_PROFILE`（或 `DITING_NOTARY_KEY` / `_KEY_ID` / `_ISSUER`）
-后执行 `helper/build.sh` 或 `scripts/package_release.sh`。
+## Homebrew Tap 与短链安装入口维护
 
-## Homebrew Tap 与短安装地址维护
+- **Homebrew Tap（`chenchaoyi/homebrew-tap`）**：每次推送正式 `v*` tag 时由 CI 自动提交并推送新版 `Casks/diting.rb`（带 `-` 的预发布 tag 自动跳过）。本地可用 `brew style Casks/diting.rb` 与 `brew info --cask chenchaoyi/tap/diting` 校验。
+- **短链安装器（`ccy.pub` 与 `ccy.dev`）**：`install.sh` 在运行时动态解析最新 GitHub Release，因此未修改 `install.sh` 的常规版本发布**无需**重新部署站点。仅当 `main` 分支上的 `install.sh` 发生变更时，在 `chenchaoyi/ccy.dev` 仓库运行 `node scripts/sync-diting-installer.mjs /path/to/diting <40位commit>` 同步静态副本并部署双站（`npm run deploy` + `./scripts/deploy-cn.sh`）。
 
-- **Homebrew Tap（`chenchaoyi/homebrew-tap` → `brew install --cask chenchaoyi/tap/diting`）**：
-  - `scripts/render_homebrew_cask.py` 从本次发版的 `SHASUMS256.txt` 生成符合 `brew style` 的 `Casks/diting.rb`（同时安装 `/Applications/diting.app` 与 `diting` CLI）。
-  - 在仓库 Secret 中配置 `HOMEBREW_TAP_TOKEN`（对 `chenchaoyi/homebrew-tap` 有写权限的 PAT）后，每次正式 `v*` tag 发版时 `.github/workflows/release.yml` 会自动更新并推送 `Casks/diting.rb`。
-- **短 `curl` 地址（`https://ccy.dev/diting/install` 与 `https://ccy.pub/diting/install`）**：
-  - 仅当 `main` 上的 `install.sh` 脚本内容发生变更时，在 `chenchaoyi/ccy.dev` 仓库运行 `node scripts/sync-diting-installer.mjs /path/to/diting <40位commit>` 同步带 SHA-256 溯源的静态副本并部署双站；未改动 `install.sh` 的常规版本发布无需同步站点。
+## 标准发版步骤
 
-## 切一个发布
+1. **准备发版 PR（`chore/release-vX.Y.Z`）。**
+   - 修改 `pyproject.toml` 中的 `version = "X.Y.Z"` 并执行 `uv sync` 更新 `uv.lock`；
+   - 根据 `openspec/changes/archive/` 中自上次 tag 以来归档的提案，同步整理 `CHANGELOG.md` 与 `docs/zh/CHANGELOG.md`（按「新增 / 变更 / 修复 / 移除」分组）；
+   - 本地跑通 `make check`，开 PR 待 CI 全绿后 squash 合入 `main`。
 
-1. **改版本号。** 修改 `pyproject.toml` 的 `version = "X.Y.Z"`，
-   再 `uv sync` 刷新 `uv.lock`。在 `main` 上提交——按 v0.9.0 起
-   的 CHANGELOG 策略，release notes 是 release 时从 OpenSpec
-   archive 派生，不再每 PR 维护。
-
-2. **打 tag。**
+2. **打标签并推送。**
    ```bash
-   git tag -a vX.Y.Z -m "release X.Y.Z"
+   git checkout main && git pull --ff-only
+   git tag -a vX.Y.Z -m "diting vX.Y.Z"
    git push origin vX.Y.Z
    ```
-   tag 推送会触发 `.github/workflows/release.yml`。
 
-3. **盯 workflow。** 单个 `build` job 在 `macos-14` 上产出两种
-   arch：一次性构建 universal2 helper，arm64 原生跑 PyInstaller，
-   再走 Rosetta 2 跑 x86_64。两个 tarball + 各自的 `.sha256`
-   sidecar 一起上传到 release。`shasums` job 跑完后用
-   `gh release download` 拉回来跑 `sha256sum`，把汇总好的
-   `SHASUMS256.txt` 作为 sibling asset 传上去。
-
-4. **在干净环境冒烟。** 在干净 macOS 账号（或没有源码树的 Mac）
-   上跑：
+3. **盯紧 `.github/workflows/release.yml` 跑完。**
    ```bash
-   DITING_VERSION=vX.Y.Z curl -fsSL https://raw.githubusercontent.com/chenchaoyi/diting/main/install.sh | bash
-   diting --help
-   diting
+   gh run watch --exit-status
    ```
-   首次启动应该弹「定位服务」与「蓝牙」授权对话框。
+   确认 `verify-linux` 与 `build`（含 Developer ID 证书导入、universal2 `diting.app` 公证装订、双架构打包、`SHASUMS256.txt` 上传及 `Publish Homebrew cask to chenchaoyi/homebrew-tap`）全部绿灯。
 
-5. **更新 GitHub Release 文案**（Web UI）。从
-   `openspec/changes/archive/<since-last-tag>/` 拉相关 proposals
-   里的 bullets，分组为「新增 / 变更 / 修复 / 移除」。
+4. **实机验证公证票据与升级冒烟。**
+   ```bash
+   curl -fsSL https://ccy.pub/diting/install | bash   # 海外可用 https://ccy.dev/diting/install
+   codesign --verify --strict --verbose=2 "$HOME/Library/Application Support/diting/diting.app"
+   xcrun stapler validate "$HOME/Library/Application Support/diting/diting.app"
+   spctl -a -vvv "$HOME/Library/Application Support/diting/diting.app"   # 预期：accepted / source=Notarized Developer ID
+   diting --version
+   diting setup --json
+   diting status --json
+   diting daemon status --json
+   ```
 
-6. **输出结构化发版测试报告（强制门禁）。** 每次发版（Desktop `vX.Y.Z`、
-   Relay 生产部署或联动 Mobile 发版）都**必须**按以下固定结构给出完整
-   测试报告（交付在发版总结与/或 GitHub Release 说明中）：
+5. **发布 GitHub Release 说明与结构化发版测试报告（强制门禁）。**
+   每次发版（Desktop `vX.Y.Z`、Relay 生产部署或联动 Mobile 发版）都**必须**按以下固定模板输出完整测试报告：
 
    ```markdown
    ## 发版测试报告 — vX.Y.Z
@@ -106,8 +87,8 @@ Developer ID 签名、`notarytool` 提交公证与 `stapler` 票据装订：
    ### 1. 核心结论
    - **发版判定**：GO / NO-GO
    - **版本 / Commit / Tag**：`vX.Y.Z`（`<sha>`）
-   - **已验证产物**：arm64 tarball（`sha256`）、x86_64 tarball（`sha256`）、universal2 bundle、Relay Version ID（若本次部署）
-   - **已知限制 / 未覆盖边界**：（如 Intel 真机、物理 iPhone 实机授权弹窗等，须诚实声明）
+   - **已验证产物**：arm64 tarball（`sha256`）、x86_64 tarball（`sha256`）、已公证 universal2 `diting.app`、Homebrew Tap 提交号、Relay Version ID（若本次部署）
+   - **已知限制 / 未覆盖边界**：（如物理 Intel 真机、全新 iPhone 首次安装弹窗等，须诚实声明）
 
    ### 2. 变更与风险矩阵
    | PR / OpenSpec | 受影响端面 | 风险等级 | 缓解与防线 |
@@ -127,69 +108,28 @@ Developer ID 签名、`notarytool` 提交公证与 `stapler` 票据装订：
    | Relay Worker 单测 | `make relay-test` | X passed, 0 failed | YYYY-MM-DD HH:MM |
    | TUI 回归快照 | `make test-system` | 16/16 场景，48/48 断言 | YYYY-MM-DD HH:MM |
    | 跨仓协议一致（若变更） | `make sync-mobile-check` | 0 文件漂移 | YYYY-MM-DD HH:MM |
-   | CI 发版流水线 | GitHub Actions Run `#<id>` | success | YYYY-MM-DD HH:MM |
-   | 安装后实机冒烟 | 已安装 `diting --version`、`setup --json`、`status`、`scan`、`checkup`、`stream`+`analyze`（EN+ZH） | PASS（摘要） | YYYY-MM-DD HH:MM |
+   | CI 发版与 Apple 公证流水线 | GitHub Actions Run `#<id>` | success（`Notarized Developer ID`） | YYYY-MM-DD HH:MM |
+   | 安装后实机冒烟 | 已安装 `diting --version`、`spctl`、`setup --json`、`status`、`scan`、`checkup`、`report`、`daemon status` | PASS | YYYY-MM-DD HH:MM |
    ```
 
-## 手动 / 干跑构建
+## 手动与预发布干跑
 
-要在不打正式 tag 的情况下验证冻结 binary 构建，用
-`workflow_dispatch` 手动触发：
-
-- Actions 标签页 → **release** → **Run workflow**
-- 把 `version` 填成例如 `v0.10.0-rc1`
-- tarball 会作为 workflow artifact 上传（**不**是 release asset），
-  便于单独 inspect。
-
-本地 arm64-only 干跑：
-
-```bash
-uv sync --group release
-bash scripts/package_release.sh 0.10.0-rc1
-# 产出 dist/diting-0.10.0-rc1-darwin-arm64.tar.gz
-```
-
-## 排查
-
-- **PyInstaller 漏了某个 pyobjc framework。** 在
-  `scripts/build_frozen.py` 里再加一行 `--collect-all
-  pyobjc_framework_<Name>`。冻结后 binary 第一次启动遇到缺
-  framework 会 import 报错——这是补全 `--collect-all` 的信号。
-
-- **install.sh 跑完 Gatekeeper 警告还在。** 确认
-  `xattr -dr com.apple.quarantine` 跑成功了（可以再手动跑一次清掉
-  装好的 bundle 的 xattr）。长期方案是 install 计划的 Phase 3：
-  Apple Developer 签名 + 公证。在此之前同一 cdhash 只会弹一次警
-  告——重装相同版本不会再触发。
-
-- **`macos-13` runner 队列。** 从 v1.0.8（2026-05-13）起 workflow
-  完全不再用 `macos-13`。两种 arch 都在一个 `macos-14`（arm64）
-  runner 上构建；helper 改成 universal2，冻结 Python 跑两次（原生
-  + Rosetta）。如果 GitHub 以后连 arm64 托管 runner 都退役，把
-  workflow 指向当时最新的 `macos-N` arm64 即可；只要苹果还发
-  Rosetta，Rosetta 那步就还能用。
-
-- **升级用户在新版本安装后又被询问了一次定位与蓝牙授权。** 这是预期
-  行为——helper bundle 的 cdhash 变了，macOS TCC 按 cdhash 锚授权。
-  bundle 里增删任意文件（比如 v1.0.x 第一次加入 `AppIcon.icns`）都
-  会导致 cdhash 变化。同一版本之后在相同路径再次安装则保留授权。
-  发版 notes 中应明确告知这一变化。
-
-- **curl 装的 `diting` 卡在「需要以下权限：定位服务」而
-  `uv run diting` 正常**。这就是 v1.0.7 修过的 macOS 26
-  TCC-vs-LaunchServices 不对称问题。如果哪天回退（比如把 helper 的
-  `scan` 子命令简化回单一直接 exec subprocess），这个症状会复发。
-  验证修复仍在的脚本：
+- **云端干跑（`workflow_dispatch`）**：在 GitHub **Actions → release → Run workflow** 填入 `version = v3.2.0-rc1`，产物仅上传为 workflow artifact，不会创建正式 Release，也不会推送到 `chenchaoyi/homebrew-tap`。
+- **本地 arm64 打包干跑**：
   ```bash
-  rm -rf ~/Library/Application\ Support/diting/diting-tianer.app
-  cp -R helper/diting-tianer.app ~/Library/Application\ Support/diting/diting-tianer.app
-  pkill -f diting-tianer; sleep 10
-  ~/Library/Application\ Support/diting/diting-tianer.app/Contents/MacOS/diting-tianer scan \
-    | python3 -c "import sys,json;n=json.load(sys.stdin)['networks'];print(f'with_bssid={sum(1 for r in n if r.get(\"bssid\"))}')"
+  uv sync --group release
+  bash scripts/package_release.sh 3.2.0-rc1
+  # 产出 dist/diting-3.2.0-rc1-darwin-arm64.tar.gz
   ```
-  必须打印 `with_bssid=>0`。若打印 `with_bssid=0`，说明
-  `helper/Sources/diting-tianer/main.swift:runScanAndDumpJSON` 里的
-  LaunchServices outer/inner 拆分被破坏了。完整背景见函数顶部注释
-  —— macOS 26 上 direct-exec subprocess 不继承 bundle 的 Location
-  TCC 授权，必须通过 `/usr/bin/open` 重启自己才能被
-  LaunchServices 正确归属。
+
+## 常见发版故障排查
+
+- **PyInstaller 漏收新增的 PyObjC 框架。** 在 `scripts/build_frozen.py` 中补充 `--collect-all pyobjc_framework_<Name>`，并直接运行解包后的 `bin/diting status --json` 验证冷启动。
+- **Apple `notarytool` 公证被拒。** 用 `xcrun notarytool log <submission-id> --key ...` 拉取苹果公证明细 JSON；必须确保 `diting.app` 与 `libexec/diting/_internal/` 内每一个 Mach-O 可执行文件、`.dylib` 与 `.so` 均启用了 Hardened Runtime（`--options runtime`）与安全时间戳（`--timestamp`）。
+- **本地源码编译后提示重新授予定位/蓝牙，而正式版升级不弹。** 若本地机器未安装 Developer ID 证书而回退到 ad-hoc 签名（`codesign -s -`），每次重编都会改变 `cdhash` 从而使旧 TCC 记录失效；执行一次 `diting setup` 即可恢复。
+- **已安装版本扫不到 BSSID 而 `uv run diting` 正常（macOS 26 LaunchServices 归属机制）。** macOS 26 上终端直接 `exec` 的子进程不继承 `.app` 的定位授权，必须走 `helper/Sources/diting-tianer/WiFiScan.swift` 内的 `/usr/bin/open` 外层/内层拆分。验证命令：
+  ```bash
+  "$HOME/Library/Application Support/diting/diting.app/Contents/MacOS/diting-app" scan \
+    | python3 -c "import sys,json;n=json.load(sys.stdin)['networks'];print('with_bssid=',sum(1 for r in n if r.get('bssid')))"
+  ```
+  周围存在 Wi-Fi 热点时必须输出 `with_bssid= >0`。

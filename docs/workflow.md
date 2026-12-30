@@ -1,41 +1,36 @@
+<sub>**English** · [中文](zh/workflow.md)</sub>
+
 # diting Workflow
 
-How a change to diting gets from idea to merged. Short version:
-new branch → propose change (with `## Surfaces`) → implement + tests +
-regression guards → `make check` → archive in the same PR → CI → squash-merge.
-Skip any step and the PR doesn't get merged.
+How a change to `diting` moves from idea to merged on `main`:
+new branch → OpenSpec proposal (with `## Surfaces`) → tests + implementation +
+regression guards → `make check` → archive in the same PR → green CI →
+squash-merge.
 
-> **EN ↔ ZH parity**: this guide has a Chinese translation at
+> **EN ↔ ZH parity**: this guide has a Chinese mirror at
 > [`docs/zh/workflow.md`](zh/workflow.md). Any edit to one MUST land
 > with a matching edit to the other in the same PR.
 
 ## Branch layout — new branch is mandatory
 
-Every change MUST land on a branch — no direct commits to `main`.
-Cut the branch from latest `main`:
+Every change MUST land on a branch cut from latest `main` — never commit or push
+directly to `main` (enable the local pre-push guard once per clone via
+`git config core.hooksPath .githooks`):
 
 | Prefix | Use for |
 |---|---|
-| `feature/<name>` | new capability or extension |
-| `fix/<name>` | bug fix |
-| `refactor/<name>` | internal cleanup, no observable behaviour change |
-| `chore/<name>` | tooling / deps / doc-only changes outside `openspec/` |
+| `feature/<name>` | new capability or surface extension |
+| `fix/<name>` | defect fix (requires Bug-to-Guard + Class-Wide Sweep) |
+| `refactor/<name>` | structural cleanup or documentation refactor without contract changes |
+| `chore/<name>` | release cuts, dependency updates, tooling maintenance |
 
-Branch names are short, descriptive, kebab-case (`feature/eddystone-decoder`,
-`fix/airpods-modal-crash`). The PR template (`.github/pull_request_template.md`)
-asks you to confirm the branch was cut from latest `main`; reviewers
-will check.
-
-Hot fixes to a broken `main` use `fix/`, not direct push. The
-shorter the branch's life, the better — long-lived feature branches
-mean painful rebases.
+Keep branches short-lived and kebab-case (`feature/eddystone-decoder`,
+`fix/menubar-command-export`).
 
 ## Per-change spec workflow (OpenSpec 2.x)
 
-Every behaviour-affecting branch carries an OpenSpec change validated
-against pinned `@fission-ai/openspec@2.2.0` (`python3 scripts/openspec_check.py`).
-Cross-harness skills live under `.agents/skills/openspec*` and
-`.claude/skills/openspec*`.
+Every behaviour-affecting branch carries an OpenSpec change validated against
+pinned `@fission-ai/openspec@2.2.0` via `python3 scripts/openspec_check.py`.
 
 ### 1. Propose
 
@@ -45,217 +40,120 @@ Use the `openspec-propose` skill or run:
 npx --yes @fission-ai/openspec@2.2.0 new change <kebab-name>
 ```
 
-Each change has four files:
+Each change directory (`openspec/changes/<kebab-name>/`) carries four artifacts:
 
 | File | Content |
 |---|---|
-| `proposal.md` | **Why** + **What Changes** + **`## Surfaces`** (explicit status for `CLI`, `TUI`, `Daemon`, `Menu Bar`, `Relay`, `Mobile` — enforced by `./scripts/check-design.sh`) + **Impact** |
-| `design.md` | Decisions, rejected alternatives, risks |
-| `tasks.md` | Implementation checklist (never include PR/CI/merge/manual-QA checkboxes) |
-| `specs/<capability>/spec.md` | Spec **delta** — `### ADDED Requirement: ...`, `### MODIFIED Requirement: ...`, `### REMOVED Requirement: ...` |
+| `proposal.md` | **Why** + **What Changes** + **`## Surfaces`** (explicit impact across `CLI`, `TUI`, `Daemon`, `Menu Bar`, `Relay`, `Mobile` — enforced by `./scripts/check-design.sh`) + **Impact** |
+| `design.md` | Key architectural decisions, rejected alternatives, risks |
+| `tasks.md` | Implementation checklist (never put "open a PR", "wait for CI", "merge", or "manual real-device QA" as checkboxes) |
+| `specs/<capability>/spec.md` | Spec **delta** (`### ADDED Requirement: ...`, `### MODIFIED Requirement: ...`, `### REMOVED Requirement: ...`) |
 
 ### 2. Implement & verify
 
-Tick `tasks.md` items as implementation lands. Update `tests/TESTING.md`
-and `docs/zh/TESTING.md` before writing tests, run mutation sanity on
-new guards, and run `make check` locally before pushing. If the change
-touches `src/diting/companion/protocol/` or shared BLE/OUI tables, run
-`make sync-mobile` to sync `../diting-mobile` and run Dart conformance tests.
+1. Update `tests/TESTING.md` and `docs/zh/TESTING.md` *before* writing new automated test cases.
+2. Implement code + tests and verify mutation sanity on new regression guards.
+3. If `src/diting/companion/protocol/` or shared BLE/OUI tables changed, run `make sync-mobile` to sync `../diting-mobile` and run Dart conformance tests.
+4. Tick completed `tasks.md` items and run `make check` locally.
 
 ### 3. Archive (in the same PR)
 
-Once all `tasks.md` items are checked and validated, archive the change
-**inside the same PR** before merge (`./scripts/check-design.sh` blocks
-PRs that leave a fully-checked change unarchived):
+Once every `tasks.md` checkbox is complete and validated, archive the change
+**inside the same PR** before merging (`./scripts/check-design.sh` blocks PRs
+that leave a fully-checked change unarchived):
 
 ```bash
-npx --yes @fission-ai/openspec@2.2.0 archive <change-name> --yes
+npx --yes @fission-ai/openspec@2.2.0 archive <kebab-name> --yes
 ```
 
-This applies `ADDED` / `MODIFIED` / `REMOVED` deltas into canonical
-`openspec/specs/<capability>/spec.md` and moves the change directory to
-`openspec/changes/archive/<YYYY-MM-DD>-<change-name>/`.
+Archiving applies the spec deltas into canonical
+`openspec/specs/<capability>/spec.md` and moves the change record to
+`openspec/changes/archive/<YYYY-MM-DD>-<kebab-name>/`.
 
-### 4. PR, CI & Merge
+### 4. PR, CI & Squash-Merge
 
-Open the PR with `gh pr create --body-file <path>`, fill out `## Surfaces`,
-`## Regression Guard & Class-Wide Sweep` (for bugfixes), and `## Acceptance`.
-Once all required CI checks pass, squash-merge (`gh pr merge --squash --delete-branch`)
-and fast-forward local `main`.
+Use shell-safe file flags (`git commit -F <path>` and `gh pr create --body-file <path>`),
+filling out `## Surfaces`, `## Regression Guard & Class-Wide Sweep` (mandatory on
+bugfixes), and `## Acceptance`. Once all required CI jobs pass, squash-merge
+(`gh pr merge --squash --delete-branch`) and fast-forward local `main`.
 
-## Capability vs change
+## Capabilities vs changes
 
-- **Capability** = a long-lived behaviour contract. Lives at
-  `openspec/specs/<capability>/spec.md`. Doesn't go away when a
-  change lands; it gets updated.
-- **Change** = a discrete unit of work. Has start (`proposal.md`)
-  and end (archive entry) timestamps. Multiple changes can update
-  the same capability over time.
+- **Capability** (`openspec/specs/<capability>/spec.md`) — long-lived behaviour
+  contract (33 canonical specs indexed in [`openspec/README.md`](../openspec/README.md)).
+- **Change** (`openspec/changes/<id>/` → `openspec/changes/archive/...`) — one
+  discrete unit of work updating one or more capabilities.
 
-Capabilities currently in the index live in `openspec/README.md`.
+## Test layers & discipline
 
-## Tests
-
-Three layers, all in CI:
-
-| Layer | Tool | Location |
+| Layer | Runner | Location |
 |---|---|---|
-| Unit | pytest | `tests/test_<module>.py` |
-| TUI smoke | pytest + Textual `app.run_test` | `tests/test_tui_smoke.py` |
-| Snapshot regression | `scripts/tui_snapshot.py --mode regression` | `snapshot-output/` |
+| Python unit + CLI + TUI smoke (EN & ZH) | `uv run pytest` & `DITING_LANG=zh uv run pytest` | `tests/test_*.py` |
+| Relay Worker + Durable Object + D1 | `(cd relay && npm test)` | `relay/test/` |
+| Synthetic TUI visual snapshot regression | `uv run python scripts/tui_snapshot.py --mode regression --check` | `snapshot-output/` |
+| Design, OpenSpec, hygiene, docs parity & protocol manifest | `./scripts/check-design.sh` | `scripts/` |
 
-The `live_*` snapshot scenarios (`--mode explore`) are real-Mac only
-and not part of CI.
-
-### Test design discipline
+Real-environment snapshot exploration (`uv run python scripts/tui_snapshot.py --mode explore`)
+is for live Mac audits and is not part of hermetic CI.
 
 ### Bug-to-Guard & Class-Wide Sweep (required on every bug fix)
 
-Fixing a single symptom is not done. Whenever an existing defect is
-found during iteration, audit, or live testing:
+Fixing a single symptom is incomplete. Every defect discovered during iteration,
+review, or live testing requires four steps:
 
-1. **Targeted regression guard + mutation sanity**: Write a minimal test
-   that reproduces the bug and deliberately break the fix once to verify
-   the test actually fails on regression.
-2. **Class-wide pattern sweep**: Name the underlying defect pattern (e.g.
-   missing TCC state branch, naive ISO timestamp comparison, unescaped
-   XML attribute, untranslated human CLI error) and grep/audit the
-   codebase — plus sibling surfaces in `diting-mobile` where applicable —
-   for every analogous call site. Fix all matching instances together.
-3. **Parameterized / invariant guard**: Upgrade the test from a one-off
-   example into a parameterized matrix or structural invariant so the
-   entire defect class is permanently blocked.
-4. **Record in the PR**: Fill out `## Regression Guard & Class-Wide Sweep`
-   in the PR body; release test reports aggregate these guards.
+1. **Targeted regression test + mutation sanity**: Reproduce the defect in an
+   automated test and deliberately break the fix once to confirm the test goes red.
+2. **Class-wide pattern sweep**: Extract the root failure pattern (e.g. invalid
+   POSIX `exec VAR=val`, naive timezone conversion, missing TCC redaction branch,
+   untranslated CLI error) and sweep the entire repo — plus `diting-mobile`
+   where shared — fixing every analogous site together.
+3. **Parameterized / invariant guard**: Upgrade the regression test to a
+   parameterized matrix or source-level invariant so the whole defect class
+   cannot recur.
+4. **PR & Release Report traceability**: Document the sweep under
+   `## Regression Guard & Class-Wide Sweep` in the PR and in the Release Test
+   Report ([`docs/RELEASE.md`](RELEASE.md)).
 
-`tests/TESTING.md` is the **canonical test plan** — every automated
-test corresponds to a row in that document. When you touch a test
-surface, the order is:
+### Pre-push gate (`make check`)
 
-1. Update `tests/TESTING.md` first (EN + the `docs/zh/TESTING.md`
-   mirror) — describe the new / changed scenario in prose.
-2. Translate the prose into a pytest case.
-3. Run the case, watch it fail, write the production code, run
-   again, watch it pass.
-
-Adding a test without updating `tests/TESTING.md` is a documented
-review-block.
-
-### Spec → test mapping
-
-Each capability under `openspec/specs/<name>/spec.md` SHALL have a
-matching test file (or section within an existing file). When a
-spec adds a Requirement with a Scenario, that Scenario SHALL show
-up as a test case. The reverse is also true: a test case that
-asserts behaviour not in any spec is a smell — either the behaviour
-deserves a spec (file an `openspec/changes/document-<capability>`)
-or the test is over-specifying.
-
-### Self-test before push
-
-Strict gating before the PR opens, in this exact order:
+Run `make check` before opening or updating any PR:
 
 ```bash
-uv run pytest                                                    # 0 failures
-uv run python scripts/tui_snapshot.py --mode regression          # 0 assertion failures
-openspec validate --specs --strict                               # 15/15 pass
-openspec validate <your-change> --strict                         # active change passes
-```
-
-If any of these fails, the PR does not open. CI runs all four;
-running locally first saves a CI cycle.
-
-### Subagent for test execution
-
-Use `/opsx:test` (Claude Code slash command) to delegate the full
-self-test to a sub-agent. It runs all four gates above, captures
-output, and reports a pass / fail summary back to the main thread
-without polluting the parent context with test logs. Useful when
-the test run is long or when you want the parent agent to keep
-working while tests cook.
-
-## Local commands
-
-```bash
-uv run pytest                                              # full unit + smoke suite
-uv run python scripts/tui_snapshot.py --mode regression    # synthetic regression
-uv run python scripts/tui_snapshot.py --mode explore       # real env, /tui-audit
-openspec validate --specs --strict                         # canonical specs
-openspec list                                              # active changes
-openspec view                                              # dashboard
+uv run ruff check src tests scripts
+uv run pytest
+DITING_LANG=zh uv run pytest
+(cd relay && npm test)
+uv run python scripts/tui_snapshot.py --mode regression --check
+./scripts/check-design.sh
 ```
 
 ## Developer flow vs end-user install
 
-There are two paths to a working `diting`, and contributors should
-know which one they're testing at any moment:
+Two clean installation paths can coexist on the same Mac:
 
-- **Developer flow** (this guide). `git clone` + `uv sync` + `make
-  helper` + `uv run diting`. Picks up the in-repo
-  `helper/diting-tianer.app` automatically (priority in
-  `find_helper()`'s search order). Always the right path when
-  you're iterating on diting itself.
-- **End-user install**. The curl-bash one-liner from the README
-  (`install.sh`) downloads a PyInstaller-frozen binary plus a copy
-  of the helper bundle into `~/.local/share/diting/` and
-  `~/Library/Application Support/diting/`. This is what users get.
+- **Developer checkout** (`git clone` + `uv sync --all-groups` + `make helper` +
+  `uv run diting`). Automatically resolves the in-repo `helper/diting.app` first
+  in `_helper.find_helper()`.
+- **End-user distribution** (`curl -fsSL https://ccy.dev/diting/install | bash`,
+  mainland mirror `https://ccy.pub/diting/install`, or
+  `brew install --cask chenchaoyi/tap/diting`). Installs a notarized Developer ID
+  frozen binary and universal2 `diting.app` into `~/.local/share/diting/` +
+  `~/Library/Application Support/diting/diting.app` (or `/Applications/diting.app`
+  under Homebrew Cask). Release steps live in [`docs/RELEASE.md`](RELEASE.md).
 
-The two coexist on the same machine without interference. The
-release-cutting steps for the end-user path live in
-[`docs/RELEASE.md`](RELEASE.md).
+## CHANGELOG & bilingual parity
 
-## CHANGELOG + bilingual docs
+- **Release-time CHANGELOG**: Do not add `[Unreleased]` entries on feature/fix
+  PRs; OpenSpec archives record per-PR history. `CHANGELOG.md` and
+  `docs/zh/CHANGELOG.md` are compiled together when cutting `vX.Y.Z`.
+- **EN ↔ ZH parity**: Every `src/diting/i18n.py` edit updates EN and `_ZH`
+  together; every `README.md`, `DEVELOPMENT.md`, `tests/TESTING.md`,
+  `helper/README.md` (`docs/zh/HELPER.md`), `docs/<file>.md`, and
+  `docs/explainers/<file>.md` edit lands with its `docs/zh/` counterpart in the
+  same PR (verified mechanically by `./scripts/check-design.sh`).
 
-`CHANGELOG.md` keeps user-facing release notes (English). As of
-**v0.9.0** this file is maintained **at release time only**, not
-per-PR — the OpenSpec archive under `openspec/changes/archive/`
-already captures the per-change "what / why / how", so the
-CHANGELOG's job narrows to a release-notes derivative:
+## When OpenSpec is not required
 
-- During development, **do NOT add `[Unreleased]` bullets in your
-  PR.** The OpenSpec proposal's `## What Changes` section is the
-  canonical record of what the PR ships.
-- When cutting a version (`chore/release-vX.Y.Z` branch), the
-  release PR converts the proposals archived since the last tag
-  into a single grouped section (`### Added` / `### Changed` /
-  `### Fixed` / `### Removed`). Title the section with the version
-  number + date.
-- The Chinese mirror at `docs/zh/CHANGELOG.md` SHALL be updated in
-  the **release PR**, not earlier.
-
-Why the change: per-PR CHANGELOG updates were duplicating the
-OpenSpec proposal narrative, with the maintenance cost falling on
-every contributor for every PR. The single source of truth is the
-archive; CHANGELOG is its release-time projection.
-
-### Bilingual rule (EN ↔ ZH parity)
-
-diting ships a Chinese audience as a first-class concern; a
-change that drops Chinese coverage is incomplete. In a single PR:
-
-- Every `i18n.py` EN-key edit MUST update the matching ZH value.
-- Every `docs/<file>.md` edit MUST land with a matching
-  `docs/zh/<file>.md` edit (existing files: `README.md`, `TESTING.md`,
-  `HELPER.md`, `workflow.md`, …). **`CHANGELOG.md` is no longer in
-  this list** as of v0.9.0 — see the section above for the
-  release-only policy.
-- Every README user-visible section change MUST land with a matching
-  `docs/zh/README.md` edit.
-- New help/basics modal copy MUST be added to BOTH `_ZH` and the
-  EN source on the same line — the file structure makes this
-  natural.
-
-The PR template's "Docs" section asks you to confirm parity; CI
-does not currently lint for it but reviewers will. A follow-on
-`feature/lint-bilingual-parity` change can automate the check.
-
-## When to NOT use the OpenSpec flow
-
-- Pure CHANGELOG, README, screenshot edits → `chore/` branch is fine,
-  no `openspec/changes/` entry needed.
-- Hot-fix to broken CI → `fix/` branch, prioritise the green build;
-  if the fix encodes a contract worth preserving, file a follow-on
-  `document-<capability>` change after the fact.
-- Experimental spike scripts under `/tmp/` or `scripts/<name>_spike.py`
-  — these are not contracts. Promote to a real capability + spec when
-  the experiment graduates.
+- Documentation-only, README, or CHANGELOG updates (`refactor/` or `chore/`
+  branch, `make check` still required).
+- Emergency CI build fixes that do not alter product contracts.
