@@ -329,7 +329,7 @@ TUI 就会启动并显示完整的 SSID / BSSID / BLE 数据；之后 watchdog �
 锁版本：
 
 ```bash
-DITING_VERSION=v3.0.0 curl -fsSL https://ccy.dev/diting/install | bash
+DITING_VERSION=v3.1.0 curl -fsSL https://ccy.dev/diting/install | bash
 ```
 
 国内网络？GitHub 直连下载卡住时（`curl --max-time 20`），installer 会

@@ -370,7 +370,7 @@ notifications when the watchdog detects an anomaly.
 Pin a specific release:
 
 ```bash
-DITING_VERSION=v3.0.0 curl -fsSL https://ccy.dev/diting/install | bash
+DITING_VERSION=v3.1.0 curl -fsSL https://ccy.dev/diting/install | bash
 ```
 
 From inside China? If the direct GitHub download stalls or times out
