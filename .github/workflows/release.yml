@@ -128,7 +128,15 @@ jobs:
           echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
           rm -f "$RUNNER_TEMP/cert.p12"
-          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | sed 's/"//g')
+          existing_kcs=()
+          while IFS= read -r kc; do
+            kc="${kc//\"/}"
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            if [ -n "$kc" ]; then
+              existing_kcs+=("$kc")
+            fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN" "${existing_kcs[@]}"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KPW" "$KEYCHAIN" >/dev/null
           IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | grep -o '"Developer ID Application:[^"]*"' | head -1 | tr -d '"')"
           if [ -z "$IDENTITY" ]; then
@@ -140,10 +148,12 @@ jobs:
           echo "Configured Developer ID signing"
           if [ -n "${MACOS_NOTARY_KEY_P8:-}" ] && [ -n "${MACOS_NOTARY_KEY_ID:-}" ] && [ -n "${MACOS_NOTARY_ISSUER:-}" ]; then
             echo "$MACOS_NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
-            echo "DITING_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
-            echo "DITING_NOTARY_KEY_ID=$MACOS_NOTARY_KEY_ID" >> "$GITHUB_ENV"
-            echo "DITING_NOTARY_ISSUER=$MACOS_NOTARY_ISSUER" >> "$GITHUB_ENV"
-            echo "DITING_REQUIRE_NOTARIZE=1" >> "$GITHUB_ENV"
+            {
+              echo "DITING_NOTARY_KEY=$RUNNER_TEMP/notary.p8"
+              echo "DITING_NOTARY_KEY_ID=$MACOS_NOTARY_KEY_ID"
+              echo "DITING_NOTARY_ISSUER=$MACOS_NOTARY_ISSUER"
+              echo "DITING_REQUIRE_NOTARIZE=1"
+            } >> "$GITHUB_ENV"
             echo "Configured Apple notarization"
           fi
 
