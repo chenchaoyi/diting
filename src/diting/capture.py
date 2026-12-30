@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import sys
 import time
 from datetime import datetime, timezone
@@ -113,6 +114,8 @@ class CaptureEngine:
         self._outage_tracker = None
         self._companion_sink = None
         self._companion_runtime = None
+        self._companion_channel: str | None = None
+        self._lan_snapshot_throttle = None
         self._flush_task: asyncio.Task | None = None
         self._command_poll_task: asyncio.Task | None = None
         self._insight_task: asyncio.Task | None = None
@@ -150,15 +153,56 @@ class CaptureEngine:
         return dict(self._active)
 
     def _active_lan_subnet(self) -> str | None:
+        parts: list[str] = []
         if self._latest_lan_subnet:
-            return self._latest_lan_subnet
-        if self._latest_connection is not None and self._latest_connection.router_ip:
-            return self._latest_connection.router_ip
-        return None
+            parts.append(self._latest_lan_subnet)
+        conn = self._latest_connection
+        if conn is not None:
+            if conn.ip_address:
+                parts.append(f"{conn.ip_address}/24")
+            if conn.router_ip:
+                parts.append(f"{conn.router_ip}/32" if parts else conn.router_ip)
+        return ",".join(parts) if parts else None
 
     def _trigger_lan_refresh(self) -> None:
+        if self._lan_snapshot_throttle is not None:
+            self._lan_snapshot_throttle.force_next()
         if self._lan is not None and callable(getattr(self._lan, "force_now", None)):
             self._lan.force_now()
+
+    def _publish_cached_lan_snapshot(self) -> None:
+        sink = self._companion_sink
+        if sink is None or not self._latest_lan_hosts:
+            return
+        from .companion.lan_bridge import LanSnapshotThrottle, build_lan_snapshot_payload
+
+        if self._lan_snapshot_throttle is None:
+            self._lan_snapshot_throttle = LanSnapshotThrottle()
+        self._lan_snapshot_throttle.force_next()
+        conn = self._latest_connection
+        self._lan_snapshot_throttle.maybe_publish(
+            sink,
+            build_lan_snapshot_payload(
+                self._latest_lan_hosts,
+                subnet=self._latest_lan_subnet,
+                gateway_ip=conn.router_ip if conn else None,
+                ssid=conn.ssid if conn else None,
+                familiarity=self._familiarity,
+            ),
+        )
+
+    def _run_remote_checkup(self, cmd_id: str) -> dict[str, object]:
+        from . import scene as _scene_mod
+        from .companion.runtime import run_remote_checkup_sync
+
+        conn = self._latest_connection
+        return run_remote_checkup_sync(
+            cmd_id,
+            ssid=conn.ssid if conn else None,
+            scene=_scene_mod.get_scene(),
+            lan_hosts=list(self._latest_lan_hosts) if self._latest_lan_hosts else None,
+            ble_devices=list(self._latest_ble) if self._latest_ble else None,
+        )
 
     def snapshot_status(self) -> dict[str, object]:
         """Return a JSON-serializable live status snapshot for ``daemon-status.json``."""
@@ -166,7 +210,7 @@ class CaptureEngine:
         sink = self._companion_sink
         paired = bool(sink is not None and not sink.is_unpaired())
         outages = (
-            len(self._outage_tracker.session_records)
+            self._outage_tracker.recent_count()
             if self._outage_tracker is not None
             else 0
         )
@@ -235,11 +279,14 @@ class CaptureEngine:
         # Companion forwarding (opt-in via `diting companion pair`).
         try:
             from .companion import runtime as _companion_runtime
-            self._companion_sink = _companion_runtime.build_sink()
             self._companion_runtime = _companion_runtime
+            self._companion_sink = _companion_runtime.build_sink()
         except Exception:
             self._companion_sink = None
         if self._companion_sink is not None:
+            self._companion_channel = getattr(
+                getattr(self._companion_sink, "client", None), "channel", None
+            )
             self._logger.set_observer(self._companion_sink.offer)
 
         # Familiarity / baseline store — classifies seen events.
@@ -352,26 +399,102 @@ class CaptureEngine:
                 self._familiarity_flush_loop(), name="cap-familiarity-flush",
             )
         if self._companion_sink is not None and self._companion_runtime is not None:
-            if self._familiarity is not None:
-                self._companion_sink.set_familiarity(self._familiarity)
-            self._flush_task = asyncio.create_task(
-                self._companion_runtime.flush_loop(self._companion_sink),
-                name="cap-companion-flush",
+            self._start_companion_tasks()
+
+    def _start_companion_tasks(self) -> None:
+        if self._companion_sink is None or self._companion_runtime is None:
+            return
+        if self._familiarity is not None:
+            self._companion_sink.set_familiarity(self._familiarity)
+        self._flush_task = asyncio.create_task(
+            self._companion_runtime.flush_loop(self._companion_sink),
+            name="cap-companion-flush",
+        )
+        # Remote-camera & mobile v4 control/feedback command loop.
+        on_feedback = self._companion_runtime.make_feedback_handler(
+            self._familiarity,
+            sink=self._companion_sink,
+            active_subnet_provider=self._active_lan_subnet,
+            on_lan_refresh=self._trigger_lan_refresh,
+            on_lan_dirty=self._publish_cached_lan_snapshot,
+            on_checkup_run=self._run_remote_checkup,
+        )
+        self._command_poll_task = asyncio.create_task(
+            self._companion_runtime.command_poll_loop(
+                self._companion_sink,
+                on_feedback=on_feedback,
+            ),
+            name="cap-companion-cmdpoll",
+        )
+
+    async def reconcile_companion(self) -> bool:
+        """Hot-reload ``CompanionSink`` when ``diting-companion.json`` is
+        created, rotated to a new channel, or removed while the daemon runs.
+
+        Returns ``True`` iff the active sink changed (paired, re-paired, or unpaired).
+        """
+        if os.environ.get("DITING_COMPANION") == "0":
+            return False
+        if self._companion_runtime is None:
+            try:
+                from .companion import runtime as _companion_runtime
+                self._companion_runtime = _companion_runtime
+            except Exception:
+                return False
+        rt = self._companion_runtime
+        path = rt._state_path_if_paired(None)
+        desired_channel: str | None = None
+        if path is not None:
+            try:
+                from .companion.state import load_state
+
+                st = load_state(path)
+                desired_channel = st.channel if st is not None else None
+            except Exception:
+                desired_channel = None
+
+        cur_sink = self._companion_sink
+        cur_revoked = bool(cur_sink is not None and rt._sink_unpaired(cur_sink))
+        cur_channel = None if cur_sink is None or cur_revoked else self._companion_channel
+
+        if desired_channel == cur_channel and not cur_revoked:
+            return False
+
+        # Tear down stale companion tasks + sink.
+        for attr in ("_flush_task", "_command_poll_task"):
+            task = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
+        if cur_sink is not None:
+            close_fn = getattr(cur_sink, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+
+        self._companion_sink = None
+        self._companion_channel = None
+        if desired_channel is not None:
+            try:
+                self._companion_sink = rt.build_sink(path)
+            except Exception:
+                self._companion_sink = None
+        if self._companion_sink is not None:
+            self._companion_channel = getattr(
+                getattr(self._companion_sink, "client", None), "channel", desired_channel
             )
-            # Remote-camera & mobile v4 control/feedback command loop.
-            on_feedback = self._companion_runtime.make_feedback_handler(
-                self._familiarity,
-                sink=self._companion_sink,
-                active_subnet_provider=self._active_lan_subnet,
-                on_lan_refresh=self._trigger_lan_refresh,
-            )
-            self._command_poll_task = asyncio.create_task(
-                self._companion_runtime.command_poll_loop(
-                    self._companion_sink,
-                    on_feedback=on_feedback,
-                ),
-                name="cap-companion-cmdpoll",
-            )
+            self._logger.set_observer(self._companion_sink.offer)
+            self._start_companion_tasks()
+            self._publish_cached_lan_snapshot()
+        else:
+            self._logger.set_observer(None)
+        return True
 
     async def _insight_loop(self) -> None:
         while True:
@@ -767,6 +890,7 @@ class CaptureEngine:
         )
         self._lan = poller
         lan_throttle = LanSnapshotThrottle()
+        self._lan_snapshot_throttle = lan_throttle
         try:
             async for update in poller.events():
                 self._latest_lan_hosts = list(update.hosts or ())

@@ -13,6 +13,7 @@ Manages:
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
 import plistlib
@@ -31,7 +32,10 @@ from .sessions import SessionStore, state_dir
 
 DAEMON_LABEL = "dev.ccy.diting.daemon"
 STATUS_INTERVAL_S = 5.0
-TELEMETRY_INTERVAL_S = 30.0
+TELEMETRY_INTERVAL_S = 300.0
+MAX_DAEMON_LOG_BYTES = 5 * 1024 * 1024
+
+_HELD_FLOCK_FDS: dict[str, int] = {}
 
 
 class DaemonError(Exception):
@@ -41,6 +45,11 @@ class DaemonError(Exception):
 def daemon_lock_path(root: Path | None = None) -> Path:
     base = Path(root) if root is not None else state_dir()
     return base / "daemon.lock"
+
+
+def daemon_flock_path(root: Path | None = None) -> Path:
+    base = Path(root) if root is not None else state_dir()
+    return base / "daemon.flock"
 
 
 def daemon_status_path(root: Path | None = None) -> Path:
@@ -119,15 +128,42 @@ def acquire_daemon_lock(
     scene: str = "home",
     root: Path | None = None,
 ) -> dict[str, Any]:
-    """Claim ``daemon.lock`` for the current process, or raise :class:`DaemonError`
-    if another live daemon already holds it."""
+    """Claim ``daemon.lock`` for the current process using both kernel
+    ``fcntl.flock(LOCK_EX | LOCK_NB)`` and PID + ``lstart`` metadata, or raise
+    :class:`DaemonError` if another live daemon already holds it."""
     base = Path(root) if root is not None else state_dir()
     ensure_private_dir(base, mode=0o700)
+    key = str(base.resolve())
+    flock_fd: int | None = None
+    if key not in _HELD_FLOCK_FDS:
+        fp = daemon_flock_path(base)
+        flock_fd = os.open(str(fp), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            os.fchmod(flock_fd, 0o600)
+        except OSError:
+            pass
+        try:
+            fcntl.flock(flock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            os.close(flock_fd)
+            existing = read_daemon_lock(base)
+            pid_hint = existing.get("pid") if isinstance(existing, dict) else None
+            suffix = f" (pid {pid_hint})" if pid_hint else ""
+            raise DaemonError(f"diting daemon is already running{suffix}") from exc
+
     running, existing = is_daemon_running(base, exclude_self=True)
     if running and existing is not None:
+        if flock_fd is not None:
+            try:
+                fcntl.flock(flock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(flock_fd)
         raise DaemonError(
             f"diting daemon is already running (pid {existing.get('pid')})"
         )
+    if flock_fd is not None:
+        _HELD_FLOCK_FDS[key] = flock_fd
     pid = os.getpid()
     record: dict[str, Any] = {
         "pid": pid,
@@ -149,16 +185,29 @@ def release_daemon_lock(
     *,
     expected_pid: int | None = None,
 ) -> None:
-    """Remove ``daemon.lock`` if owned by ``expected_pid`` (defaults to self)."""
+    """Remove ``daemon.lock`` (and release kernel ``flock``) if owned by ``expected_pid``."""
+    base = Path(root) if root is not None else state_dir()
     owner = os.getpid() if expected_pid is None else expected_pid
-    p = daemon_lock_path(root)
-    lock = read_daemon_lock(root)
+    p = daemon_lock_path(base)
+    lock = read_daemon_lock(base)
     if lock is not None and lock.get("pid") != owner:
         return
     try:
         p.unlink(missing_ok=True)
     except OSError:
         pass
+    if owner == os.getpid():
+        key = str(base.resolve())
+        fd = _HELD_FLOCK_FDS.pop(key, None)
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def write_daemon_status(
@@ -223,6 +272,45 @@ def build_daemon_argv(
     return argv
 
 
+def _merged_daemon_path() -> str:
+    """Guarantee user CLI dirs remain on PATH even when installed from GUI Menu Bar."""
+    home_bin = str(Path.home() / ".local" / "bin")
+    required = [
+        home_bin,
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ]
+    seen: list[str] = []
+    for entry in [*(os.environ.get("PATH") or "").split(":"), *required]:
+        clean = entry.strip()
+        if clean and clean not in seen:
+            seen.append(clean)
+    return ":".join(seen)
+
+
+def _rotate_log_if_needed(path: Path, max_bytes: int = MAX_DAEMON_LOG_BYTES) -> None:
+    try:
+        if path.is_file() and path.stat().st_size > max_bytes:
+            prev = path.with_suffix(path.suffix + ".1")
+            path.replace(prev)
+    except OSError:
+        pass
+
+
+def _open_private_append(path: Path):
+    _rotate_log_if_needed(path)
+    fd = os.open(str(path), os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        pass
+    return os.fdopen(fd, "ab")
+
+
 def render_launchd_plist(
     *,
     scene: str | None = None,
@@ -232,10 +320,7 @@ def render_launchd_plist(
     base = Path(root) if root is not None else state_dir()
     logs = daemon_logs_dir(base)
     env_vars: dict[str, str] = {
-        "PATH": os.environ.get(
-            "PATH",
-            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        ),
+        "PATH": _merged_daemon_path(),
         "HOME": str(Path.home()),
     }
     if root is not None:
@@ -295,6 +380,10 @@ def install_launch_agent(
     if load_with_launchctl and sys.platform == "darwin":
         domain = _launchctl_domain()
         _run_launchctl(["bootout", f"{domain}/{DAEMON_LABEL}"])
+        # Stop any unmanaged detached daemon holding `daemon.lock` before
+        # bootstrapping `KeepAlive: True` so `launchd` adopts cleanly without
+        # entering a lock-contention respawn loop.
+        stop_daemon(root=base, use_launchctl=False)
         rc, detail = _run_launchctl(["bootstrap", domain, str(plist_path)])
         loaded = rc == 0
     return {
@@ -334,7 +423,7 @@ def start_daemon(
     scene: str | None = None,
     root: Path | None = None,
     use_launchctl: bool = True,
-    wait_s: float = 2.0,
+    wait_s: float = 5.0,
 ) -> dict[str, Any]:
     """Start ``diting daemon`` via ``launchctl`` (if installed) or detached spawn."""
     base = Path(root) if root is not None else state_dir()
@@ -345,6 +434,8 @@ def start_daemon(
     ensure_private_dir(base, mode=0o700)
     logs = daemon_logs_dir(base)
     ensure_private_dir(logs, mode=0o700)
+    _rotate_log_if_needed(logs / "daemon.out.log")
+    _rotate_log_if_needed(logs / "daemon.err.log")
 
     plist_path = launch_agent_plist_path()
     if use_launchctl and sys.platform == "darwin" and plist_path.is_file():
@@ -357,8 +448,8 @@ def start_daemon(
         env = dict(os.environ)
         if root is not None:
             env["DITING_STATE_DIR"] = str(base)
-        out_f = open(logs / "daemon.out.log", "ab")
-        err_f = open(logs / "daemon.err.log", "ab")
+        out_f = _open_private_append(logs / "daemon.out.log")
+        err_f = _open_private_append(logs / "daemon.err.log")
         try:
             subprocess.Popen(
                 argv,
@@ -420,6 +511,22 @@ def stop_daemon(
     return {"stopped": not still_alive, "was_running": True, "pid": pid}
 
 
+def _tail_file_lines(path: Path, cap: int, max_window_bytes: int = 262144) -> list[str]:
+    try:
+        with path.open("rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            offset = max(0, size - max_window_bytes)
+            f.seek(offset, os.SEEK_SET)
+            chunk = f.read()
+        lines = chunk.decode("utf-8", errors="replace").splitlines()
+        if offset > 0 and lines:
+            lines = lines[1:]
+        return lines[-cap:]
+    except OSError:
+        return []
+
+
 def tail_daemon_logs(
     *,
     lines: int = 50,
@@ -432,11 +539,7 @@ def tail_daemon_logs(
     for key, fname in (("stdout", "daemon.out.log"), ("stderr", "daemon.err.log")):
         p = logs / fname
         if p.is_file():
-            try:
-                all_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-                result[key] = all_lines[-cap:]
-            except OSError:
-                result[key] = []
+            result[key] = _tail_file_lines(p, cap)
     return {
         "logs_dir": str(logs),
         "stdout": result["stdout"],
@@ -460,46 +563,25 @@ async def run_daemon_async(
     from . import _helper
     from . import scene as _scene_mod
     from .capture import ALL_SENSORS, CaptureEngine
-    from .companion.runtime import build_desktop_status_payload
+    from .companion.runtime import (
+        DesktopStatusThrottle,
+        _nudge_flush,
+        build_desktop_status_payload,
+    )
     from .event_log import EventLogger
     from .macos_backend import MacOSWiFiBackend
     from .network import load_inventory
 
     base = Path(root) if root is not None else state_dir()
     lock_rec = acquire_daemon_lock(scene=scene, root=base)
-    logs = daemon_logs_dir(base)
-    ensure_private_dir(logs, mode=0o700)
-    _scene_mod.set_scene(scene)
-
-    helper_bin = _helper.find_helper()
-    ble_bin = (
-        helper_bin
-        if helper_bin and _helper.has_ble_scan_subcommand(helper_bin)
-        else None
-    )
-    wifi_backend = backend if backend is not None else MacOSWiFiBackend()
-    inv = load_inventory()
-    logger = EventLogger.to_path(
-        logs / "daemon-events.jsonl",
-        max_bytes=10 * 1024 * 1024,
-    )
-    engine = CaptureEngine(
-        wifi_backend,
-        inv,
-        logger=logger,
-        sensors=ALL_SENSORS,
-        scene_source=scene_source,
-        ble_helper_path=ble_bin,
-        ble_presence_gate_s=ble_presence_gate_s,
-        lan_active_probe=lan_active_probe,
-        lan_upnp_fetch=lan_upnp_fetch,
-        notify=True,
-    )
-
+    logger: EventLogger | None = None
+    engine: CaptureEngine | None = None
+    pub_task: asyncio.Task[None] | None = None
     hostname = socket.gethostname()
+    status_throttle = DesktopStatusThrottle(steady_interval_s=TELEMETRY_INTERVAL_S)
 
     def _write_live_status(*, running_flag: bool) -> dict[str, Any]:
-        snap = engine.snapshot_status()
+        snap = engine.snapshot_status() if engine is not None else {}
         doc: dict[str, Any] = {
             "running": running_flag,
             "pid": lock_rec["pid"] if running_flag else None,
@@ -513,52 +595,87 @@ async def run_daemon_async(
         write_daemon_status(doc, root=base)
         return doc
 
-    async def _status_publisher() -> None:
-        # Yield briefly so `engine.run()` completes `engine._setup()` first,
-        # populating `startup_conn` and `_companion_sink` immediately.
-        await asyncio.sleep(0.2)
-        last_telemetry_mono = 0.0
-        while True:
-            doc = _write_live_status(running_flag=True)
-            now_mono = time.monotonic()
-            sink = engine._companion_sink
-            if sink is not None and (now_mono - last_telemetry_mono) >= TELEMETRY_INTERVAL_S:
-                last_telemetry_mono = now_mono
-                payload = build_desktop_status_payload(
-                    online=True,
-                    link_state=str(doc.get("link_state") or "unknown"),
-                    scene=scene,
-                    lan_count=int(doc.get("lan_count") or 0),
-                    ble_count=int(doc.get("ble_count") or 0),
-                    camera_enabled=bool(doc.get("camera_enabled", False)),
-                    ssid=doc.get("ssid"),
-                    bssid=doc.get("bssid"),
-                    rssi_dbm=doc.get("rssi_dbm"),
-                    gateway_rtt_ms=doc.get("gateway_rtt_ms"),
-                    wan_rtt_ms=doc.get("wan_rtt_ms"),
-                    wan_loss_pct=doc.get("wan_loss_pct"),
-                    hostname=hostname,
-                    daemon_active=True,
-                    recent_outages=doc.get("recent_outages"),
-                )
-                sink.offer_silent(payload)
-            await asyncio.sleep(STATUS_INTERVAL_S)
-
-    loop = asyncio.get_running_loop()
-    main_task = asyncio.current_task()
-
-    def _on_term() -> None:
-        if main_task is not None and not main_task.done():
-            main_task.cancel()
-
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        try:
-            loop.add_signal_handler(sig, _on_term)
-        except (NotImplementedError, RuntimeError):
-            pass
-
-    pub_task: asyncio.Task[None] | None = None
     try:
+        logs = daemon_logs_dir(base)
+        ensure_private_dir(logs, mode=0o700)
+        _rotate_log_if_needed(logs / "daemon.out.log")
+        _rotate_log_if_needed(logs / "daemon.err.log")
+        _scene_mod.set_scene(scene)
+
+        helper_bin = _helper.find_helper()
+        ble_bin = (
+            helper_bin
+            if helper_bin and _helper.has_ble_scan_subcommand(helper_bin)
+            else None
+        )
+        wifi_backend = backend if backend is not None else MacOSWiFiBackend()
+        inv = load_inventory()
+        logger = EventLogger.to_path(
+            logs / "daemon-events.jsonl",
+            max_bytes=10 * 1024 * 1024,
+        )
+        engine = CaptureEngine(
+            wifi_backend,
+            inv,
+            logger=logger,
+            sensors=ALL_SENSORS,
+            scene_source=scene_source,
+            ble_helper_path=ble_bin,
+            ble_presence_gate_s=ble_presence_gate_s,
+            lan_active_probe=lan_active_probe,
+            lan_upnp_fetch=lan_upnp_fetch,
+            notify=True,
+        )
+
+        async def _status_publisher() -> None:
+            # Yield briefly so `engine.run()` completes `engine._setup()` first,
+            # populating `startup_conn` and `_companion_sink` immediately.
+            await asyncio.sleep(0.2)
+            while True:
+                try:
+                    if await engine.reconcile_companion():
+                        status_throttle.reset()
+                    doc = _write_live_status(running_flag=True)
+                    sink = engine._companion_sink
+                    if sink is not None:
+                        payload = build_desktop_status_payload(
+                            online=True,
+                            link_state=str(doc.get("link_state") or "unknown"),
+                            scene=scene,
+                            lan_count=int(doc.get("lan_count") or 0),
+                            ble_count=int(doc.get("ble_count") or 0),
+                            camera_enabled=bool(doc.get("camera_enabled", False)),
+                            ssid=doc.get("ssid"),
+                            bssid=doc.get("bssid"),
+                            rssi_dbm=doc.get("rssi_dbm"),
+                            gateway_rtt_ms=doc.get("gateway_rtt_ms"),
+                            wan_rtt_ms=doc.get("wan_rtt_ms"),
+                            wan_loss_pct=doc.get("wan_loss_pct"),
+                            hostname=hostname,
+                            daemon_active=True,
+                            recent_outages=doc.get("recent_outages"),
+                        )
+                        if status_throttle.should_emit(payload):
+                            sink.offer_silent(payload)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — keep status loop alive
+                    print(f"diting daemon: status publisher warning: {exc}", file=sys.stderr)
+                await asyncio.sleep(STATUS_INTERVAL_S)
+
+        loop = asyncio.get_running_loop()
+        main_task = asyncio.current_task()
+
+        def _on_term() -> None:
+            if main_task is not None and not main_task.done():
+                main_task.cancel()
+
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(sig, _on_term)
+            except (NotImplementedError, RuntimeError):
+                pass
+
         _write_live_status(running_flag=True)
         pub_task = asyncio.create_task(_status_publisher(), name="daemon-status-pub")
         await engine.run(duration_s=duration_s)
@@ -571,12 +688,36 @@ async def run_daemon_async(
                 await pub_task
             except asyncio.CancelledError:
                 pass
-        try:
-            logger.close()
-        except Exception:
-            pass
-        try:
-            _write_live_status(running_flag=False)
-        except Exception:
-            pass
+        if engine is not None:
+            try:
+                doc = _write_live_status(running_flag=False)
+                sink = engine._companion_sink
+                if sink is not None and not sink.is_unpaired():
+                    offline_payload = build_desktop_status_payload(
+                        online=False,
+                        link_state=str(doc.get("link_state") or "unknown"),
+                        scene=scene,
+                        lan_count=int(doc.get("lan_count") or 0),
+                        ble_count=int(doc.get("ble_count") or 0),
+                        camera_enabled=bool(doc.get("camera_enabled", False)),
+                        ssid=doc.get("ssid"),
+                        bssid=doc.get("bssid"),
+                        hostname=hostname,
+                        daemon_active=False,
+                        recent_outages=doc.get("recent_outages"),
+                    )
+                    sink.offer_silent(offline_payload)
+                    _nudge_flush(sink)
+            except Exception:
+                pass
+        else:
+            try:
+                _write_live_status(running_flag=False)
+            except Exception:
+                pass
+        if logger is not None:
+            try:
+                logger.close()
+            except Exception:
+                pass
         release_daemon_lock(base, expected_pid=lock_rec["pid"])

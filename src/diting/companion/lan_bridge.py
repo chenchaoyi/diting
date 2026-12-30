@@ -128,6 +128,11 @@ class LanSnapshotThrottle:
             ),
         )
 
+    def force_next(self) -> None:
+        """Bypass resync and min-gap throttling on the next ``maybe_publish`` call."""
+        self._last_sent_at = None
+        self._last_digest = None
+
     def maybe_publish(self, sink: Any, payload: dict[str, Any]) -> bool:
         """Offer ``payload`` silently to ``sink`` if changed or resync is due."""
         if sink is None or not payload.get("hosts"):

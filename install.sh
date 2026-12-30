@@ -693,6 +693,16 @@ else
   else
     die_with_marker 6 "extracted tarball missing share/diting.app"
   fi
+  # Record pre-update Menu Bar & daemon liveness so upgrades seamlessly restore
+  # active background services instead of leaving `diting-app` / BLE dead.
+  WAS_MENUBAR_RUNNING=0
+  if /usr/bin/pgrep -qx diting-app 2>/dev/null; then
+    WAS_MENUBAR_RUNNING=1
+  fi
+  WAS_DAEMON_RUNNING=0
+  if [ -x "${BIN_DIR}/diting" ] && "${BIN_DIR}/diting" daemon status --json 2>/dev/null | grep -q '"running":[[:space:]]*true'; then
+    WAS_DAEMON_RUNNING=1
+  fi
   # Stop any running Menu Bar / legacy helper GUI before swapping the bundle.
   /usr/bin/killall -q diting-app diting-tianer 2>/dev/null || true
   if [ "$CLEAN_LEGACY_BUNDLE" -eq 1 ] && [ -d "${APP_SUPPORT_DIR}/diting-tianer.app" ]; then
@@ -748,6 +758,13 @@ else
   else
     DITING_LANG="${DITING_LOCALE}" DITING_SETUP_INDENT=7 \
       "${BIN_DIR}/diting" setup || true
+  fi
+  # Restore active daemon & Menu Bar with the newly installed binary/bundle.
+  if [ "${WAS_DAEMON_RUNNING:-0}" -eq 1 ] && [ -x "${BIN_DIR}/diting" ]; then
+    "${BIN_DIR}/diting" daemon restart >/dev/null 2>&1 || true
+  fi
+  if [ "${WAS_MENUBAR_RUNNING:-0}" -eq 1 ] && [ -d "${DST_BUNDLE}" ]; then
+    /usr/bin/open -g "${DST_BUNDLE}" >/dev/null 2>&1 || true
   fi
 fi
 

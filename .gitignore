@@ -70,6 +70,7 @@ diting-companion.seq.lock
 # reasoning as aps.yaml. The public template diting-familiarity.example.json
 # stays tracked. Override the path via DITING_FAMILIARITY_STORE.
 diting-familiarity.json
+diting-familiarity.json.lock
 diting-salt
 
 # Event log files produced by `diting --log` and `diting monitor`.

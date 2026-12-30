@@ -102,17 +102,52 @@ def send_wol(
     return packet
 
 
-def _derive_private_slash24(subnet_or_ip: str | None) -> ipaddress.IPv4Network | None:
+def _derive_private_networks(
+    subnet_or_ip: str | None,
+) -> list[ipaddress.IPv4Network]:
+    """Parse one or comma-separated private LAN CIDR subnets / gateway IPs.
+
+    - Explicit CIDR prefixes in ``/16``..``/32`` (e.g. ``10.20.0.0/22`` under
+      wide-LAN mode or ``10.20.0.1/32`` for a cross-``/24`` enterprise router)
+      are honoured verbatim (provided every address in the network is RFC1918
+      private).
+    - Bare IPv4 strings (e.g. ``192.168.1.1``) default to their enclosing
+      ``/24`` subnet.
+    """
     if not isinstance(subnet_or_ip, str) or not subnet_or_ip.strip():
-        return None
-    base = subnet_or_ip.strip().split("/", 1)[0]
-    try:
-        ip = ipaddress.IPv4Address(base)
-    except ValueError:
-        return None
-    if not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast:
-        return None
-    return ipaddress.IPv4Network(f"{ip}/24", strict=False)
+        return []
+    out: list[ipaddress.IPv4Network] = []
+    for token in subnet_or_ip.split(","):
+        part = token.strip()
+        if not part:
+            continue
+        if "/" in part:
+            base, prefix_raw = part.split("/", 1)
+            try:
+                prefix = int(prefix_raw)
+            except ValueError:
+                continue
+            if prefix < 16 or prefix > 32:
+                continue
+        else:
+            base = part
+            prefix = 24
+        try:
+            ip = ipaddress.IPv4Address(base)
+            net = ipaddress.IPv4Network(f"{ip}/{prefix}", strict=False)
+        except ValueError:
+            continue
+        if (
+            not ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or not net.network_address.is_private
+            or not net.broadcast_address.is_private
+        ):
+            continue
+        out.append(net)
+    return out
 
 
 def is_ip_in_active_private_lan(
@@ -120,7 +155,7 @@ def is_ip_in_active_private_lan(
     active_subnet_or_gateway: str | None,
 ) -> bool:
     """Return True iff ``target_ip`` is an RFC1918 private host IPv4 address
-    strictly inside the desktop's active ``/24`` LAN subnet."""
+    strictly inside the desktop's active LAN subnet(s) (or exact ``/32`` gateway)."""
     if not isinstance(target_ip, str) or not target_ip.strip():
         return False
     try:
@@ -136,12 +171,19 @@ def is_ip_in_active_private_lan(
         or ip.is_reserved
     ):
         return False
-    net = _derive_private_slash24(active_subnet_or_gateway)
-    if net is None:
+    nets = _derive_private_networks(active_subnet_or_gateway)
+    if not nets:
         return False
-    if ip == net.network_address or ip == net.broadcast_address:
-        return False
-    return ip in net
+    for net in nets:
+        if net.prefixlen == 32:
+            if ip == net.network_address:
+                return True
+            continue
+        if ip == net.network_address or ip == net.broadcast_address:
+            continue
+        if ip in net:
+            return True
+    return False
 
 
 async def _probe_tcp_port(ip: str, port: int, timeout: float) -> int | None:

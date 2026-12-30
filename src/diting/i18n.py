@@ -2528,4 +2528,16 @@ _ZH: dict[str, str] = {
     "Stopped diting daemon.": "已停止 diting 守护进程。",
     "Restarted diting daemon (pid {pid}).": "已重启 diting 守护进程（pid {pid}）。",
     "diting daemon failed to restart.": "diting 守护进程重启失败。",
+    "diting daemon failed to stop (pid {pid}).": "diting 守护进程停止失败（pid {pid}）。",
+    "diting daemon is already running.": "diting 守护进程已在运行中。",
+    "Failed to load launchd agent at {path}: {detail}": "加载 launchd 守护项失败（{path}）：{detail}",
+    "(SSID hidden)": "（名称受定位权限保护）",
+    "error": "错误",
+    "unsupported": "不支持",
+    "wan": "外网",
+    "loss_burst": "连续丢包",
+    "target outside active private LAN": "目标不在当前活跃私有局域网内",
+    "Helper not found — install diting.app first.": "未找到辅助应用 — 请先安装 diting.app。",
+    "diting outages: --days must be a finite number in (0, 36500], got {val!r}":
+        "diting outages：--days 必须为 (0, 36500] 范围内的有限数字，收到 {val!r}",
 }

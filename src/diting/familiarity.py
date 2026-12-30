@@ -343,6 +343,9 @@ class FamiliarityStore:
         self._lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._records: dict[str, _Record] = {}
+        self._dirty_meta_keys: set[str] = set()
+        self._deleted_keys: set[str] = set()
+        self._loaded_mtime_ns: int | None = None
         self._salt: bytes | None = None
         self._load()
 
@@ -360,11 +363,14 @@ class FamiliarityStore:
 
     def _load(self) -> None:
         if not self._path.exists():
+            self._loaded_mtime_ns = None
             return
         try:
+            st = self._path.stat()
             raw = json.loads(self._path.read_text("utf-8"))
         except (OSError, ValueError):
             return  # corrupt/unreadable file → start empty, never raise
+        self._loaded_mtime_ns = st.st_mtime_ns
         if not isinstance(raw, dict):
             return
         for key, obj in raw.items():
@@ -374,6 +380,64 @@ class FamiliarityStore:
                 self._records[key] = _Record.from_json(obj)
             except (KeyError, TypeError, ValueError):
                 continue  # skip the corrupt record, keep the rest
+
+    def reload_if_changed(self) -> bool:
+        """Merge newer peer-process mutations (aliases, trust states, mutes)
+        from disk when ``self._path``'s mtime changed since last load/flush."""
+        try:
+            if not self._path.exists():
+                return False
+            cur_mtime = self._path.stat().st_mtime_ns
+        except OSError:
+            return False
+        if cur_mtime == self._loaded_mtime_ns:
+            return False
+        with self._io_lock:
+            with self._lock:
+                return self._merge_from_disk_unlocked()
+
+    def _merge_from_disk_unlocked(self) -> bool:
+        if not self._path.exists():
+            return False
+        try:
+            st = self._path.stat()
+            if st.st_mtime_ns == self._loaded_mtime_ns:
+                return False
+            raw = json.loads(self._path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return False
+        self._loaded_mtime_ns = st.st_mtime_ns
+        if not isinstance(raw, dict):
+            return False
+        for key, obj in raw.items():
+            if key in self._deleted_keys or not isinstance(obj, dict):
+                continue
+            try:
+                disk_rec = _Record.from_json(obj)
+            except (KeyError, TypeError, ValueError):
+                continue
+            cur = self._records.get(key)
+            if cur is None:
+                self._records[key] = disk_rec
+                continue
+            cur.days.update(disk_rec.days)
+            cur.total_sightings = max(cur.total_sightings, disk_rec.total_sightings)
+            d_first = _parse(disk_rec.first_seen_ever)
+            c_first = _parse(cur.first_seen_ever)
+            if d_first is not None and (c_first is None or d_first < c_first):
+                cur.first_seen_ever = disk_rec.first_seen_ever
+            d_last = _parse(disk_rec.last_seen)
+            c_last = _parse(cur.last_seen)
+            if d_last is not None and (c_last is None or d_last > c_last):
+                cur.last_seen = disk_rec.last_seen
+            if cur.dwell_ewma_s is None and disk_rec.dwell_ewma_s is not None:
+                cur.dwell_ewma_s = disk_rec.dwell_ewma_s
+            if key not in self._dirty_meta_keys:
+                cur.alias = disk_rec.alias
+                cur.trust_state = disk_rec.trust_state
+                cur.trusted = disk_rec.trusted
+                cur.muted_until = disk_rec.muted_until
+        return True
 
     # ---- observe ----
 
@@ -437,6 +501,8 @@ class FamiliarityStore:
         ts = now.isoformat()
         day = now.date().isoformat()
         with self._lock:
+            self._dirty_meta_keys.add(key)
+            self._deleted_keys.discard(key)
             rec = self._records.get(key)
             if rec is None:
                 inferred_kind = kind or (key.split(":", 1)[0] if ":" in key else "entity")
@@ -456,6 +522,7 @@ class FamiliarityStore:
     def is_trusted(self, key: str | None) -> bool:
         if not key:
             return False
+        self.reload_if_changed()
         with self._lock:
             rec = self._records.get(key)
             return bool(rec and (rec.trusted or rec.trust_state == "confirmed"))
@@ -476,6 +543,8 @@ class FamiliarityStore:
         ts = now.isoformat()
         day = now.date().isoformat()
         with self._lock:
+            self._dirty_meta_keys.add(key)
+            self._deleted_keys.discard(key)
             rec = self._records.get(key)
             if rec is None:
                 if clean is None:
@@ -496,6 +565,7 @@ class FamiliarityStore:
     def alias_for(self, key: str | None) -> str | None:
         if not key:
             return None
+        self.reload_if_changed()
         with self._lock:
             rec = self._records.get(key)
             return rec.alias if rec and rec.alias else None
@@ -515,6 +585,8 @@ class FamiliarityStore:
         ts = now.isoformat()
         day = now.date().isoformat()
         with self._lock:
+            self._dirty_meta_keys.add(key)
+            self._deleted_keys.discard(key)
             rec = self._records.get(key)
             if rec is None:
                 inferred_kind = kind or (key.split(":", 1)[0] if ":" in key else "entity")
@@ -537,6 +609,7 @@ class FamiliarityStore:
         """Return ``confirmed`` / ``suspicious`` / ``unconfirmed`` for ``key``."""
         if not key:
             return "unconfirmed"
+        self.reload_if_changed()
         with self._lock:
             rec = self._records.get(key)
             if rec is None:
@@ -561,6 +634,8 @@ class FamiliarityStore:
         until = (now + timedelta(seconds=duration_s)).isoformat()
         ts = now.isoformat()
         with self._lock:
+            self._dirty_meta_keys.add(key_or_code)
+            self._deleted_keys.discard(key_or_code)
             rec = self._records.get(key_or_code)
             if rec is None:
                 self._records[key_or_code] = _Record(
@@ -586,8 +661,10 @@ class FamiliarityStore:
             rec = self._records.get(key_or_code)
             if rec is None or not rec.muted_until:
                 return False
+            self._dirty_meta_keys.add(key_or_code)
             if rec.kind == "mute" and not rec.trusted and rec.total_sightings == 0:
                 del self._records[key_or_code]
+                self._deleted_keys.add(key_or_code)
             else:
                 rec.muted_until = None
             return True
@@ -600,6 +677,7 @@ class FamiliarityStore:
     ) -> bool:
         if not key_or_code:
             return False
+        self.reload_if_changed()
         with self._lock:
             rec = self._records.get(key_or_code)
             if rec is None or not rec.muted_until:
@@ -611,25 +689,58 @@ class FamiliarityStore:
         now = _aware(now) if now is not None else datetime.now().astimezone()
         return now < until
 
-    # ---- persist (bounded) ----
+    # ---- persist (bounded, cross-process safe) ----
 
     def flush(self, now: datetime | None = None) -> None:
+        import fcntl
+
         now = _aware(now) if now is not None else datetime.now().astimezone()
         with self._io_lock:
-            with self._lock:
-                self._prune(now)
-                payload_text = json.dumps(
-                    {k: r.to_json() for k, r in self._records.items()},
-                    ensure_ascii=False,
-                )
+            lock_fd = None
             try:
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                lock_path = self._path.with_name(self._path.name + ".lock")
+                lock_fd = open(lock_path, "a+", encoding="utf-8")
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+            except OSError:
+                if lock_fd is not None:
+                    try:
+                        lock_fd.close()
+                    except OSError:
+                        pass
+                lock_fd = None
+            try:
+                with self._lock:
+                    self._merge_from_disk_unlocked()
+                    self._prune(now)
+                    payload_text = json.dumps(
+                        {k: r.to_json() for k, r in self._records.items()},
+                        ensure_ascii=False,
+                    )
                 atomic_write_text(
                     self._path,
                     payload_text,
                     mode=0o600,
                 )
+                with self._lock:
+                    try:
+                        self._loaded_mtime_ns = self._path.stat().st_mtime_ns
+                    except OSError:
+                        pass
+                    self._dirty_meta_keys.clear()
+                    self._deleted_keys.clear()
             except OSError:
                 pass  # best-effort persistence; never crash the monitor
+            finally:
+                if lock_fd is not None:
+                    try:
+                        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                    try:
+                        lock_fd.close()
+                    except OSError:
+                        pass
 
     def _prune(self, now: datetime) -> None:
         with self._lock:

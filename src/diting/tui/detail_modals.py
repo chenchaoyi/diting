@@ -1461,6 +1461,7 @@ class LANDetailScreen(ModalScreen):
         self._allowed_subnet = allowed_subnet
         self._action_status: str | None = None
         self._action_style: str = "cyan"
+        self._action_seq: int = 0
 
     def compose(self) -> ComposeResult:
         body = Static(self._render_body(), id="lan-detail-content")
@@ -1501,6 +1502,7 @@ class LANDetailScreen(ModalScreen):
         nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "confirmed"
         fam.set_trust_state(key, nxt, kind="lan")
         fam.flush()
+        self._action_seq += 1
         self._action_status = t("Trust state updated: {state}", state=t(nxt))
         self._action_style = "green" if nxt == "confirmed" else ("red" if nxt == "suspicious" else "yellow")
         self._refresh_body()
@@ -1508,6 +1510,7 @@ class LANDetailScreen(ModalScreen):
     def action_send_wol(self) -> None:
         from ..lan_actions import send_wol
 
+        self._action_seq += 1
         mac = getattr(self._host, "mac", None)
         if not mac or getattr(self._host, "is_randomised_mac", False):
             self._action_status = t("Wake-on-LAN requires a non-randomised unicast MAC")
@@ -1517,7 +1520,7 @@ class LANDetailScreen(ModalScreen):
         try:
             send_wol(mac)
         except (ValueError, OSError) as exc:
-            self._action_status = t("Wake-on-LAN failed: {err}", err=str(exc))
+            self._action_status = t("Wake-on-LAN failed: {err}", err=t(str(exc)))
             self._action_style = "red"
         else:
             self._action_status = t("Wake-on-LAN magic packet sent to {mac}", mac=mac)
@@ -1528,19 +1531,25 @@ class LANDetailScreen(ModalScreen):
         ip = getattr(self._host, "ip", None)
         if not ip:
             return
+        self._action_seq += 1
+        seq = self._action_seq
         self._action_status = t("Pinging {ip}…", ip=ip)
         self._action_style = "dim"
         self._refresh_body()
 
-        async def _do_ping(target_ip: str = ip) -> None:
+        async def _do_ping(target_ip: str = ip, expected_seq: int = seq) -> None:
             from ..lan_actions import quick_ping
 
             try:
                 res = await quick_ping(target_ip)
             except Exception as exc:
-                self._action_status = t("Ping failed: {err}", err=str(exc))
+                if self._action_seq != expected_seq:
+                    return
+                self._action_status = t("Ping failed: {err}", err=t(str(exc)))
                 self._action_style = "red"
             else:
+                if self._action_seq != expected_seq:
+                    return
                 if res.ok > 0 and res.avg_ms is not None:
                     self._action_status = t(
                         "Ping {ip}: {ok}/{total} replied · avg {avg:.1f} ms",
@@ -1560,26 +1569,52 @@ class LANDetailScreen(ModalScreen):
             if self.is_mounted and getattr(self._host, "ip", None) == target_ip:
                 self._refresh_body()
 
-        self.run_worker(_do_ping(), exclusive=False, name="lan-detail-ping")
+        self.run_worker(
+            _do_ping(),
+            exclusive=True,
+            group="lan-detail-action",
+            name="lan-detail-ping",
+        )
 
     def action_scan_ports(self) -> None:
         ip = getattr(self._host, "ip", None)
         if not ip:
             return
-        subnet = self._allowed_subnet or ip
+        self._action_seq += 1
+        seq = self._action_seq
+        subnet_fn = getattr(self.app, "_active_lan_subnet", None)
+        if callable(subnet_fn):
+            self._allowed_subnet = subnet_fn()
+        subnet = self._allowed_subnet
         self._action_status = t("Scanning common ports on {ip}…", ip=ip)
         self._action_style = "dim"
         self._refresh_body()
 
-        async def _do_scan(target_ip: str = ip, allowed: str = subnet) -> None:
+        async def _do_scan(
+            target_ip: str = ip,
+            allowed: str | None = subnet,
+            expected_seq: int = seq,
+        ) -> None:
             from ..lan_actions import scan_common_ports
 
             try:
                 found = await scan_common_ports(target_ip, allowed_subnet=allowed)
             except Exception as exc:
-                self._action_status = t("Port scan refused: {err}", err=str(exc))
+                if self._action_seq != expected_seq:
+                    return
+                raw_msg = str(exc)
+                if raw_msg.startswith("port scan refused: "):
+                    raw_msg = raw_msg[len("port scan refused: "):]
+                err_text = (
+                    t("target outside active private LAN")
+                    if "outside active private LAN" in raw_msg
+                    else t(raw_msg)
+                )
+                self._action_status = t("Port scan refused: {err}", err=err_text)
                 self._action_style = "red"
             else:
+                if self._action_seq != expected_seq:
+                    return
                 if found:
                     summary = ", ".join(f"{p.port}/{p.service}" for p in found)
                     self._action_status = t(
@@ -1594,7 +1629,12 @@ class LANDetailScreen(ModalScreen):
             if self.is_mounted and getattr(self._host, "ip", None) == target_ip:
                 self._refresh_body()
 
-        self.run_worker(_do_scan(), exclusive=False, name="lan-detail-ports")
+        self.run_worker(
+            _do_scan(),
+            exclusive=True,
+            group="lan-detail-action",
+            name="lan-detail-ports",
+        )
 
     def on_mount(self) -> None:
         self._update_title()
@@ -1626,7 +1666,11 @@ class LANDetailScreen(ModalScreen):
             return
         changed = host.mac != self._host.mac
         self._host = host
+        subnet_fn = getattr(self.app, "_active_lan_subnet", None)
+        if callable(subnet_fn):
+            self._allowed_subnet = subnet_fn()
         if changed:
+            self._action_seq += 1
             self._action_status = None
         self._update_title()
         try:

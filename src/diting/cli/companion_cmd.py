@@ -283,7 +283,7 @@ def _companion_camera(argv: list[str]) -> None:
         return
     if status == "no_helper":
         _emit_cli_error(
-            t("Helper not found — install diting-tianer.app first."),
+            t("Helper not found — install diting.app first."),
             json_mode=json_mode,
             code=1,
         )
@@ -310,7 +310,7 @@ def _companion_camera(argv: list[str]) -> None:
             t(
                 "Camera test capture failed ({status}). Check that the camera "
                 "is available and not blocked by another app, then retry.",
-                status=status,
+                status=t(status),
             ),
             json_mode=json_mode,
             code=1,
@@ -320,7 +320,7 @@ def _companion_camera(argv: list[str]) -> None:
         t(
             "Camera access {status}. Grant it in System Settings → "
             "Privacy & Security → Camera, then retry.",
-            status=status,
+            status=t(status),
         ),
         json_mode=json_mode,
         code=1,

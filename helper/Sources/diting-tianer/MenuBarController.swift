@@ -145,32 +145,40 @@ private func readLiveMenuSnapshot() -> MenuSnapshot {
     snap.plistInstalled = FileManager.default.fileExists(atPath: launchAgentPlistURL().path)
 
     // Verify live daemon PID against daemon.lock so crashed daemons never show running.
+    // Do NOT accept `errno == EPERM`: `diting daemon` runs under the current UID, so
+    // `EPERM` means the PID was recycled by another user (e.g. root) after crash/reboot.
     let lockURL = dir.appendingPathComponent("daemon.lock")
     if let data = try? Data(contentsOf: lockURL),
        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
        let pid = obj["pid"] as? Int, pid > 0 {
-        if kill(pid_t(pid), 0) == 0 || errno == EPERM {
+        if kill(pid_t(pid), 0) == 0 {
             snap.daemonRunning = true
             snap.daemonPid = pid
         }
     }
 
-    let statusURL = dir.appendingPathComponent("daemon-status.json")
-    if let data = try? Data(contentsOf: statusURL),
-       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-        if let ls = obj["link_state"] as? String, !ls.isEmpty { snap.linkState = ls }
-        if let s = obj["ssid"] as? String, !s.isEmpty { snap.ssid = s }
-        if let r = obj["rssi_dbm"] as? Int { snap.rssiDbm = r }
-        if let g = obj["gateway_rtt_ms"] as? Double { snap.gatewayRttMs = g }
-        else if let gi = obj["gateway_rtt_ms"] as? Int { snap.gatewayRttMs = Double(gi) }
-        if let lc = obj["lan_count"] as? Int { snap.lanCount = lc }
-        if let bc = obj["ble_count"] as? Int { snap.bleCount = bc }
-        if let sc = obj["scene"] as? String, !sc.isEmpty { snap.scene = sc }
-        if let cp = obj["companion_paired"] as? Bool { snap.companionPaired = cp }
-        if let ce = obj["camera_enabled"] as? Bool { snap.cameraEnabled = ce }
+    // Only populate live radio/inventory telemetry when `diting daemon` is actively
+    // running so stopping the daemon never leaves frozen Wi-Fi/LAN/BLE rows on screen.
+    if snap.daemonRunning {
+        let statusURL = dir.appendingPathComponent("daemon-status.json")
+        if let data = try? Data(contentsOf: statusURL),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           (obj["running"] as? Bool) != false {
+            if let ls = obj["link_state"] as? String, !ls.isEmpty { snap.linkState = ls }
+            if let s = obj["ssid"] as? String, !s.isEmpty { snap.ssid = s }
+            if let r = obj["rssi_dbm"] as? Int { snap.rssiDbm = r }
+            if let g = obj["gateway_rtt_ms"] as? Double { snap.gatewayRttMs = g }
+            else if let gi = obj["gateway_rtt_ms"] as? Int { snap.gatewayRttMs = Double(gi) }
+            if let lc = obj["lan_count"] as? Int { snap.lanCount = lc }
+            if let bc = obj["ble_count"] as? Int { snap.bleCount = bc }
+            if let sc = obj["scene"] as? String, !sc.isEmpty { snap.scene = sc }
+        }
     }
 
-    // Read diting-companion.json directly as ground truth even when daemon is stopped.
+    // Read diting-companion.json directly as the single ground truth for pairing & camera
+    // state so `diting companion unpair` while the daemon is stopped reflects immediately.
+    snap.companionPaired = false
+    snap.cameraEnabled = false
     for compURL in ditingCompanionCandidateURLs() {
         if let data = try? Data(contentsOf: compURL),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -194,15 +202,20 @@ private func resolveDitingCLI() -> String? {
        fm.isExecutableFile(atPath: override) {
         return override
     }
-    // Check sibling repo `.venv/bin/diting` when running from `<repo>/helper/diting.app`.
-    let repoVenv = Bundle.main.bundleURL
+    // Check sibling repo `.venv/bin/diting` or release prefix `bin/diting` / `libexec/diting/diting`.
+    let bundleParent = Bundle.main.bundleURL
         .deletingLastPathComponent()
         .deletingLastPathComponent()
-        .appendingPathComponent(".venv/bin/diting").path
+    let repoVenv = bundleParent.appendingPathComponent(".venv/bin/diting").path
+    let prefixBin = bundleParent.appendingPathComponent("bin/diting").path
+    let prefixLibexec = bundleParent.appendingPathComponent("libexec/diting/diting").path
     let home = fm.homeDirectoryForCurrentUser.path
     let candidates = [
         repoVenv,
+        prefixBin,
+        prefixLibexec,
         "\(home)/.local/bin/diting",
+        "\(home)/.local/share/diting/libexec/diting/diting",
         "/opt/homebrew/bin/diting",
         "/usr/local/bin/diting",
     ]
@@ -406,16 +419,41 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return item
     }
 
+    private let bgQueue = DispatchQueue(label: "dev.ccy.diting.menubar.cli", qos: .userInitiated)
+
     private func runDitingBackground(_ subargs: [String]) {
         guard let cli = resolveDitingCLI() else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
+        let lang = detectHelperLang() == .zh ? "zh" : "en"
+        bgQueue.async {
             let task = Process()
             task.executableURL = URL(fileURLWithPath: cli)
             task.arguments = subargs
+            var env = ProcessInfo.processInfo.environment
+            env["DITING_LANG"] = lang
+            task.environment = env
+            let errPipe = Pipe()
             task.standardOutput = FileHandle.nullDevice
-            task.standardError = FileHandle.nullDevice
-            try? task.run()
+            task.standardError = errPipe
+            do {
+                try task.run()
+            } catch {
+                return
+            }
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             task.waitUntilExit()
+            if task.terminationStatus != 0 {
+                let msg = String(data: errData, encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                DispatchQueue.main.async {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = lang == "zh" ? "diting 操作未完成" : "diting action failed"
+                    alert.informativeText = msg.isEmpty
+                        ? "diting \(subargs.joined(separator: " ")) (exit \(task.terminationStatus))"
+                        : msg
+                    alert.runModal()
+                }
+            }
         }
     }
 
@@ -423,17 +461,24 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     /// `0700` `.command` script — avoids AppleEvents Automation TCC prompts.
     private func launchInTerminal(_ subargs: [String], holdOnExit: Bool) {
         guard let cli = resolveDitingCLI() else { return }
+        let zh = detectHelperLang() == .zh
         let dir = ditingStateDirURL()
         try? FileManager.default.createDirectory(
             at: dir,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: NSNumber(value: 0o700)]
         )
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: NSNumber(value: 0o700)],
+            ofItemAtPath: dir.path
+        )
         let scriptURL = dir.appendingPathComponent("launch-\(UUID().uuidString).command")
-        let cmdLine = ([cli] + subargs).map(shellSingleQuote).joined(separator: " ")
+        let langPrefix = "DITING_LANG=\(zh ? "zh" : "en") "
+        let cmdLine = langPrefix + ([cli] + subargs).map(shellSingleQuote).joined(separator: " ")
         var script = "#!/bin/sh\nrm -f \"$0\"\nclear\n"
         if holdOnExit {
-            script += "\(cmdLine)\nprintf '\\n[Press Return to close]\\n'\nread -r _\n"
+            let prompt = zh ? "[按回车键关闭窗口]" : "[Press Return to close]"
+            script += "\(cmdLine)\nprintf '\\n\(prompt)\\n'\nread -r _\n"
         } else {
             script += "exec \(cmdLine)\n"
         }
@@ -446,7 +491,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let openTask = Process()
         openTask.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         openTask.arguments = ["-a", "Terminal", scriptURL.path]
-        try? openTask.run()
+        do {
+            try openTask.run()
+            openTask.waitUntilExit()
+            if openTask.terminationStatus != 0 {
+                try? FileManager.default.removeItem(at: scriptURL)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: scriptURL)
+        }
     }
 
     @objc private func handleToggleDaemon() {

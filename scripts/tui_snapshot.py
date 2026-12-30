@@ -448,8 +448,8 @@ def _inspect_redacted_scan(_app: "Any", text: str) -> list[Finding]:
                 "helper bundle has not been granted Location Services."
             ),
             suggestion=(
-                "Run `open helper/diting-tianer.app` once, click "
-                "Allow on the macOS prompt, then relaunch diting."
+                "Run `diting setup` (or open `diting.app` → Permissions Setup…), "
+                "click Allow on the macOS prompt, then relaunch diting."
             ),
         )]
     return []

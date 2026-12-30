@@ -419,10 +419,12 @@ class DitingApp(App):
                 self._companion_sink = _companion_runtime.build_sink()
         except Exception:
             self._companion_sink = None
+        self._desktop_status_throttle = None
         if self._companion_sink is not None:
             if self._familiarity_store is not None:
                 self._companion_sink.set_familiarity(self._familiarity_store)
             self._event_logger.set_observer(self._companion_sink.offer)
+            self._desktop_status_throttle = _companion_runtime.DesktopStatusThrottle()
             self._camera_driver = _companion_runtime.make_camera_driver(
                 self._companion_sink,
                 on_feedback=_companion_runtime.make_feedback_handler(
@@ -430,6 +432,8 @@ class DitingApp(App):
                     sink=self._companion_sink,
                     active_subnet_provider=self._active_lan_subnet,
                     on_lan_refresh=self._trigger_remote_lan_refresh,
+                    on_lan_dirty=self._publish_cached_lan_snapshot,
+                    on_checkup_run=self._run_remote_checkup,
                 ),
             )
         # Session header — written immediately so any subsequent
@@ -819,6 +823,9 @@ class DitingApp(App):
             self.run_worker(_stop_old_driver(), exclusive=False, name="camera-stop")
         # Rebuild the camera/feedback driver from the new pairing.
         from ..companion import runtime as _companion_runtime
+        self._desktop_status_throttle = (
+            _companion_runtime.DesktopStatusThrottle() if sink is not None else None
+        )
         self._camera_driver = (
             _companion_runtime.make_camera_driver(
                 sink,
@@ -827,6 +834,8 @@ class DitingApp(App):
                     sink=sink,
                     active_subnet_provider=self._active_lan_subnet,
                     on_lan_refresh=self._trigger_remote_lan_refresh,
+                    on_lan_dirty=self._publish_cached_lan_snapshot,
+                    on_checkup_run=self._run_remote_checkup,
                 ),
             )
             if sink is not None else None
@@ -857,6 +866,7 @@ class DitingApp(App):
         if self._is_companion_revoked(sink):
             self._apply_companion_sink(None)
             return
+        self._maybe_offer_tui_desktop_status(sink)
         if sink.client.pending:
             self._companion_flush_inflight = True
             try:
@@ -899,8 +909,6 @@ class DitingApp(App):
                     pass
                 finally:
                     self._camera_tick_inflight = False
-            if self._familiarity_store is None:
-                return
             import time as _time
             now_mono = _time.monotonic()
             from ..companion import runtime as _companion_runtime
@@ -917,6 +925,8 @@ class DitingApp(App):
                         sink=sink,
                         active_subnet_provider=self._active_lan_subnet,
                         on_lan_refresh=self._trigger_remote_lan_refresh,
+                        on_lan_dirty=self._publish_cached_lan_snapshot,
+                        on_checkup_run=self._run_remote_checkup,
                     ),
                 )
             except Exception:
@@ -2518,16 +2528,119 @@ class DitingApp(App):
         return {h.ip: h for h in self._latest_lan.hosts}
 
     def _active_lan_subnet(self) -> str | None:
+        parts: list[str] = []
         if self._latest_lan is not None and getattr(self._latest_lan, "subnet", None):
-            return self._latest_lan.subnet
-        if self._latest_connection is not None and self._latest_connection.router_ip:
-            return self._latest_connection.router_ip
-        return None
+            parts.append(self._latest_lan.subnet)
+        conn = self._latest_connection
+        if conn is not None:
+            if conn.ip_address:
+                parts.append(f"{conn.ip_address}/24")
+            if conn.router_ip:
+                parts.append(f"{conn.router_ip}/32" if parts else conn.router_ip)
+        return ",".join(parts) if parts else None
 
     def _trigger_remote_lan_refresh(self) -> None:
+        if self._lan_snapshot_throttle is not None:
+            self._lan_snapshot_throttle.force_next()
         poller = getattr(self, "_lan_inventory_poller", None)
         if poller is not None and callable(getattr(poller, "force_now", None)):
             poller.force_now()
+            return
+        try:
+            self.call_from_thread(self._ensure_lan_inventory_poller)
+        except RuntimeError:
+            try:
+                self._ensure_lan_inventory_poller()
+            except Exception:
+                pass
+
+    def _publish_cached_lan_snapshot(self) -> None:
+        sink = self._companion_sink
+        latest = self._latest_lan
+        hosts = getattr(latest, "hosts", None) if latest is not None else None
+        if sink is None or not hosts:
+            return
+        from ..companion.lan_bridge import LanSnapshotThrottle, build_lan_snapshot_payload
+
+        if self._lan_snapshot_throttle is None:
+            self._lan_snapshot_throttle = LanSnapshotThrottle()
+        self._lan_snapshot_throttle.force_next()
+        conn = self._latest_connection
+        self._lan_snapshot_throttle.maybe_publish(
+            sink,
+            build_lan_snapshot_payload(
+                hosts,
+                subnet=getattr(latest, "subnet", None),
+                gateway_ip=conn.router_ip if conn else None,
+                ssid=conn.ssid if conn else None,
+                familiarity=self._familiarity_store,
+            ),
+        )
+
+    def _run_remote_checkup(self, cmd_id: str) -> dict[str, object]:
+        from ..companion.runtime import run_remote_checkup_sync
+
+        conn = self._latest_connection
+        latest_lan = self._latest_lan
+        lan_hosts = (
+            list(latest_lan.hosts)
+            if latest_lan is not None and getattr(latest_lan, "hosts", None)
+            else None
+        )
+        return run_remote_checkup_sync(
+            cmd_id,
+            ssid=conn.ssid if conn else None,
+            scene=self._scene,
+            lan_hosts=lan_hosts,
+            wifi_aps=list(self._cached_scan) if self._cached_scan else None,
+            ble_devices=list(self._latest_ble) if self._latest_ble else None,
+        )
+
+    def _maybe_offer_tui_desktop_status(self, sink) -> None:
+        if self._daemon_active or sink is None:
+            return
+        try:
+            import socket as _socket
+            from ..companion.runtime import (
+                DesktopStatusThrottle,
+                build_desktop_status_payload,
+            )
+
+            if self._desktop_status_throttle is None:
+                self._desktop_status_throttle = DesktopStatusThrottle()
+            conn = self._latest_connection
+            lan_hosts = (
+                getattr(self._latest_lan, "hosts", ())
+                if self._latest_lan is not None
+                else ()
+            )
+            gw_agg = self._latency_gw_agg
+            wan_agg = self._latency_wan_agg
+            payload = build_desktop_status_payload(
+                online=True,
+                link_state="associated" if conn is not None else "disassociated",
+                scene=self._scene,
+                lan_count=len(lan_hosts or ()),
+                ble_count=len(self._latest_ble or ()),
+                camera_enabled=bool(getattr(sink, "camera_enabled", False)),
+                ssid=conn.ssid if conn else None,
+                bssid=conn.bssid if conn else None,
+                rssi_dbm=conn.rssi_dbm if conn else None,
+                gateway_rtt_ms=getattr(gw_agg, "median_ms", None),
+                wan_rtt_ms=getattr(wan_agg, "median_ms", None),
+                wan_loss_pct=getattr(wan_agg, "loss_pct", None),
+                hostname=_socket.gethostname(),
+                daemon_active=False,
+                recent_outages=(
+                    self._outage_tracker.recent_count()
+                    if getattr(self, "_outage_tracker", None) is not None
+                    else 0
+                ),
+            )
+            if self._desktop_status_throttle.should_emit(payload):
+                sink.offer_silent(payload)
+        except Exception:
+            pass
 
     def _lan_set_selected(self, mac: str, *, inspect: bool = False) -> None:
         if mac not in self._lan_ordered_macs():
