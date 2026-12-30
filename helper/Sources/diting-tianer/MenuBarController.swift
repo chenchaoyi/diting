@@ -28,6 +28,35 @@ func ditingStateDirURL() -> URL {
         .appendingPathComponent(".diting", isDirectory: true)
 }
 
+func ditingCompanionCandidateURLs() -> [URL] {
+    let env = ProcessInfo.processInfo.environment
+    var urls: [URL] = []
+    if let explicit = env["DITING_COMPANION_STATE"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !explicit.isEmpty {
+        urls.append(URL(fileURLWithPath: (explicit as NSString).expandingTildeInPath))
+    }
+    if let cfgDir = env["DITING_CONFIG_DIR"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !cfgDir.isEmpty {
+        urls.append(
+            URL(fileURLWithPath: (cfgDir as NSString).expandingTildeInPath, isDirectory: true)
+                .appendingPathComponent("diting-companion.json")
+        )
+    } else if let xdg = env["XDG_CONFIG_HOME"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !xdg.isEmpty {
+        urls.append(
+            URL(fileURLWithPath: (xdg as NSString).expandingTildeInPath, isDirectory: true)
+                .appendingPathComponent("diting/diting-companion.json")
+        )
+    }
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    urls.append(home.appendingPathComponent(".config/diting/diting-companion.json"))
+    urls.append(ditingStateDirURL().appendingPathComponent("companion.json"))
+    return urls
+}
+
 func launchAgentPlistURL() -> URL {
     if let raw = ProcessInfo.processInfo.environment["DITING_LAUNCH_AGENTS_DIR"]?
         .trimmingCharacters(in: .whitespacesAndNewlines),
@@ -99,6 +128,7 @@ private struct MenuSnapshot {
     var daemonRunning: Bool = false
     var daemonPid: Int? = nil
     var plistInstalled: Bool = false
+    var linkState: String? = nil
     var ssid: String? = nil
     var rssiDbm: Int? = nil
     var gatewayRttMs: Double? = nil
@@ -128,6 +158,7 @@ private func readLiveMenuSnapshot() -> MenuSnapshot {
     let statusURL = dir.appendingPathComponent("daemon-status.json")
     if let data = try? Data(contentsOf: statusURL),
        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        if let ls = obj["link_state"] as? String, !ls.isEmpty { snap.linkState = ls }
         if let s = obj["ssid"] as? String, !s.isEmpty { snap.ssid = s }
         if let r = obj["rssi_dbm"] as? Int { snap.rssiDbm = r }
         if let g = obj["gateway_rtt_ms"] as? Double { snap.gatewayRttMs = g }
@@ -139,15 +170,17 @@ private func readLiveMenuSnapshot() -> MenuSnapshot {
         if let ce = obj["camera_enabled"] as? Bool { snap.cameraEnabled = ce }
     }
 
-    // Read companion.json directly as ground truth even when daemon is stopped.
-    let compURL = dir.appendingPathComponent("companion.json")
-    if let data = try? Data(contentsOf: compURL),
-       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-        let relay = (obj["relay_url"] as? String) ?? ""
-        let chan = (obj["channel_id"] as? String) ?? ""
-        if !relay.isEmpty && !chan.isEmpty {
-            snap.companionPaired = true
-            snap.cameraEnabled = (obj["camera_enabled"] as? Bool) ?? false
+    // Read diting-companion.json directly as ground truth even when daemon is stopped.
+    for compURL in ditingCompanionCandidateURLs() {
+        if let data = try? Data(contentsOf: compURL),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let relay = (obj["relay_url"] as? String) ?? ""
+            let chan = (obj["channel"] as? String) ?? (obj["channel_id"] as? String) ?? ""
+            if !relay.isEmpty && !chan.isEmpty {
+                snap.companionPaired = true
+                snap.cameraEnabled = (obj["camera_enabled"] as? Bool) ?? false
+                break
+            }
         }
     }
 
@@ -239,8 +272,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
         menu.addItem(disabledItem(headerText, bold: true))
 
-        if let ssid = snap.ssid {
-            var parts = ["Wi-Fi: \(ssid)"]
+        let isAssociated = snap.ssid != nil
+            || snap.linkState == "associated"
+            || snap.rssiDbm != nil
+        if isAssociated {
+            let ssidLabel = snap.ssid
+                ?? (zh ? "（名称受定位权限保护）" : "(SSID hidden)")
+            var parts = ["Wi-Fi: \(ssidLabel)"]
             if let rssi = snap.rssiDbm { parts.append("\(rssi) dBm") }
             if let rtt = snap.gatewayRttMs {
                 parts.append(String(format: "GW %.1f ms", rtt))

@@ -293,11 +293,11 @@ def test_tui_coexistence_suppresses_companion_sink_when_daemon_active(
             ble_helper_path=None,
         )
         assert app._daemon_active is True
-        # Companion sink and camera session driver MUST stay None so TUI never
-        # collides with the background daemon's relay sequence numbers — both
-        # at startup and across live `_reload_companion()` modal reloads!
+        # Companion sink, camera session driver, and persistent OutageStore MUST
+        # stay disabled in TUI while the background daemon owns telemetry/logs!
         assert app._companion_sink is None
         assert app._camera_driver is None
+        assert app._outage_tracker._store is None
         app._reload_companion()
         assert app._daemon_active is True
         assert app._companion_sink is None
@@ -374,6 +374,84 @@ def test_unified_diting_app_bundle_metadata_and_menubar_contracts() -> None:
     assert "NSStatusBar.system.statusItem" in menubar_swift
     assert "func menuWillOpen(" in menubar_swift
     assert "daemon-status.json" in menubar_swift
+    assert "diting-companion.json" in menubar_swift
+    assert 'obj["channel"]' in menubar_swift
+    assert 'obj["link_state"]' in menubar_swift
+
+
+@pytest.mark.parametrize(
+    ("ssid", "has_conn", "expected_state", "expect_active_outage"),
+    [
+        ("HomeSentinel", True, "associated", False),
+        (None, True, "associated", False),  # macOS Location TCC redaction
+        (None, False, "disassociated", True),
+    ],
+)
+def test_redacted_ssid_connection_reports_associated_without_phantom_outage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ssid: str | None,
+    has_conn: bool,
+    expected_state: str,
+    expect_active_outage: bool,
+) -> None:
+    """Class-wide regression guard: when macOS Location Services redacts
+    `Connection.ssid` to `None` while Wi-Fi is associated (`rssi_dbm=-47`,
+    `router_ip='11.10.128.1'`), `CaptureEngine` MUST report `associated` and
+    MUST NOT open a phantom `disassociated` episode in `OutageTracker`."""
+    from diting.capture import CaptureEngine
+    from diting.event_log import EventLogger
+    from diting.network import NetworkInventory
+
+    monkeypatch.setenv("DITING_COMPANION", "0")
+    monkeypatch.setenv("DITING_CONFIG_DIR", str(tmp_path / "cfg"))
+
+    class _RedactedBackend:
+        name = "redacted-test"
+
+        def get_connection(self) -> Connection | None:
+            if not has_conn:
+                return None
+            return Connection(
+                ssid=ssid,
+                bssid=None if ssid is None else "aa:bb:cc:11:22:33",
+                rssi_dbm=-47,
+                noise_dbm=-92,
+                tx_rate_mbps=600.0,
+                channel=36,
+                channel_width_mhz=80,
+                channel_band="5 GHz",
+                phy_mode="802.11ax",
+                security="WPA3 Personal",
+                mcs_index=9,
+                nss=2,
+                timestamp=datetime.now(timezone.utc),
+                router_ip="11.10.128.1",
+            )
+
+        def get_scan_results(self):
+            return []
+
+        def permission_state(self) -> str:
+            return "denied" if ssid is None else "granted"
+
+    logger = EventLogger.to_path(tmp_path / "cap.jsonl")
+    try:
+        engine = CaptureEngine(
+            _RedactedBackend(),
+            NetworkInventory(),
+            logger=logger,
+            sensors={"wifi"},
+            lan_active_probe=False,
+            lan_upnp_fetch=False,
+        )
+        asyncio.run(engine.run(duration_s=0.15))
+        snap = engine.snapshot_status()
+        assert snap["link_state"] == expected_state
+        assert engine._outage_tracker is not None
+        assert ("wifi" in engine._outage_tracker._active) is expect_active_outage
+    finally:
+        logger.close()
 
     built_bin = REPO_ROOT / "helper/diting.app/Contents/MacOS/diting-app"
     if sys.platform == "darwin" and built_bin.is_file() and os.access(built_bin, os.X_OK):

@@ -21,8 +21,14 @@ from diting import i18n
 
 
 @pytest.fixture(autouse=True, scope="session")
-def _mute_companion_in_tests():
+def _mute_companion_in_tests(tmp_path_factory: pytest.TempPathFactory):
     os.environ["DITING_COMPANION"] = "0"
+    # Isolate `~/.diting` (daemon.lock / daemon-status.json / capture sessions)
+    # and `diting-outages.jsonl` so running `pytest` on a Mac with an active
+    # 24x7 `diting daemon` never sees the host lockfile or pollutes host logs.
+    isolated_state = tmp_path_factory.mktemp("diting-test-state")
+    os.environ["DITING_STATE_DIR"] = str(isolated_state)
+    os.environ["DITING_OUTAGES_FILE"] = str(isolated_state / "test-outages.jsonl")
     yield
 
 

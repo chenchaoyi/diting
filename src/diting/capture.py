@@ -171,7 +171,7 @@ class CaptureEngine:
             else 0
         )
         return {
-            "link_state": "associated" if (conn and conn.ssid) else "disassociated",
+            "link_state": "associated" if conn is not None else "disassociated",
             "ssid": conn.ssid if conn else None,
             "bssid": conn.bssid if conn else None,
             "rssi_dbm": conn.rssi_dbm if conn else None,
@@ -530,7 +530,7 @@ class CaptureEngine:
                         self._latest_connection = conn
                         if self._outage_tracker is not None:
                             self._outage_tracker.observe_link_state(
-                                state="associated" if (conn and conn.ssid) else "disassociated",
+                                state="associated" if conn is not None else "disassociated",
                                 ts=now,
                                 ssid=conn.ssid if conn else None,
                                 gateway_ip=conn.router_ip if conn else None,
