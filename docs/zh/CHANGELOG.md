@@ -10,6 +10,25 @@
 
 ## [Unreleased]
 
+## [3.2.0] — 2026-12-31
+
+次版本发布。**校准 7 天网络稳定性评分与熟识度周报链路、`< 50 ms` 守护进程预导入锁与 LaunchAgent 路径自愈、无死锁菜单栏 CLI 并发管道与可取消体检、高精度摄像头识别去误报，以及关停阶段离线/相机审计事件可靠送达。**
+
+### 新增
+
+- **菜单栏可取消内联体检与滞留陌生设备预览（`diting.app`）。** 四平面隐私体检运行期间支持点击「取消」即时中止；7 天健康卡片内直接展示最多 3 台未确认/可疑滞留设备，并完整汉化体检发现项标题与证据说明。
+- **`< 50 ms` 守护进程预热锁与 Homebrew 升级自愈。** `diting daemon run` 在加载重型框架前即抢占 `daemon.lock` 并写入 `"warming_up": True` 状态；优先解析稳定的 Homebrew 前缀软链（`/opt/homebrew/bin/diting`）而非带版本号的 `/Caskroom/` 路径，`start` 时自动修复失效的 LaunchAgent `ProgramArguments[0]`，且 `install.sh` 通过 `menubar.lock` 自动重启运行中的菜单栏进程。
+
+### 变更
+
+- **五维校准 7 天网络健康评分模型。** `latency.py` 采用有界 `/sbin/ping -n -c 1 -i 0.1 -W 1000 -t 1` 探针并结合 TCP 回退 RTT 过滤 `>1.25x` 调度抖动假超时；`outage_log.py` 在外网正常时抑制路由器 CoPP 限速假断网、支持休眠唤醒重置与 `12s` 唤醒宽限期并修复 `router` + `wan` 并发断网归因；`weekly_report.py` 采用按时长与观测跨度归一化的扣分模型（`A`–`F` 等级，消除重叠 `loss_burst` 重复扣分）并直接兼容扁平 `FamiliarityStore` 设备记录。
+- **首包 `< 2s` RTT 同步、批量序号落盘与守护进程日志回退。** 守护进程就绪后 `< 2s` 即推送含网关/外网 RTT 的 `desktop_status`，`CompanionSink.flush()` 按批合并 `.seq` `fsync`，`diting analyze` / `diting troubleshoot` 自动回退读取 `~/.diting/daemon-events.jsonl`，TUI `7 天健康周报`（`w`）改为后台异步加载。
+
+### 修复
+
+- **菜单栏 `.command` 终端启动、大输出管道死锁与 PID 复用防护。** 将 `export DITING_LANG=...` 独立于 `exec` 行并使用 `shellSingleQuote` 转义（彻底修复 `/bin/sh` `exec: DITING_LANG=...: not found`）；通过 `DispatchGroup` 并发排空双管道消除 `>64 KiB` JSON 死锁；以 `daemon.lock` 非阻塞内核 `flock` 免疫 PID 复用误判；首次开启远程摄像头超时放宽至 `45s` 以覆盖 macOS 权限弹窗。
+- **摄像头巡检去误报与退出事件可靠送达。** 为 `diting checkup` 与远端 `checkup.run` 接入实时 `BonjourPoller`，剔除 AirPlay/RAOP 554 端口接收端与 TP-Link Tapo 智能插座（`P100`/`P110` 等）误报；守护进程与开启相机的 TUI 退出前同步刷盘 `online=False` 与 `camera_session(phase="stopped")` 审计事件，同时保持常规 TUI 零阻塞瞬时退出。
+
 ## [3.1.1] — 2026-12-30
 
 补丁发布。**菜单栏秒级 Wi-Fi 同步、内联 4 平面隐私与路由体检抽屉、已配对守护进程死锁与远程相机线程安全修复，以及原生 Swift `XCTest` 菜单栏自动化测试体系。**
