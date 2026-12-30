@@ -395,5 +395,9 @@ final class MenuBarModelAndSnapshotTests: XCTestCase {
         // English mode leaves wire strings untouched.
         let raw = "camera ports open: 554 (RTSP)"
         XCTAssertEqual(localizeCheckupReason(raw, zh: false), raw)
+        XCTAssertEqual(localizeCheckupTitle("(hidden SSID)", zh: true), "<隐藏 SSID>")
+        XCTAssertEqual(localizeCheckupTitle("Router / Gateway", zh: true), "路由器 / 网关")
+        XCTAssertEqual(localizeCheckupTitle("Unknown tracker", zh: true), "未知追踪器")
+        XCTAssertEqual(localizeCheckupTitle("(hidden SSID)", zh: false), "(hidden SSID)")
     }
 }

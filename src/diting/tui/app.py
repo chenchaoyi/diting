@@ -978,22 +978,33 @@ class DitingApp(App):
                 except Exception:
                     pass
                 setattr(self, attr, None)
-        # Close the companion sink first so any in-flight camera POST wakes
-        # immediately rather than stalling quit.
+        # Stop any live remote-camera stream FIRST so its `camera_session`
+        # (`phase="stopped"`) audit event is enqueued before closing the sink.
+        had_live_camera = False
+        if self._camera_driver is not None:
+            had_live_camera = bool(
+                getattr(self._camera_driver, "_active", False)
+                or getattr(self._camera_driver, "_stream", None) is not None
+            )
+            try:
+                self._camera_driver.stop("tui exit")
+            except Exception:
+                pass
+            self._camera_driver = None
         if self._companion_sink is not None:
+            if had_live_camera:
+                flush = getattr(self._companion_sink, "flush", None)
+                if callable(flush):
+                    try:
+                        flush(4, deadline_s=0.5)
+                    except Exception:
+                        pass
             close = getattr(self._companion_sink, "close", None)
             if callable(close):
                 try:
                     close()
                 except Exception:
                     pass
-        # Stop any live remote-camera stream so the Mac camera LED turns off.
-        if self._camera_driver is not None:
-            try:
-                self._camera_driver.stop("tui exit")
-            except Exception:
-                pass
-            self._camera_driver = None
         # Flush + close the JSONL log on TUI exit so the file is
         # complete and other processes can read it cleanly.
         try:

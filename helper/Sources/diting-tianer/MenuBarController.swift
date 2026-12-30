@@ -1364,7 +1364,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         viewModel.cameraBusy = true
         viewModel.inlineNotice = nil
         let next = viewModel.snapshot.cameraEnabled ? "off" : "on"
-        runDitingCapture(["companion", "camera", next, "--json"]) { [weak self] code, _, err in
+        let camTimeout: TimeInterval? = (next == "on") ? 45.0 : nil
+        runDitingCapture(["companion", "camera", next, "--json"], timeout: camTimeout) { [weak self] code, _, err in
             guard let self else { return }
             self.viewModel.cameraBusy = false
             if code != 0 {

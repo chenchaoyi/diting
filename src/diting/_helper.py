@@ -265,9 +265,9 @@ def scan_with_error(
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        return [], {}, f"diting-tianer scan timed out after {timeout:.0f}s"
+        return [], {}, f"diting.app scan timed out after {timeout:.0f}s"
     except OSError as exc:
-        return [], {}, f"failed to run diting-tianer scan: {exc}"
+        return [], {}, f"failed to run diting.app scan: {exc}"
     if proc.returncode != 0:
         stderr = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
         if proc.returncode == 3:
@@ -278,16 +278,16 @@ def scan_with_error(
                 f"Wi-Fi scan permission denied by macOS Location Services{detail} — run `diting setup`",
             )
         detail = f" ({stderr})" if stderr else ""
-        return [], {}, f"diting-tianer scan exited with code {proc.returncode}{detail}"
+        return [], {}, f"diting.app scan exited with code {proc.returncode}{detail}"
     try:
         payload = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        return [], {}, "diting-tianer scan returned malformed JSON"
+        return [], {}, "diting.app scan returned malformed JSON"
     if not isinstance(payload, dict):
-        return [], {}, "diting-tianer scan returned unexpected JSON payload"
+        return [], {}, "diting.app scan returned unexpected JSON payload"
     raw_err = payload.get("error")
     if isinstance(raw_err, str) and raw_err.strip():
-        return [], {}, f"diting-tianer scan failed: {raw_err.strip()}"
+        return [], {}, f"diting.app scan failed: {raw_err.strip()}"
     iface_meta = _normalize_iface_meta(payload.get("interface"))
     nets = payload.get("networks")
     if not isinstance(nets, list):

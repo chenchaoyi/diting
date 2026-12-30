@@ -155,6 +155,14 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
                 // Shortened channel display `ch: ebYm12…cdef` intentionally uses middle ellipsis.
                 continue
             }
+            let strippedEllipsis = normLine
+                .replacingOccurrences(of: "…", with: "")
+                .replacingOccurrences(of: ".", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if strippedEllipsis.count <= 1 && ["", "口", "ロ", "回", "日", "田", "⊞"].contains(strippedEllipsis) {
+                // SF Symbol `qrcode` finder-square icon occasionally OCRs as `"口…"` on x86_64 CI VMs.
+                continue
+            }
             if allowIntentionalProgressEllipsis {
                 let progressHints = [
                     "Starting", "正在启动", "Generating", "正在生成", "Checking", "检测",

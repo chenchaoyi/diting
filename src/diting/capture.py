@@ -78,6 +78,7 @@ class CaptureEngine:
         insight_interval_s: float = 20.0,
         familiarity_flush_interval_s: float = 60.0,
         on_status_change=None,
+        close_companion_on_teardown: bool = True,
     ) -> None:
         self._backend = backend
         self._inv = inv
@@ -95,6 +96,7 @@ class CaptureEngine:
         self._insight_interval_s = insight_interval_s
         self._familiarity_flush_interval_s = familiarity_flush_interval_s
         self._on_status_change = on_status_change
+        self._close_companion_on_teardown = close_companion_on_teardown
         self._prepared = False
 
         self._active = self._resolve_active()
@@ -560,26 +562,43 @@ class CaptureEngine:
                 pass
 
     async def _teardown(self) -> None:
-        # Cancel every consumer + the background loops, then best-effort await
-        # so their generators' finally blocks run (terminating helper
-        # subprocesses). The flushes below are synchronous, so even if an
-        # await is itself cancelled the logger still closes.
-        bg_tasks = [
-            self._flush_task,
+        # Cancel sensor consumers and command_poll_task BEFORE flush_task so
+        # any active remote-camera `driver.stop("daemon shutdown")` audit event
+        # is enqueued while the companion sink is still open.
+        first_wave = [
+            *self._tasks,
             self._command_poll_task,
             self._insight_task,
             self._familiarity_flush_task,
         ]
-        for task in [*self._tasks, *bg_tasks]:
+        for task in first_wave:
             if task is not None:
                 task.cancel()
-        for task in [*self._tasks, *bg_tasks]:
+        for task in first_wave:
             if task is None:
                 continue
             try:
                 await asyncio.wait_for(task, timeout=2.0)
             except (asyncio.TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
+        if self._flush_task is not None:
+            self._flush_task.cancel()
+            try:
+                await asyncio.wait_for(self._flush_task, timeout=2.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        if self._close_companion_on_teardown and self._companion_sink is not None:
+            try:
+                if not self._companion_sink.is_unpaired():
+                    self._companion_sink.flush(deadline_s=1.0)
+            except Exception:  # noqa: BLE001
+                pass
+            close = getattr(self._companion_sink, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # noqa: BLE001
+                    pass
         for poller in (self._bonjour, self._lan):
             if poller is not None:
                 try:

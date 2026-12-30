@@ -99,9 +99,6 @@ async def flush_loop(sink: "CompanionSink", *, interval: float = FLUSH_INTERVAL_
                 )
             except Exception:
                 pass
-        close = getattr(sink, "close", None)
-        if callable(close):
-            close()
         raise
 
 

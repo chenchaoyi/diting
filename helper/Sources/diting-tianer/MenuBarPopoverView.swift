@@ -232,6 +232,27 @@ struct CheckupFindingItem: Equatable, Identifiable {
     var reasons: [String]
 }
 
+/// Localize checkup fallback / BLE tracker titles when `zh == true`.
+func localizeCheckupTitle(_ raw: String, zh: Bool) -> String {
+    guard zh else { return raw }
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch s {
+    case "(hidden SSID)": return "<隐藏 SSID>"
+    case "Router / Gateway": return "路由器 / 网关"
+    case "LAN Host": return "局域网主机"
+    case "BLE Tracker": return "蓝牙追踪器"
+    case "Unknown tracker": return "未知追踪器"
+    case "Apple AirTag / Find My accessory": return "Apple AirTag / 查找配件"
+    case "Samsung SmartTag": return "Samsung SmartTag 防丢器"
+    case "Tile tracker": return "Tile 防丢器"
+    case "Google Find My Device tracker": return "Google 查找设备追踪器"
+    case "Chipolo tracker": return "Chipolo 防丢器"
+    case "PebbleBee tracker": return "PebbleBee 防丢器"
+    case "Eufy SmartTrack": return "Eufy 防丢器"
+    default: return raw
+    }
+}
+
 struct CheckupGatewaySnapshot: Equatable {
     var gatewayIP: String? = nil
     var verdict: String = "unavailable" // "clear" | "findings" | "unavailable"
@@ -437,7 +458,8 @@ struct CheckupReportSnapshot: Equatable {
                     guard zh else { return item.confidence.uppercased() }
                     return item.confidence.lowercased() == "high" ? "高危" : "中危"
                 }()
-                lines.append("- **[\(confLabel)] \(item.title)\(sub)**\(reason.isEmpty ? "" : " — \(reason)")")
+                let dispTitle = localizeCheckupTitle(item.title, zh: zh)
+                lines.append("- **[\(confLabel)] \(dispTitle)\(sub)**\(reason.isEmpty ? "" : " — \(reason)")")
             }
         }
         lines.append("")
@@ -1862,7 +1884,7 @@ struct MenuBarPopoverView: View {
                     .background(RoundedRectangle(cornerRadius: 2.5).fill(badgeColor))
                     .fixedSize(horizontal: true, vertical: false)
 
-                Text(item.title)
+                Text(localizeCheckupTitle(item.title, zh: vm.zh))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(DitingPopoverTheme.fgPrimary)
                     .lineLimit(1)

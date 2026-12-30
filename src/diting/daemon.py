@@ -264,17 +264,36 @@ def read_daemon_status(root: Path | None = None) -> dict[str, Any]:
     return out
 
 
+def _resolve_stable_frozen_executable(exe: str) -> str:
+    """Prefer the stable Homebrew prefix symlink (``/opt/homebrew/bin/diting``)
+    over a versioned ``/Caskroom/diting/<ver>/...`` path so ``launchd`` plists
+    remain valid after ``brew upgrade --cask diting``."""
+    try:
+        resolved = Path(exe).resolve().as_posix()
+    except OSError:
+        return exe
+    if "/Caskroom/diting/" in resolved:
+        prefix = resolved.split("/Caskroom/diting/", 1)[0]
+        stable = Path(prefix) / "bin" / "diting"
+        if stable.is_file() and os.access(stable, os.X_OK):
+            return str(stable)
+    return exe
+
+
 def build_daemon_argv(
     *,
     scene: str | None = None,
     frozen: bool | None = None,
+    executable: str | None = None,
 ) -> list[str]:
     """Build argv to invoke ``diting daemon run`` for both frozen and source installs."""
     is_frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    raw_exe = executable if executable is not None else sys.executable
+    exe = _resolve_stable_frozen_executable(raw_exe) if is_frozen else raw_exe
     argv = (
-        [sys.executable, "daemon", "run"]
+        [exe, "daemon", "run"]
         if is_frozen
-        else [sys.executable, "-m", "diting", "daemon", "run"]
+        else [exe, "-m", "diting", "daemon", "run"]
     )
     if scene:
         argv.extend(["--scene", scene])
@@ -474,10 +493,36 @@ def start_daemon(
     proc: subprocess.Popen[bytes] | None = None
     plist_path = launch_agent_plist_path()
     if use_launchctl and sys.platform == "darwin" and plist_path.is_file():
+        needs_plist_refresh = False
+        existing_scene: str | None = scene
+        try:
+            plist_doc = plistlib.loads(plist_path.read_bytes())
+            prog_args = plist_doc.get("ProgramArguments")
+            if isinstance(prog_args, list) and prog_args:
+                prog0 = str(prog_args[0])
+                if not Path(prog0).is_file() or "/Caskroom/diting/" in prog0:
+                    needs_plist_refresh = True
+                if existing_scene is None and "--scene" in prog_args:
+                    idx = prog_args.index("--scene")
+                    if idx + 1 < len(prog_args):
+                        existing_scene = str(prog_args[idx + 1])
+            else:
+                needs_plist_refresh = True
+        except Exception:
+            needs_plist_refresh = True
         domain = _launchctl_domain()
-        rc, _ = _run_launchctl(["kickstart", "-k", f"{domain}/{DAEMON_LABEL}"])
-        if rc != 0:
+        if needs_plist_refresh:
+            atomic_write_text(
+                plist_path,
+                render_launchd_plist(scene=existing_scene, root=root).decode("utf-8"),
+                mode=0o644,
+            )
+            _run_launchctl(["bootout", f"{domain}/{DAEMON_LABEL}"])
             _run_launchctl(["bootstrap", domain, str(plist_path)])
+        else:
+            rc, _ = _run_launchctl(["kickstart", "-k", f"{domain}/{DAEMON_LABEL}"])
+            if rc != 0:
+                _run_launchctl(["bootstrap", domain, str(plist_path)])
     else:
         argv = build_daemon_argv(scene=scene)
         env = dict(os.environ)
@@ -737,6 +782,7 @@ async def run_daemon_async(
             lan_upnp_fetch=active_lan_upnp,
             notify=True,
             on_status_change=status_wakeup.set,
+            close_companion_on_teardown=False,
         )
         # Initialize `startup_conn` and `_companion_sink` BEFORE writing the
         # full live `daemon-status.json` so consumers transition directly from
@@ -813,11 +859,9 @@ async def run_daemon_async(
             except asyncio.CancelledError:
                 pass
         if engine is not None:
+            sink: Any = None
             try:
-                from .companion.runtime import (
-                    _nudge_flush,
-                    build_desktop_status_payload,
-                )
+                from .companion.runtime import build_desktop_status_payload
 
                 doc = _write_live_status(running_flag=False)
                 sink = engine._companion_sink
@@ -837,9 +881,17 @@ async def run_daemon_async(
                         weekly_summary=doc.get("weekly_summary"),
                     )
                     sink.offer_silent(offline_payload)
-                    _nudge_flush(sink)
+                    sink.flush(deadline_s=1.5)
             except Exception:
                 pass
+            finally:
+                if sink is not None:
+                    close = getattr(sink, "close", None)
+                    if callable(close):
+                        try:
+                            close()
+                        except Exception:
+                            pass
         else:
             try:
                 write_daemon_status(

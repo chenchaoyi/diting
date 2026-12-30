@@ -1345,3 +1345,190 @@ def test_homebrew_upgrade_restores_daemon_and_menubar_when_active(
     finally:
         os.close(fd)
     assert update._is_menubar_lock_held(state_root) is False
+
+
+# ---------------------------------------------------------------------------
+# Round 2 Clean-Room Convergence Guards
+# ---------------------------------------------------------------------------
+
+
+def test_daemon_shutdown_delivers_offline_desktop_status_to_relay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from diting import daemon
+    from diting.companion.crypto import open_envelope
+
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    comp_path = tmp_path / "diting-companion.json"
+    st = PairingState.generate("https://diting-relay.ccy.dev")
+    st.save(comp_path)
+    monkeypatch.setenv("DITING_COMPANION", "1")
+    monkeypatch.setenv("DITING_COMPANION_STATE", str(comp_path))
+    monkeypatch.setenv("DITING_STATE_DIR", str(state_root))
+
+    posted_payloads: list[dict[str, Any]] = []
+
+    def _spy_post(
+        self: RelayClient,
+        envelope: dict[str, Any],
+        *_args: Any,
+        **_kwargs: Any,
+    ) -> int:
+        posted_payloads.append(open_envelope(st.key_bytes(), envelope))
+        return 202
+
+    monkeypatch.setattr(RelayClient, "_post", _spy_post)
+    monkeypatch.setattr("diting._helper.find_helper", lambda: None)
+
+    asyncio.run(
+        daemon.run_daemon_async(
+            scene="office",
+            lan_active_probe=False,
+            lan_upnp_fetch=False,
+            duration_s=0.35,
+            root=state_root,
+            backend=_FakeWiFiBackend(),
+        )
+    )
+
+    desktop_statuses = [
+        p for p in posted_payloads if p.get("type") == "desktop_status"
+    ]
+    assert len(desktop_statuses) >= 2
+    assert desktop_statuses[0]["online"] is True
+    assert desktop_statuses[-1]["online"] is False
+    assert desktop_statuses[-1]["daemon_active"] is False
+
+
+def test_homebrew_caskroom_daemon_argv_resolves_stable_bin_and_start_daemon_heals_stale_plist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import plistlib
+    from diting import daemon
+
+    brew_prefix = tmp_path / "opt" / "homebrew"
+    cask_exe = (
+        brew_prefix
+        / "Caskroom"
+        / "diting"
+        / "3.1.1"
+        / "diting-3.1.1"
+        / "libexec"
+        / "diting"
+        / "diting"
+    )
+    cask_exe.parent.mkdir(parents=True)
+    cask_exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    cask_exe.chmod(0o755)
+    stable_bin = brew_prefix / "bin" / "diting"
+    stable_bin.parent.mkdir(parents=True)
+    stable_bin.symlink_to(cask_exe)
+
+    argv = daemon.build_daemon_argv(
+        scene="office",
+        frozen=True,
+        executable=str(cask_exe),
+    )
+    assert argv[0] == str(stable_bin)
+
+    # Now verify `start_daemon` heals a stale plist pointing to a deleted Caskroom version.
+    state_root = tmp_path / "state"
+    state_root.mkdir()
+    agents_dir = tmp_path / "LaunchAgents"
+    agents_dir.mkdir()
+    monkeypatch.setenv("DITING_LAUNCH_AGENTS_DIR", str(agents_dir))
+    plist_file = agents_dir / "dev.ccy.diting.daemon.plist"
+    stale_plist = {
+        "Label": daemon.DAEMON_LABEL,
+        "ProgramArguments": [
+            str(brew_prefix / "Caskroom" / "diting" / "3.0.0" / "diting"),
+            "daemon",
+            "run",
+            "--scene",
+            "office",
+        ],
+    }
+    plist_file.write_bytes(plistlib.dumps(stale_plist))
+
+    launchctl_calls: list[list[str]] = []
+
+    def _fake_launchctl(args: list[str]) -> tuple[int, str]:
+        launchctl_calls.append(list(args))
+        return (0, "")
+
+    monkeypatch.setattr(daemon, "_run_launchctl", _fake_launchctl)
+    monkeypatch.setattr(
+        daemon,
+        "is_daemon_running",
+        lambda *_a, **_kw: (len(launchctl_calls) >= 2, {"pid": 4242}),
+    )
+
+    res = daemon.start_daemon(root=state_root, use_launchctl=True, wait_s=0.5)
+    assert res["started"] is True
+    healed = plistlib.loads(plist_file.read_bytes())
+    assert "/Caskroom/diting/3.0.0/" not in healed["ProgramArguments"][0]
+    assert "--scene" in healed["ProgramArguments"]
+    assert "office" in healed["ProgramArguments"]
+
+
+def test_simultaneous_router_and_wan_outage_records_both_when_wan_recovers_first(
+    tmp_path: Path,
+) -> None:
+    mono = [100.0]
+    wall = [1_700_000_000.0]
+    store = OutageStore(tmp_path / "simul-outages.jsonl")
+    tracker = OutageTracker(
+        store=store,
+        loss_threshold=3,
+        monotonic=lambda: mono[0],
+        wall_clock=lambda: wall[0],
+    )
+    t0 = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
+    for step in range(4):
+        mono[0] += 1.0
+        wall[0] += 1.0
+        ts = t0 + timedelta(seconds=step)
+        tracker.observe_sample(target="wan", lost=True, ts=ts, target_ip="1.1.1.1")
+        tracker.observe_sample(
+            target="router", lost=True, ts=ts, target_ip="192.168.1.1"
+        )
+    assert set(tracker.active_targets) == {"router", "wan"}
+
+    # WAN recovery sample arrives 10ms BEFORE router recovery sample.
+    mono[0] += 1.0
+    wall[0] += 1.0
+    t_rec = t0 + timedelta(seconds=5)
+    rec_wan = tracker.observe_sample(
+        target="wan", lost=False, ts=t_rec, target_ip="1.1.1.1"
+    )
+    rec_rtr = tracker.observe_sample(
+        target="router",
+        lost=False,
+        ts=t_rec + timedelta(milliseconds=10),
+        target_ip="192.168.1.1",
+    )
+    assert rec_wan is not None and rec_wan.target == "wan"
+    assert rec_rtr is not None and rec_rtr.target == "router"
+
+
+def test_install_sh_detects_menubar_lock_and_helper_scan_errors_use_diting_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from diting import _helper
+
+    repo_root = Path(__file__).resolve().parent.parent
+    install_text = (repo_root / "install.sh").read_text(encoding="utf-8")
+    assert "MENUBAR_LOCK_PATH=" in install_text
+    assert "--setup|-AppleLanguages" in install_text
+
+    def _timeout_run(*_a: Any, **_kw: Any) -> Any:
+        raise subprocess.TimeoutExpired(cmd=["diting-app", "scan"], timeout=8.0)
+
+    monkeypatch.setattr(_helper, "_run_helper_subprocess", _timeout_run)
+    _res, _meta, err = _helper.scan_with_error("/fake/diting-app", timeout=8.0)
+    assert err is not None
+    assert "diting.app scan timed out" in err
+    assert "diting-tianer" not in err

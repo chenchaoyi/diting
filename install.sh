@@ -700,7 +700,23 @@ else
   # Record pre-update Menu Bar & daemon liveness so upgrades seamlessly restore
   # active background services instead of leaving `diting-app` / BLE dead.
   WAS_MENUBAR_RUNNING=0
-  if /usr/bin/pgrep -f '/diting-app([[:space:]]+--menubar)?$' >/dev/null 2>&1; then
+  MENUBAR_LOCK_PATH="${DITING_STATE_DIR:-$HOME/.diting}/menubar.lock"
+  if [ -f "$MENUBAR_LOCK_PATH" ] && /usr/bin/python3 -c '
+import fcntl, os, sys
+p = sys.argv[1]
+fd = os.open(p, os.O_RDONLY)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(0)
+else:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    sys.exit(1)
+finally:
+    os.close(fd)
+' "$MENUBAR_LOCK_PATH" >/dev/null 2>&1; then
+    WAS_MENUBAR_RUNNING=1
+  elif /usr/bin/pgrep -f '/diting-app([[:space:]]+(--menubar|--setup|-AppleLanguages).*)?$' >/dev/null 2>&1; then
     WAS_MENUBAR_RUNNING=1
   fi
   WAS_DAEMON_RUNNING=0

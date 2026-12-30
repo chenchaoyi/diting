@@ -374,17 +374,24 @@ class OutageTracker:
             return None
 
         # Successful reply resets loss streak and closes any active outage.
+        wan_was_in_outage = target == "wan" and (
+            "wan" in self._active
+            or self._consec_losses.get("wan", 0) >= self._loss_threshold
+        )
         self._consec_losses[target] = 0
         self._first_loss_ts.pop(target, None)
         if target == "wan":
             self._last_wan_ok_mono = now_mono
             self._last_wan_ok_ts = ts
-            # A live WAN reply proves gateway forwarding is healthy; discard any
-            # pending or CoPP-only router loss_burst state without billing an outage.
-            if "router" in self._active and self._active["router"].cause == "loss_burst":
-                self._active.pop("router", None)
-            self._consec_losses.pop("router", None)
-            self._first_loss_ts.pop("router", None)
+            # A live WAN reply while WAN itself was continuously healthy proves
+            # gateway forwarding is up (CoPP-only router ICMP drop). If WAN was
+            # ALSO in an active outage (simultaneous router + WAN failure),
+            # preserve router's active outage so its recovery records properly.
+            if not wan_was_in_outage:
+                if "router" in self._active and self._active["router"].cause == "loss_burst":
+                    self._active.pop("router", None)
+                self._consec_losses.pop("router", None)
+                self._first_loss_ts.pop("router", None)
         if target in self._active:
             return self._finish(target, ts)
         return None
