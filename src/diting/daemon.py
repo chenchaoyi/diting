@@ -423,7 +423,7 @@ def start_daemon(
     scene: str | None = None,
     root: Path | None = None,
     use_launchctl: bool = True,
-    wait_s: float = 5.0,
+    wait_s: float = 12.0,
 ) -> dict[str, Any]:
     """Start ``diting daemon`` via ``launchctl`` (if installed) or detached spawn."""
     base = Path(root) if root is not None else state_dir()

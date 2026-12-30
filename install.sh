@@ -768,7 +768,7 @@ else
     "${BIN_DIR}/diting" daemon restart >/dev/null 2>&1 || true
   fi
   if [ "${WAS_MENUBAR_RUNNING:-0}" -eq 1 ] && [ -d "${DST_BUNDLE}" ]; then
-    /usr/bin/open -g "${DST_BUNDLE}" >/dev/null 2>&1 || true
+    /usr/bin/open -g -n "${DST_BUNDLE}" >/dev/null 2>&1 || true
   fi
 fi
 
