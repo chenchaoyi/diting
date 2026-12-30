@@ -11,6 +11,25 @@ behaviours between releases.
 
 ## [Unreleased]
 
+## [3.2.0] — 2026-12-31
+
+Minor release. **Calibrated 7-day stability scoring & familiarity report pipeline, `< 50 ms` pre-import daemon lock & LaunchAgent self-healing, deadlock-free Menu Bar CLI runner & cancelable Checkup, high-precision camera discovery, and guaranteed shutdown telemetry delivery.**
+
+### Added
+
+- **Cancelable inline Menu Bar Checkup & lingering-device preview (`diting.app`).** Adds an inline `Cancel` / `xmark` abort control while a 4-plane checkup is running, renders up to 3 unconfirmed/suspicious `top_unconfirmed` devices directly inside the 7-day health card, and localizes checkup finding titles and evidence lines across EN and ZH.
+- **Instant `< 50 ms` daemon warm-up lock & Homebrew prefix auto-healing.** `diting daemon run` acquires `daemon.lock` and writes `"warming_up": True, "link_state": "warming_up"` before heavy framework imports, resolves stable Homebrew prefix symlinks (`/opt/homebrew/bin/diting`) instead of versioned `/Caskroom/` paths, auto-heals stale `ProgramArguments[0]` LaunchAgent plists on start, and restarts running Menu Bar instances automatically in `install.sh` via `menubar.lock`.
+
+### Changed
+
+- **Calibrated 5-part 7-day network health scoring.** `latency.py` uses bounded BSD `/sbin/ping -n -c 1 -i 0.1 -W 1000 -t 1` probes and filters `>1.25x` macOS scheduler-stall false timeouts via TCP fallback RTT; `outage_log.py` suppresses router CoPP ICMP false outages when WAN is healthy, resets across macOS sleep/wake with a `12s` wake grace window, and preserves simultaneous `router` + `wan` outage attribution; `weekly_report.py` scores duration-weighted rate-normalized availability (`A`–`F` grades) without overlapping `loss_burst` double-counting and reads the flat `FamiliarityStore` device schema directly.
+- **Sub-2s initial RTT telemetry, batched sequence `fsync`, and daemon JSONL fallback.** Emits the first `desktop_status` with populated gateway/WAN RTT within `< 2s`, batches `.seq` `fsync` once per `CompanionSink.flush()`, falls back to `~/.diting/daemon-events.jsonl` in `diting analyze` / `diting troubleshoot`, and loads the TUI `7-Day Health Report` (`w`) asynchronously off the event loop.
+
+### Fixed
+
+- **Menu Bar `.command` launcher, `>64 KiB` pipe deadlock, & PID-recycle safety.** Exports `DITING_LANG` on its own line prior to `exec` with `shellSingleQuote` (fixing `/bin/sh` `exec: DITING_LANG=...: not found`), drains `stdout` + `stderr` concurrently via `DispatchGroup` so large JSON outputs never block, checks non-blocking `flock(LOCK_EX | LOCK_NB)` on `daemon.lock`, and gives camera opt-in `45s` for first-time macOS Camera TCC authorization.
+- **Camera checkup precision & guaranteed shutdown delivery.** Wires `BonjourPoller` into `diting checkup` and remote `checkup.run`, excludes AirPlay/RAOP port-554 receivers and TP-Link Tapo smart plugs (`P100`/`P110` etc.) from camera findings, and flushes `online=False` `desktop_status` + `camera_session(phase="stopped")` audit events synchronously before closing `CompanionSink` while keeping non-camera TUI exit instant.
+
 ## [3.1.1] — 2026-12-30
 
 Patch release. **Instant Menu Bar Wi-Fi sync, inline 4-plane Security Checkup drawer, paired daemon deadlock & remote-camera thread-safety fixes, and native Swift `XCTest` Menu Bar harness.**
