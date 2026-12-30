@@ -1140,3 +1140,29 @@ class CompanionScreen(ModalScreen):
             return
         self._render_presence()
 
+
+class WeeklyReportScreen(ModalScreen):
+    """7-day network stability, fault attribution & newcomer dwell modal (`w`)."""
+
+    BINDINGS = [
+        Binding("escape,w,W,q", "app.pop_screen", t("Close")),
+    ]
+
+    DEFAULT_CSS = scrollable_modal_css("WeeklyReportScreen", "weekly", width=92)
+
+    def compose(self) -> ComposeResult:
+        from ..weekly_report import build_weekly_report, render_weekly_report_text
+
+        report = build_weekly_report(days=7.0)
+        body = Text(render_weekly_report_text(report), no_wrap=False)
+        footer = Text(t("w / Esc / q to close"), style="dim")
+        yield Vertical(
+            VerticalScroll(
+                Static(body, id="weekly-content"),
+                id="weekly-scroll",
+            ),
+            Static(footer, id="weekly-footer"),
+            id="weekly-box",
+        )
+
+

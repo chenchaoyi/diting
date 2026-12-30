@@ -571,6 +571,7 @@ async def run_daemon_async(
     from .event_log import EventLogger
     from .macos_backend import MacOSWiFiBackend
     from .network import load_inventory
+    from .weekly_report import WeeklySummaryCache
 
     base = Path(root) if root is not None else state_dir()
     lock_rec = acquire_daemon_lock(scene=scene, root=base)
@@ -579,9 +580,17 @@ async def run_daemon_async(
     pub_task: asyncio.Task[None] | None = None
     hostname = socket.gethostname()
     status_throttle = DesktopStatusThrottle(steady_interval_s=TELEMETRY_INTERVAL_S)
+    weekly_cache = WeeklySummaryCache(ttl_s=60.0)
 
     def _write_live_status(*, running_flag: bool) -> dict[str, Any]:
         snap = engine.snapshot_status() if engine is not None else {}
+        weekly_summary: dict[str, Any] | None = None
+        try:
+            weekly_summary = weekly_cache.get(
+                logs_dirs=[daemon_logs_dir(base)],
+            )
+        except Exception:  # noqa: BLE001 — fail-soft
+            weekly_summary = None
         doc: dict[str, Any] = {
             "running": running_flag,
             "pid": lock_rec["pid"] if running_flag else None,
@@ -592,6 +601,8 @@ async def run_daemon_async(
             "scene": scene,
             **snap,
         }
+        if weekly_summary is not None:
+            doc["weekly_summary"] = weekly_summary
         write_daemon_status(doc, root=base)
         return doc
 
@@ -654,6 +665,7 @@ async def run_daemon_async(
                             hostname=hostname,
                             daemon_active=True,
                             recent_outages=doc.get("recent_outages"),
+                            weekly_summary=doc.get("weekly_summary"),
                         )
                         if status_throttle.should_emit(payload):
                             sink.offer_silent(payload)
@@ -705,6 +717,7 @@ async def run_daemon_async(
                         hostname=hostname,
                         daemon_active=False,
                         recent_outages=doc.get("recent_outages"),
+                        weekly_summary=doc.get("weekly_summary"),
                     )
                     sink.offer_silent(offline_payload)
                     _nudge_flush(sink)

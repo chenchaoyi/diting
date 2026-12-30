@@ -97,6 +97,23 @@ mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/libexec" "$STAGE_DIR/share"
 # _internal/ resolution still works.
 cp -R dist/diting "$STAGE_DIR/libexec/diting"
 
+# When a Developer ID Application identity is available (Direction A),
+# sign all Mach-O binaries inside libexec/diting/ inside-out with
+# Hardened Runtime + PyInstaller entitlements so Gatekeeper & notarization
+# accept the frozen CLI alongside `share/diting.app`.
+SIGN_ID="$(python3 "$REPO_ROOT/scripts/resolve_sign_id.py")"
+if [ -n "$SIGN_ID" ]; then
+  echo "==> signing frozen PyInstaller binaries ($SIGN_ID)"
+  PY_ENT="$REPO_ROOT/scripts/pyinstaller.entitlements"
+  while IFS= read -r -d '' f; do
+    if file -b "$f" | grep -q "Mach-O"; then
+      codesign --force --options runtime --entitlements "$PY_ENT" --timestamp --sign "$SIGN_ID" "$f"
+    fi
+  done < <(find "$STAGE_DIR/libexec/diting/_internal" -type f -print0)
+  codesign --force --options runtime --entitlements "$PY_ENT" --timestamp --sign "$SIGN_ID" "$STAGE_DIR/libexec/diting/diting"
+  codesign --verify --strict "$STAGE_DIR/libexec/diting/diting"
+fi
+
 # Symlink the user-visible entry. Relative target so the tarball
 # extracts cleanly into any prefix (the symlink doesn't bake in
 # /tmp/staging/...).

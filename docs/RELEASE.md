@@ -25,7 +25,7 @@ for x86_64. See the `build` job in `.github/workflows/release.yml`
 for the full sequence.
 
 Each tarball contains a PyInstaller-frozen `diting` binary plus a
-copy of the universal2 Swift helper bundle (`diting-tianer.app`).
+copy of the universal2 Swift Menu Bar & helper bundle (`diting.app`).
 Layout:
 
 ```
@@ -34,8 +34,30 @@ diting-X.Y.Z/
 ├── libexec/diting/        # PyInstaller --onedir output
 │   ├── diting
 │   └── _internal/
-└── share/diting-tianer.app/
+└── share/diting.app/
 ```
+
+## Developer ID signing & Apple notarization
+
+Local builds outside `CI` auto-detect an installed
+`"Developer ID Application: ..."` identity via
+`scripts/resolve_sign_id.py` and sign `diting.app` (with
+`helper/diting.entitlements`) and frozen PyInstaller binaries (with
+`scripts/pyinstaller.entitlements`) under Hardened Runtime (`--options
+runtime --timestamp`). Signing with a stable Developer ID Team identity
+anchors macOS TCC grants (Location Services, Bluetooth, Camera,
+Notifications) to the Team Designated Requirement so upgrades preserve
+permissions without re-prompting. Pass `DITING_ALLOW_ADHOC=1` or
+`DITING_CODESIGN_IDENTITY=-` to force ad-hoc signing.
+
+For GitHub Actions tagged releases, configure five repository secrets to
+enable automatic Developer ID signing, Apple `notarytool` submission,
+and `stapler` ticket stapling:
+`MACOS_CERT_P12` (base64 `.p12`), `MACOS_CERT_PASSWORD`,
+`MACOS_NOTARY_KEY_P8` (base64 App Store Connect `.p8`),
+`MACOS_NOTARY_KEY_ID`, and `MACOS_NOTARY_ISSUER`. Locally, set
+`DITING_NOTARY_PROFILE` (or `DITING_NOTARY_KEY` / `_KEY_ID` / `_ISSUER`)
+before running `helper/build.sh` or `scripts/package_release.sh`.
 
 ## Cutting a release
 
