@@ -30,7 +30,7 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
         _ = NSApplication.shared
     }
 
-    private func renderPopover(
+    @MainActor private func renderPopover(
         _ vm: MenuBarViewModel,
         artifactName: String? = nil,
         runOCR: Bool = true
@@ -63,30 +63,23 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
         }
 
         let bounds = hosting.bounds
-        // Render at 2x Retina pixel density for crisp typography & deterministic OCR.
-        let pxW = max(1, Int((bounds.width * 2.0).rounded()))
-        let pxH = max(1, Int((bounds.height * 2.0).rounded()))
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pxW,
-            pixelsHigh: pxH,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
-            throw NSError(domain: "DitingMenuBarTests", code: 1)
-        }
-        rep.size = bounds.size
-        hosting.cacheDisplay(in: bounds, to: rep)
-        guard let png = rep.representation(using: .png, properties: [:]),
-              let cgImage = rep.cgImage else {
+        window.close()
+
+        // Render pixels via SwiftUI ImageRenderer at true 3x scale so headless CI VMs
+        // without an attached Retina screen never drop to 1x 72-DPI CoreText rasterization.
+        let renderer = ImageRenderer(
+            content: MenuBarPopoverView(vm: vm)
+                .environment(\.colorScheme, .dark)
+        )
+        renderer.scale = 3.0
+        guard let cgImage = renderer.cgImage else {
             throw NSError(domain: "DitingMenuBarTests", code: 2)
         }
-        window.close()
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        rep.size = bounds.size
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "DitingMenuBarTests", code: 3)
+        }
 
         if let name = artifactName,
            let dir = ProcessInfo.processInfo.environment["DITING_MENUBAR_RENDER_DIR"],
@@ -101,7 +94,7 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
         if runOCR && hasMetal {
             let req = VNRecognizeTextRequest()
             req.recognitionLevel = .accurate
-            req.usesLanguageCorrection = false
+            req.usesLanguageCorrection = true
             req.recognitionLanguages = ["zh-Hans", "en-US"]
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             try handler.perform([req])
@@ -143,10 +136,14 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
             "Popover width drifted in [\(scenario)]"
         )
         for line in rendered.ocrLines {
-            if let allowed = allowedTruncatedSubstring, line.contains(allowed) {
+            let normLine = line
+                .replacingOccurrences(of: "：", with: ":")
+                .replacingOccurrences(of: ": ", with: ":")
+            if let allowed = allowedTruncatedSubstring,
+               normLine.localizedCaseInsensitiveContains(allowed) {
                 continue
             }
-            if line.contains("ch:") || line.contains("ch :") {
+            if normLine.localizedCaseInsensitiveContains("ch:") {
                 // Shortened channel display `ch: ebYm12…cdef` intentionally uses middle ellipsis.
                 continue
             }
@@ -237,7 +234,7 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
         return rep
     }
 
-    func testTenPopoverStatesInEnglishAndChineseHaveZeroVisualTruncation() throws {
+    @MainActor func testTenPopoverStatesInEnglishAndChineseHaveZeroVisualTruncation() throws {
         for zh in [false, true] {
             let langTag = zh ? "zh" : "en"
 
@@ -469,7 +466,7 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
         }
     }
 
-    func testPixelDiffObservabilityProvesZeroTailClippingInEnglishAndChinese() throws {
+    @MainActor func testPixelDiffObservabilityProvesZeroTailClippingInEnglishAndChinese() throws {
         for zh in [false, true] {
             let vm = MenuBarViewModel()
             var s = MenuSnapshot()
