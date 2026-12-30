@@ -23,7 +23,7 @@ Minor release. **Calibrated 7-day stability scoring & familiarity report pipelin
 ### Changed
 
 - **Calibrated 5-part 7-day network health scoring.** `latency.py` uses bounded BSD `/sbin/ping -n -c 1 -i 0.1 -W 1000 -t 1` probes and filters `>1.25x` macOS scheduler-stall false timeouts via TCP fallback RTT; `outage_log.py` suppresses router CoPP ICMP false outages when WAN is healthy, resets across macOS sleep/wake with a `12s` wake grace window, and preserves simultaneous `router` + `wan` outage attribution; `weekly_report.py` scores duration-weighted rate-normalized availability (`A`–`F` grades) without overlapping `loss_burst` double-counting and reads the flat `FamiliarityStore` device schema directly.
-- **Sub-2s initial RTT telemetry, batched sequence `fsync`, and daemon JSONL fallback.** Emits the first `desktop_status` with populated gateway/WAN RTT within `< 2s`, batches `.seq` `fsync` once per `CompanionSink.flush()`, falls back to `~/.diting/daemon-events.jsonl` in `diting analyze` / `diting troubleshoot`, and loads the TUI `7-Day Health Report` (`w`) asynchronously off the event loop.
+- **Sub-2s initial RTT telemetry, standalone TUI RTT parity, batched sequence `fsync`, and daemon JSONL fallback.** Emits the first `desktop_status` with populated gateway/WAN RTT within `< 2s` (and fixes standalone TUI `desktop_status` `LatencyAggregate.rtt_ms` forwarding), batches `.seq` `fsync` once per `CompanionSink.flush()`, falls back to `~/.diting/daemon-events.jsonl` in `diting analyze` / `diting troubleshoot`, loads the TUI `7-Day Health Report` (`w`) asynchronously off the event loop, and builds notarized universal2 releases on `macos-15`.
 
 ### Fixed
 

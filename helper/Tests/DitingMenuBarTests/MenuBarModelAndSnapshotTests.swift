@@ -398,6 +398,11 @@ final class MenuBarModelAndSnapshotTests: XCTestCase {
         XCTAssertEqual(localizeCheckupTitle("(hidden SSID)", zh: true), "<隐藏 SSID>")
         XCTAssertEqual(localizeCheckupTitle("Router / Gateway", zh: true), "路由器 / 网关")
         XCTAssertEqual(localizeCheckupTitle("Unknown tracker", zh: true), "未知追踪器")
+        XCTAssertEqual(localizeCheckupTitle("Apple AirTag / Find My", zh: true), "Apple AirTag / 查找配件")
+        XCTAssertEqual(localizeCheckupTitle("Apple Find My tracker", zh: true), "Apple 查找追踪器")
+        XCTAssertEqual(localizeCheckupTitle("Google Find My tracker", zh: true), "Google 查找设备追踪器")
+        XCTAssertEqual(localizeCheckupTitle("Tile Tracker", zh: true), "Tile 防丢器")
+        XCTAssertEqual(localizeCheckupTitle("Chipolo Tracker", zh: true), "Chipolo 防丢器")
         XCTAssertEqual(localizeCheckupTitle("(hidden SSID)", zh: false), "(hidden SSID)")
     }
 }

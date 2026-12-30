@@ -22,7 +22,7 @@
 ### 变更
 
 - **五维校准 7 天网络健康评分模型。** `latency.py` 采用有界 `/sbin/ping -n -c 1 -i 0.1 -W 1000 -t 1` 探针并结合 TCP 回退 RTT 过滤 `>1.25x` 调度抖动假超时；`outage_log.py` 在外网正常时抑制路由器 CoPP 限速假断网、支持休眠唤醒重置与 `12s` 唤醒宽限期并修复 `router` + `wan` 并发断网归因；`weekly_report.py` 采用按时长与观测跨度归一化的扣分模型（`A`–`F` 等级，消除重叠 `loss_burst` 重复扣分）并直接兼容扁平 `FamiliarityStore` 设备记录。
-- **首包 `< 2s` RTT 同步、批量序号落盘与守护进程日志回退。** 守护进程就绪后 `< 2s` 即推送含网关/外网 RTT 的 `desktop_status`，`CompanionSink.flush()` 按批合并 `.seq` `fsync`，`diting analyze` / `diting troubleshoot` 自动回退读取 `~/.diting/daemon-events.jsonl`，TUI `7 天健康周报`（`w`）改为后台异步加载。
+- **首包 `< 2s` RTT 同步、独立 TUI RTT 透传、批量序号落盘与守护进程日志回退。** 守护进程就绪后 `< 2s` 即推送含网关/外网 RTT 的 `desktop_status`（并修复独立 TUI 模式下 `LatencyAggregate.rtt_ms` 透传），`CompanionSink.flush()` 按批合并 `.seq` `fsync`，`diting analyze` / `diting troubleshoot` 自动回退读取 `~/.diting/daemon-events.jsonl`，TUI `7 天健康周报`（`w`）改为后台异步加载，公证构建流水线迁移至 `macos-15`。
 
 ### 修复
 

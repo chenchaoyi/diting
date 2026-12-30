@@ -236,19 +236,22 @@ struct CheckupFindingItem: Equatable, Identifiable {
 func localizeCheckupTitle(_ raw: String, zh: Bool) -> String {
     guard zh else { return raw }
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    switch s {
-    case "(hidden SSID)": return "<隐藏 SSID>"
-    case "Router / Gateway": return "路由器 / 网关"
-    case "LAN Host": return "局域网主机"
-    case "BLE Tracker": return "蓝牙追踪器"
-    case "Unknown tracker": return "未知追踪器"
-    case "Apple AirTag / Find My accessory": return "Apple AirTag / 查找配件"
-    case "Samsung SmartTag": return "Samsung SmartTag 防丢器"
-    case "Tile tracker": return "Tile 防丢器"
-    case "Google Find My Device tracker": return "Google 查找设备追踪器"
-    case "Chipolo tracker": return "Chipolo 防丢器"
-    case "PebbleBee tracker": return "PebbleBee 防丢器"
-    case "Eufy SmartTrack": return "Eufy 防丢器"
+    switch s.lowercased() {
+    case "(hidden ssid)", "hidden ssid": return "<隐藏 SSID>"
+    case "router / gateway": return "路由器 / 网关"
+    case "lan host": return "局域网主机"
+    case "ble tracker": return "蓝牙追踪器"
+    case "unknown tracker": return "未知追踪器"
+    case "apple airtag / find my", "apple airtag / find my accessory":
+        return "Apple AirTag / 查找配件"
+    case "apple find my tracker": return "Apple 查找追踪器"
+    case "samsung smarttag": return "Samsung SmartTag 防丢器"
+    case "tile tracker": return "Tile 防丢器"
+    case "google find my tracker", "google find my device tracker":
+        return "Google 查找设备追踪器"
+    case "chipolo tracker": return "Chipolo 防丢器"
+    case "pebblebee tracker": return "PebbleBee 防丢器"
+    case "eufy smarttrack": return "Eufy 防丢器"
     default: return raw
     }
 }

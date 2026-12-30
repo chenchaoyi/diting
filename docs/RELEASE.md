@@ -13,13 +13,13 @@ Pushing a git tag `vX.Y.Z` triggers `.github/workflows/release.yml`, producing:
 
 | Asset / Channel | Built / updated by | Consumed by |
 |---|---|---|
-| `diting-X.Y.Z-darwin-arm64.tar.gz` | `macos-14` runner (native arm64 + notarized universal2 `diting.app`) | `install.sh` & Homebrew Cask on Apple Silicon |
-| `diting-X.Y.Z-darwin-x86_64.tar.gz` | `macos-14` runner under Rosetta 2 (`arch -x86_64` + same universal2 `diting.app`) | `install.sh` & Homebrew Cask on Intel Macs |
+| `diting-X.Y.Z-darwin-arm64.tar.gz` | `macos-15` runner (native arm64 + notarized universal2 `diting.app`) | `install.sh` & Homebrew Cask on Apple Silicon |
+| `diting-X.Y.Z-darwin-x86_64.tar.gz` | `macos-15` runner under Rosetta 2 (`arch -x86_64` + same universal2 `diting.app`) | `install.sh` & Homebrew Cask on Intel Macs |
 | `SHASUMS256.txt` (+ `.sha256` sidecars) | `release.yml` atomic checksum step | `install.sh` SHA-256 verification & Homebrew Cask rendering |
 | `chenchaoyi/homebrew-tap` (`Casks/diting.rb`) | `scripts/render_homebrew_cask.py` + `HOMEBREW_TAP_TOKEN` step in `release.yml` | `brew install --cask chenchaoyi/tap/diting` & `diting update` |
 | `https://ccy.dev/diting/install` & `https://ccy.pub/diting/install` | Provenance-pinned `install.sh` hosted on `ccy.dev` (Cloudflare) & `ccy.pub` (mainland China edge) | One-line `curl -fsSL ... \| bash` installs and standalone `diting update` |
 
-Both architectures build inside one `macos-14` job so the universal2 `diting.app` bundle is compiled, Developer-ID-signed, Apple-notarized, and stapled **once**, guaranteeing identical bundle signatures across arm64 and x86_64 tarballs:
+Both architectures build inside one `macos-15` job so the universal2 `diting.app` bundle is compiled, Developer-ID-signed, Apple-notarized, and stapled **once**, guaranteeing identical bundle signatures across arm64 and x86_64 tarballs:
 
 ```
 diting-X.Y.Z/
