@@ -581,12 +581,21 @@ private func isEnterpriseOnly(_ net: CWNetwork) -> Bool {
 /// The caller (the associate worker) drops the password into
 /// `CWInterface.associate(toNetwork:password:error:)` on hit and
 /// falls through to the AppKit sheet on miss / denied / err.
-private let kDitingKeychainService = "com.chenchaoyi.diting.tianer"
+private let kDitingKeychainService = "dev.ccy.diting.desktop"
+private let kLegacyDitingKeychainService = "com.chenchaoyi.diting.tianer"
 
 private func attemptKeychainRead(ssid: String) -> (password: String?, variant: String) {
     let prompt = keychainReadPrompt(ssid: ssid)
-    return readSecGenericPassword(
+    let primary = readSecGenericPassword(
         service: kDitingKeychainService,
+        account: ssid,
+        prompt: prompt
+    )
+    if primary.variant != "miss" {
+        return primary
+    }
+    return readSecGenericPassword(
+        service: kLegacyDitingKeychainService,
         account: ssid,
         prompt: prompt
     )

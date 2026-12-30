@@ -112,7 +112,7 @@ jobs:
           DITING_HELPER_UNIVERSAL: "1"
         run: |
           ( cd helper && ./build.sh )
-          HELPER_BIN="helper/diting-tianer.app/Contents/MacOS/diting-tianer"
+          HELPER_BIN="helper/diting.app/Contents/MacOS/diting-app"
           lipo -info "$HELPER_BIN"
           lipo -info "$HELPER_BIN" | grep -q "arm64"
           lipo -info "$HELPER_BIN" | grep -q "x86_64"

@@ -409,9 +409,12 @@ class DitingApp(App):
         self._lan_snapshot_throttle = None
         from ..outage_log import OutageStore, OutageTracker
         self._outage_tracker = OutageTracker(OutageStore())
+        from ..daemon import is_daemon_running
+        self._daemon_active, _ = is_daemon_running()
         try:
-            from ..companion import runtime as _companion_runtime
-            self._companion_sink = _companion_runtime.build_sink()
+            if not self._daemon_active:
+                from ..companion import runtime as _companion_runtime
+                self._companion_sink = _companion_runtime.build_sink()
         except Exception:
             self._companion_sink = None
         if self._companion_sink is not None:
@@ -761,13 +764,19 @@ class DitingApp(App):
     def _reload_companion(self) -> None:
         """Rebuild the companion sink from the current pairing state and
         (re)attach the logger observer — so pairing / unpairing from the
-        in-TUI modal takes effect live, without a restart."""
+        in-TUI modal takes effect live, without a restart. Re-checks
+        `is_daemon_running()` so an active background daemon always keeps
+        ownership of companion sync."""
+        from ..daemon import is_daemon_running
+
+        self._daemon_active, _ = is_daemon_running()
         sink = None
-        try:
-            from ..companion import runtime as _companion_runtime
-            sink = _companion_runtime.build_sink()
-        except Exception:
-            sink = None
+        if not self._daemon_active:
+            try:
+                from ..companion import runtime as _companion_runtime
+                sink = _companion_runtime.build_sink()
+            except Exception:
+                sink = None
         self._apply_companion_sink(sink)
 
     def _apply_companion_sink(self, sink) -> None:
@@ -2812,9 +2821,10 @@ class DitingApp(App):
         # with the subtitle to stay visible after a refresh.
         scene_name = getattr(self, "_scene", "home")
         bits.append(t("[{scene}]", scene=t(scene_name)))
-        # Companion status — only when paired, so the default (unpaired)
-        # subtitle is unchanged.
-        if getattr(self, "_companion_sink", None) is not None:
+        # Companion / daemon status.
+        if getattr(self, "_daemon_active", False):
+            bits.append(t("daemon: active"))
+        elif getattr(self, "_companion_sink", None) is not None:
             from ..companion import runtime as _companion_runtime
             bits.append(_companion_runtime.subtitle_chip(self._companion_sink))
         if self._paused:

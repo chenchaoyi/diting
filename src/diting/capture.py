@@ -105,6 +105,12 @@ class CaptureEngine:
         self._insight_engine: InsightEngine | None = None
         self._threat_engine: ThreatEngine | None = None
         self._latest_ble: list = []
+        self._latest_lan_hosts: list = []
+        self._latest_lan_subnet: str | None = None
+        self._latest_gw_rtt_ms: float | None = None
+        self._latest_wan_rtt_ms: float | None = None
+        self._latest_wan_loss_pct: float | None = None
+        self._outage_tracker = None
         self._companion_sink = None
         self._companion_runtime = None
         self._flush_task: asyncio.Task | None = None
@@ -142,6 +148,56 @@ class CaptureEngine:
     def active_sensors(self) -> dict[str, bool]:
         """The sensors that will actually run (post availability checks)."""
         return dict(self._active)
+
+    def _active_lan_subnet(self) -> str | None:
+        if self._latest_lan_subnet:
+            return self._latest_lan_subnet
+        if self._latest_connection is not None and self._latest_connection.router_ip:
+            return self._latest_connection.router_ip
+        return None
+
+    def _trigger_lan_refresh(self) -> None:
+        if self._lan is not None and callable(getattr(self._lan, "force_now", None)):
+            self._lan.force_now()
+
+    def snapshot_status(self) -> dict[str, object]:
+        """Return a JSON-serializable live status snapshot for ``daemon-status.json``."""
+        conn = self._latest_connection
+        sink = self._companion_sink
+        paired = bool(sink is not None and not sink.is_unpaired())
+        outages = (
+            len(self._outage_tracker.session_records)
+            if self._outage_tracker is not None
+            else 0
+        )
+        return {
+            "link_state": "associated" if (conn and conn.ssid) else "disassociated",
+            "ssid": conn.ssid if conn else None,
+            "bssid": conn.bssid if conn else None,
+            "rssi_dbm": conn.rssi_dbm if conn else None,
+            "gateway_ip": conn.router_ip if conn else None,
+            "gateway_rtt_ms": (
+                round(self._latest_gw_rtt_ms, 2)
+                if self._latest_gw_rtt_ms is not None
+                else None
+            ),
+            "wan_rtt_ms": (
+                round(self._latest_wan_rtt_ms, 2)
+                if self._latest_wan_rtt_ms is not None
+                else None
+            ),
+            "wan_loss_pct": (
+                round(self._latest_wan_loss_pct, 1)
+                if self._latest_wan_loss_pct is not None
+                else None
+            ),
+            "lan_count": len(self._latest_lan_hosts),
+            "ble_count": len(self._latest_ble),
+            "recent_outages": outages,
+            "companion_paired": paired,
+            "camera_enabled": bool(sink.camera_enabled) if paired and sink else False,
+            "sensors": dict(self._active),
+        }
 
     def _note(self, message: str) -> None:
         # Status / degradation notes go to stderr so stdout stays pure JSONL.
@@ -195,12 +251,13 @@ class CaptureEngine:
         except Exception:
             self._familiarity = None
 
-        # Live insight + threat engines — mirrors the TUI observer wiring so
-        # headless capture produces the same synthesized insights and alerts.
+        # Live insight + threat + outage engines.
         self._insight_engine = InsightEngine()
         self._logger.add_observer(self._insight_engine.observe)
         self._threat_engine = ThreatEngine()
         self._logger.add_observer(self._threat_engine.observe)
+        from .outage_log import OutageStore, OutageTracker
+        self._outage_tracker = OutageTracker(OutageStore())
 
         # `ble` requested but unavailable → tell the user once.
         if ("ble" in self._sensors) and not self._active["ble"]:
@@ -301,9 +358,12 @@ class CaptureEngine:
                 self._companion_runtime.flush_loop(self._companion_sink),
                 name="cap-companion-flush",
             )
-            # Remote-camera & mobile feedback command loop.
+            # Remote-camera & mobile v4 control/feedback command loop.
             on_feedback = self._companion_runtime.make_feedback_handler(
-                self._familiarity
+                self._familiarity,
+                sink=self._companion_sink,
+                active_subnet_provider=self._active_lan_subnet,
+                on_lan_refresh=self._trigger_lan_refresh,
             )
             self._command_poll_task = asyncio.create_task(
                 self._companion_runtime.command_poll_loop(
@@ -468,6 +528,13 @@ class CaptureEngine:
                     if isinstance(event, ConnectionUpdate):
                         conn = event.connection
                         self._latest_connection = conn
+                        if self._outage_tracker is not None:
+                            self._outage_tracker.observe_link_state(
+                                state="associated" if (conn and conn.ssid) else "disassociated",
+                                ts=now,
+                                ssid=conn.ssid if conn else None,
+                                gateway_ip=conn.router_ip if conn else None,
+                            )
                         self._logger.emit_connection_update(
                             conn, now=now,
                             vendor=lookup_ap_vendor(conn.bssid if conn else None),
@@ -587,6 +654,20 @@ class CaptureEngine:
                             current_ssid = live.ssid
                         if live.bssid is not None:
                             current_bssid = live.bssid
+                    gw_agg = poller.aggregate("router")
+                    wan_agg = poller.aggregate("wan")
+                    self._latest_gw_rtt_ms = gw_agg.rtt_ms if gw_agg else None
+                    self._latest_wan_rtt_ms = wan_agg.rtt_ms if wan_agg else None
+                    self._latest_wan_loss_pct = wan_agg.loss_pct if wan_agg else None
+                    if self._outage_tracker is not None:
+                        self._outage_tracker.observe_sample(
+                            target=sample.target,
+                            lost=sample.lost,
+                            ts=sample.ts,
+                            target_ip=sample.target_ip,
+                            ssid=current_ssid,
+                            gateway_ip=current_gw,
+                        )
                     history = list(poller._history.get(sample.target, ()))
                     if not history:
                         continue
@@ -688,6 +769,8 @@ class CaptureEngine:
         lan_throttle = LanSnapshotThrottle()
         try:
             async for update in poller.events():
+                self._latest_lan_hosts = list(update.hosts or ())
+                self._latest_lan_subnet = update.subnet
                 for t_ev in poller.drain_transitions():
                     if isinstance(t_ev, LANHostSeenEvent):
                         self._logger.emit_lan_host_seen(t_ev)
@@ -704,6 +787,7 @@ class CaptureEngine:
                             subnet=update.subnet,
                             gateway_ip=conn.router_ip if conn else None,
                             ssid=conn.ssid if conn else None,
+                            familiarity=self._familiarity,
                         ),
                     )
         except (asyncio.CancelledError, GeneratorExit):

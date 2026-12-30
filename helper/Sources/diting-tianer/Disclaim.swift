@@ -158,13 +158,13 @@ func detectHelperLang() -> HelperLang {
 
 struct HelperStrings {
     let lang: HelperLang
-    var title: String        { lang == .zh ? "diting 天耳" : "diting tianer" }
+    var title: String        { lang == .zh ? "谛听 · 权限设置" : "diting · Permissions" }
     var intro: String {
         switch lang {
         case .zh:
-            return "这个辅助 .app 让 diting（Python TUI）能够读取附近 Wi-Fi 的 SSID / BSSID，并扫描附近 BLE 设备 —— 否则 macOS 的「定位服务」和「蓝牙」权限会拦下 Python 进程。下面的弹窗点 Allow 各一次（只用一次），授权完毕关闭此窗口即可。"
+            return "diting.app 统一提供菜单栏控制与底层传感器权限，使 diting（菜单栏、守护进程与 TUI）能够读取附近 Wi-Fi 的 SSID / BSSID 并扫描 BLE 设备。请在下方系统弹窗中依次点击 Allow（仅需授权一次）。"
         case .en:
-            return "This helper exists so diting (the Python TUI) can read nearby Wi-Fi network names / BSSIDs and scan for nearby BLE devices without being blocked by macOS Location Services or Bluetooth permissions. Grant the prompts below — a one-time action — and you can close this window."
+            return "diting.app hosts the macOS menu bar control center and sensor permissions so diting (Menu Bar, daemon, and TUI) can read nearby Wi-Fi SSIDs / BSSIDs and scan nearby BLE devices. Click Allow on each system prompt below — a one-time setup."
         }
     }
     var requestingStatus: String { lang == .zh ? "正在请求权限…" : "Requesting permissions..." }
@@ -191,8 +191,8 @@ struct HelperStrings {
     func locationRestricted() -> String { lang == .zh ? "定位服务：被系统策略限制。" : "Location: restricted by a system policy." }
     func locationDenied() -> String {
         lang == .zh
-            ? "定位服务：被拒绝。请到 系统设置 → 隐私与安全性 → 定位服务 → diting-tianer 启用。"
-            : "Location: denied. Enable it in System Settings → Privacy & Security → Location Services → diting-tianer."
+            ? "定位服务：被拒绝。请到 系统设置 → 隐私与安全性 → 定位服务 → 谛听 启用。"
+            : "Location: denied. Enable it in System Settings → Privacy & Security → Location Services → diting."
     }
     func locationGranted() -> String { lang == .zh ? "定位服务：已授权。" : "Location: granted." }
     func locationUnknown(_ raw: Int) -> String { lang == .zh ? "定位服务：未知状态 \(raw)。" : "Location: unknown state \(raw)." }
@@ -202,8 +202,8 @@ struct HelperStrings {
     func bluetoothUnsupported() -> String { lang == .zh ? "蓝牙：本机硬件不支持。" : "Bluetooth: unsupported on this hardware." }
     func bluetoothUnauthorized() -> String {
         lang == .zh
-            ? "蓝牙：被拒绝。请到 系统设置 → 隐私与安全性 → 蓝牙 → diting-tianer 启用。"
-            : "Bluetooth: denied. Enable it in System Settings → Privacy & Security → Bluetooth → diting-tianer."
+            ? "蓝牙：被拒绝。请到 系统设置 → 隐私与安全性 → 蓝牙 → 谛听 启用。"
+            : "Bluetooth: denied. Enable it in System Settings → Privacy & Security → Bluetooth → diting."
     }
     func bluetoothOff() -> String { lang == .zh ? "蓝牙：已关闭。请在控制中心打开蓝牙。" : "Bluetooth: turned off. Toggle it on in Control Center." }
     func bluetoothGranted() -> String { lang == .zh ? "蓝牙：已授权。" : "Bluetooth: granted." }
@@ -213,8 +213,8 @@ struct HelperStrings {
     func notificationsGranted() -> String { lang == .zh ? "通知：已授权。" : "Notifications: granted." }
     func notificationsDenied() -> String {
         lang == .zh
-            ? "通知：被拒绝。可到 系统设置 → 通知 → diting · 天耳 重新开启。"
-            : "Notifications: denied. Re-enable in System Settings → Notifications → diting · tianer."
+            ? "通知：被拒绝。可到 系统设置 → 通知 → 谛听 重新开启。"
+            : "Notifications: denied. Re-enable in System Settings → Notifications → diting."
     }
     // Step markers
     var pendingMarker: String   { "→ " }

@@ -42,6 +42,7 @@ _SUBMODULE_NAMES = (
     "checkup_cmd",
     "outages_cmd",
     "companion_cmd",
+    "daemon_cmd",
     "capture_cmd",
     "setup_cmd",
     "main",
@@ -83,6 +84,8 @@ _ATTR_TO_SUBMODULE: dict[str, str] = {
     "_companion_status": "companion_cmd",
     "_companion_unpair": "companion_cmd",
     "_run_companion": "companion_cmd",
+    # daemon_cmd
+    "_run_daemon_cmd": "daemon_cmd",
     # main
     "_COMMAND_HANDLERS": "main",
     "_dispatch": "main",

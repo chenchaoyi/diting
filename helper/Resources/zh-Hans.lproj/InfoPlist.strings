@@ -10,8 +10,8 @@
  * 谛听 (diting) is the family name, 天耳 (tianer) is the helper.
  */
 
-"CFBundleDisplayName" = "谛听 · 天耳";
-"CFBundleName" = "谛听 · 天耳";
+"CFBundleDisplayName" = "谛听";
+"CFBundleName" = "谛听";
 
 "NSLocationUsageDescription" = "diting 读取附近 Wi-Fi 网络的 SSID 和 BSSID，用于识别 AP 与漫游事件。位置数据不会离开你的电脑。";
 "NSLocationWhenInUseUsageDescription" = "diting 读取附近 Wi-Fi 网络的 SSID 和 BSSID，用于识别 AP 与漫游事件。位置数据不会离开你的电脑。";

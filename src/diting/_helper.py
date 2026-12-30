@@ -68,33 +68,24 @@ _SECURITY = {
 
 
 def find_helper() -> str | None:
-    """Return the path to a runnable diting-tianer binary, or None."""
+    """Return the path to a runnable diting.app (or legacy diting-tianer) binary."""
     override = os.environ.get("DITING_HELPER")
     if override:
         return _resolve(Path(override).expanduser())
+    repo_helper_dir = Path(__file__).resolve().parents[2] / "helper"
+    app_support_dir = Path("~/Library/Application Support/diting").expanduser()
+    user_apps_dir = Path("~/Applications").expanduser()
+    # At every tier, prefer the unified `diting.app` bundle before falling back
+    # to legacy `diting-tianer.app` installations.
     candidates = [
-        # In-place developer build inside this repo — the recommended
-        # install location since 0.7.0. ``diting`` is typically
-        # installed editable so __file__ traces back to the source
-        # tree; ``build.sh`` produces the bundle here, the user grants
-        # once with ``open helper/diting-tianer.app``, and we pick
-        # it up automatically. Listed first so an old leftover bundle
-        # in /Applications cannot shadow a freshly-rebuilt local one,
-        # and so a contributor with both a repo checkout and the
-        # one-line installer's drop in Application Support always
-        # picks up the local rebuild.
-        Path(__file__).resolve().parents[2] / "helper" / "diting-tianer.app",
-        # Back-compat for users who moved the bundle into /Applications
-        # before the in-place flow was recommended; still works.
+        repo_helper_dir / "diting.app",
+        repo_helper_dir / "diting-tianer.app",
+        Path("/Applications/diting.app"),
         Path("/Applications/diting-tianer.app"),
-        Path("~/Applications/diting-tianer.app").expanduser(),
-        # Where the curl-bash one-line installer (``install.sh`` at
-        # the repo root) drops the bundle. Last in the list so a dev
-        # build always shadows the installer copy on contributor
-        # machines that happen to have both.
-        Path(
-            "~/Library/Application Support/diting/diting-tianer.app"
-        ).expanduser(),
+        user_apps_dir / "diting.app",
+        user_apps_dir / "diting-tianer.app",
+        app_support_dir / "diting.app",
+        app_support_dir / "diting-tianer.app",
     ]
     for c in candidates:
         resolved = _resolve(c)
@@ -107,9 +98,10 @@ def _resolve(path: Path) -> str | None:
     if path.is_file() and os.access(path, os.X_OK):
         return str(path)
     if path.suffix == ".app" and path.is_dir():
-        binary = path / "Contents" / "MacOS" / "diting-tianer"
-        if binary.is_file() and os.access(binary, os.X_OK):
-            return str(binary)
+        for exe_name in ("diting-app", "diting-tianer"):
+            binary = path / "Contents" / "MacOS" / exe_name
+            if binary.is_file() and os.access(binary, os.X_OK):
+                return str(binary)
     return None
 
 

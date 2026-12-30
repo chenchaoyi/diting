@@ -616,7 +616,7 @@ def test_canonical_verbs_dispatch():
     assert cli._CANONICAL_VERBS == [
         "status", "scan", "stream", "calibrate",
         "analyze", "replay", "troubleshoot", "checkup", "outages",
-        "companion", "capture", "setup", "update", "capabilities",
+        "companion", "daemon", "capture", "setup", "update", "capabilities",
     ]
     for v in cli._CANONICAL_VERBS:
         assert cli._resolve_alias(v) == v  # canonical passes through

@@ -1260,11 +1260,12 @@ def _prefer_installed_helper_for_audit() -> None:
     """
     if os.environ.get("DITING_HELPER"):
         return
-    installed = Path(
-        "~/Library/Application Support/diting/diting-tianer.app"
-    ).expanduser()
-    if installed.is_dir():
-        os.environ["DITING_HELPER"] = str(installed)
+    support_dir = Path("~/Library/Application Support/diting").expanduser()
+    for name in ("diting.app", "diting-tianer.app"):
+        installed = support_dir / name
+        if installed.is_dir():
+            os.environ["DITING_HELPER"] = str(installed)
+            return
 
 
 def _explore_scenarios() -> list[Scenario]:

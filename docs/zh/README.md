@@ -108,10 +108,16 @@ Apple 的面板不会告诉你你连在哪台 AP；谛听会，而且按 `c` 一
   空口争用）—— 外加按小时 / 热力图 / 网络 / 每日趋势 / 主要贡献
   来源等图表。
 - **用 agent 或脚本驱动它。** `status`、`scan`、`analyze`、`replay`、
-  `troubleshoot`、`checkup`、`companion`、`setup`、`update`、`capabilities`
-  都接受 `--json`，输出干净的机器可读结果（即使 `--lang zh`，键也保持
-  稳定英文），`stream` 则输出规范 JSONL；CLI 绝不打印 traceback，且退出码
-  有明确约定。见 [给 agent / 脚本调用](#给-agent--脚本调用)。
+  `troubleshoot`、`checkup`、`outages`、`companion`、`daemon`、`capture`、
+  `setup`、`update`、`capabilities` 都接受 `--json`，输出干净的机器可读结果
+  （即使 `--lang zh`，键也保持稳定英文），`stream` 则输出规范 JSONL；CLI 绝不
+  打印 traceback，且退出码有明确约定。见 [给 agent / 脚本调用](#给-agent--脚本调用)。
+- **7x24 后台哨兵与 macOS 菜单栏。** `diting daemon install` 可注册用户级
+  `launchd` 后台常驻服务（`dev.ccy.diting.daemon`），在关闭终端后依然持续监测
+  局域网设备进出、断网记录（`diting outages`）并响应 `diting-mobile` 加密远程
+  指令；配合 `diting.app` 原生菜单栏一键启停守护进程、管理开机自启与远程摄像头
+  开关。启动交互式 TUI 时会自动识别运行中的守护进程（`守护进程：运行中`），避免
+  重复同步冲突。
 - **把数据交给 AI 聊天做更深的解读。**
   `diting analyze --for-llm` 写出**一个**自包含的 `.md`（分析师
   提示词 + 完整报告）并**复制到剪贴板** —— 打开任意 AI 聊天

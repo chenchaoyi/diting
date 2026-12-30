@@ -674,7 +674,7 @@ else
 fi
 
 if [ -n "$TESTONLY" ]; then
-  step 6 "Helper" "${APP_SUPPORT_DIR}/diting-tianer.app (testonly)" ""
+  step 6 "Helper" "${APP_SUPPORT_DIR}/diting.app (testonly)" ""
   note "TESTONLY: detected locale=${DITING_LOCALE} (tag=${DITING_LOCALE_TAG})"
   note "TESTONLY: would copy helper to ${APP_SUPPORT_DIR}"
   note "TESTONLY: would xattr -dr com.apple.quarantine"
@@ -682,10 +682,21 @@ if [ -n "$TESTONLY" ]; then
   note "TESTONLY: would run diting setup with DITING_LANG=${DITING_LOCALE} -AppleLanguages (${DITING_LOCALE_TAG})"
 else
   mkdir -p "$APP_SUPPORT_DIR"
-  SRC_BUNDLE="${INSTALL_PREFIX}/share/diting-tianer.app"
-  DST_BUNDLE="${APP_SUPPORT_DIR}/diting-tianer.app"
-  if [ ! -d "$SRC_BUNDLE" ]; then
-    die_with_marker 6 "extracted tarball missing share/diting-tianer.app"
+  if [ -d "${INSTALL_PREFIX}/share/diting.app" ]; then
+    SRC_BUNDLE="${INSTALL_PREFIX}/share/diting.app"
+    DST_BUNDLE="${APP_SUPPORT_DIR}/diting.app"
+    CLEAN_LEGACY_BUNDLE=1
+  elif [ -d "${INSTALL_PREFIX}/share/diting-tianer.app" ]; then
+    SRC_BUNDLE="${INSTALL_PREFIX}/share/diting-tianer.app"
+    DST_BUNDLE="${APP_SUPPORT_DIR}/diting-tianer.app"
+    CLEAN_LEGACY_BUNDLE=0
+  else
+    die_with_marker 6 "extracted tarball missing share/diting.app"
+  fi
+  # Stop any running Menu Bar / legacy helper GUI before swapping the bundle.
+  /usr/bin/killall -q diting-app diting-tianer 2>/dev/null || true
+  if [ "$CLEAN_LEGACY_BUNDLE" -eq 1 ] && [ -d "${APP_SUPPORT_DIR}/diting-tianer.app" ]; then
+    rm -rf "${APP_SUPPORT_DIR}/diting-tianer.app"
   fi
   HELPER_STAGE="${DST_BUNDLE}.new"
   rm -rf "$HELPER_STAGE"

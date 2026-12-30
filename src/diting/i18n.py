@@ -2500,4 +2500,32 @@ _ZH: dict[str, str] = {
     "Outages (last {days:g}d): {n} · downtime {down:.1f}s · uptime {up:.2f}%":
         "断网记录（最近 {days:g} 天）：{n} 次 · 累计中断 {down:.1f}s · 可用率 {up:.2f}%",
     "(no outages recorded)": "（暂无断网记录）",
+    # Stage 3A — `diting daemon` & TUI coexistence
+    "daemon: active": "守护进程：运行中",
+    "manage the 24x7 background sentinel (status / start / stop / restart / install / uninstall / logs / run)":
+        "管理 7x24 后台哨兵守护进程（status / start / stop / restart / install / uninstall / logs / run）",
+    "logs: number of trailing log lines": "logs：输出的末尾日志行数",
+    "run: optional bounded duration in seconds (e.g. 10s)": "run：可选运行时长（如 10s）",
+    "emit structured JSON output": "输出结构化 JSON",
+    "diting daemon: -n requires a positive integer": "diting daemon：-n 需要正整数",
+    "diting daemon: --duration requires a value (e.g. 10s)":
+        "diting daemon：--duration 需要参数值（例如 10s）",
+    "diting daemon: invalid --duration {val!r}": "diting daemon：无效的 --duration {val!r}",
+    "diting {cmd}: unknown action or option {opt!r}":
+        "diting {cmd}：未知子操作或选项 {opt!r}",
+    "running": "运行中",
+    "stopped": "未运行",
+    "installed": "已安装",
+    "not installed": "未安装",
+    "Installed launchd agent at {path}": "已安装 launchd 守护项：{path}",
+    "Uninstalled launchd agent ({path})": "已卸载 launchd 守护项（{path}）",
+    "diting daemon is already running (pid {pid}).":
+        "diting 守护进程已在运行中（pid {pid}）。",
+    "Started diting daemon (pid {pid}).": "已启动 diting 守护进程（pid {pid}）。",
+    "diting daemon failed to start; check `diting daemon logs`.":
+        "diting 守护进程启动失败；请通过 `diting daemon logs` 查看日志。",
+    "diting daemon is not running.": "diting 守护进程当前未运行。",
+    "Stopped diting daemon.": "已停止 diting 守护进程。",
+    "Restarted diting daemon (pid {pid}).": "已重启 diting 守护进程（pid {pid}）。",
+    "diting daemon failed to restart.": "diting 守护进程重启失败。",
 }

@@ -53,7 +53,7 @@ preview-events-en:  ## Regenerate docs/preview-events.svg (Events modal, English
 preview-events-zh:  ## Regenerate docs/preview-events.zh.svg (Events modal, Chinese)
 	DITING_LANG=zh DITING_PREVIEW_VIEW=events uv run python docs/_capture_preview.py
 
-helper:  ## Build the Swift helper at helper/diting-tianer.app
+helper:  ## Build the unified Swift Menu Bar & helper bundle at helper/diting.app
 	cd helper && ./build.sh
 
 monitor:  ## Run diting stream (headless JSONL events; Ctrl+C to quit)

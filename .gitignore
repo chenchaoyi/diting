@@ -39,6 +39,7 @@ htmlcov/
 helper/.build/
 helper/.swiftpm/
 helper/Package.resolved
+helper/diting.app/
 helper/diting-tianer.app/
 helper/wifiscope-helper.app/
 

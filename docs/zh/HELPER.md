@@ -1,10 +1,17 @@
 <sub>[English](../../helper/README.md) · **中文**</sub>
 
-# diting-tianer
+# diting.app（菜单栏与 macOS TCC 权限包）
 
-一个极简的 Cocoa `.app`，承担两个职责：持有 macOS「定位服务」权限
-以让 Python TUI 读取扫描列表里**每个 AP 的真实 SSID 与 BSSID**；
-持有「蓝牙」权限以让 TUI 在 BLE 视图里**流式接收附近 BLE 广告**。
+统一的原生 Cocoa `.app`（`CFBundleIdentifier = dev.ccy.diting.desktop`，
+可执行文件 `diting-app`），同时承担两类职责：
+
+1. 提供轻量级 **macOS 菜单栏**控制中心（`NSStatusItem`），可查看并启停
+   `diting daemon`、切换开机自启、控制手机协同远程摄像头、一键在终端打开
+   TUI / 网络与隐私体检，以及随时唤起权限引导窗口；
+2. 统一持有 macOS「定位服务」「蓝牙」「摄像头」与「通知」TCC 授权，供
+   `diting` CLI、TUI 与 `diting daemon` 读取未隐藏的 Wi-Fi SSID/BSSID 与
+   BLE 广播（`_helper.find_helper()` 优先解析 `diting.app`，并无缝向后兼容
+   旧版 `diting-tianer.app`）。
 
 ## 为什么需要它
 
@@ -27,19 +34,18 @@ cd helper
 ./build.sh
 ```
 
-产出 `helper/diting-tianer.app`。
+产出 `helper/diting.app`（可通过 `DITING_CODESIGN_IDENTITY` 指定签名身份，默认 `-`）。
 
 ## 安装
 
-把 `build.sh` 产出的 `helper/diting-tianer.app` 留在原位，授权一次
-即可：
+把 `build.sh` 产出的 `helper/diting.app` 留在原位，启动一次即可：
 
 ```bash
-open helper/diting-tianer.app
+open helper/diting.app
 ```
 
-窗口会请求「定位服务」和「蓝牙」两项权限，逐一点 Allow 然后关闭窗口。
-下次运行 `diting`，就地的 helper 包会被自动识别，不需要其它配置。
+首次启动会在菜单栏驻留图标并弹出权限引导窗口（定位服务 → 蓝牙 → 通知），逐一点
+Allow 后窗口自动收起，菜单栏保持运行。
 
 > 早期文档建议把 `.app` 移到 `/Applications/`，**现在不再推荐**。
 > TCC 按 cdhash 记录授权，移动包到新路径会创建一个新的 TCC 主体
