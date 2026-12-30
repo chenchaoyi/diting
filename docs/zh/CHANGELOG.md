@@ -10,6 +10,32 @@
 
 ## [Unreleased]
 
+## [3.1.1] — 2026-12-30
+
+补丁发布。**菜单栏秒级 Wi-Fi 同步、内联 4 平面隐私与路由体检抽屉、已配对守护进程死锁与远程相机线程安全修复，以及原生 Swift `XCTest` 菜单栏自动化测试体系。**
+
+### 新增
+
+- **菜单栏内联隐私与路由体检抽屉（`diting.app`）。** 点击菜单栏底部「隐私体检」直接在面板内展开四平面体检抽屉（局域网摄像头、可疑 Wi-Fi 热点、未知蓝牙追踪器、路由器安全审计），支持一键复制报告，无需弹出 `Terminal.app`。
+- **原生 Swift `XCTest` 菜单栏测试套件与六层测试架构门禁。** 新增 `DitingMenuBarTests`（`cd helper && swift test`：L1 快照/体检模型、L2 `NSHostingView` + Vision 像素级 OCR + 尾部字符像素差分零截断证明、L3 `kqueue` 目录监听 + Mock CLI + `/bin/sh` 与 `/bin/zsh` `.command` 脚本实测）以及跨 Python / Swift / Cloudflare Worker 的 `scripts/check_test_architecture.py` 门禁。
+- **Relay `GET /healthz` 健康探针接口。** 为 `relay/` 增加轻量 JSON 就绪探针（`{"ok": true, "service": "diting-companion-relay"}`）。
+
+### 变更
+
+- **菜单栏 `< 50 ms` 实时 Wi-Fi 同步与 `408 pt` 零截断版面。** `diting.app` 常驻定位上下文直接读取未脱敏 `CoreWLAN` SSID，融合 `SCDynamicStore`（`CachedScanRecord`）、`CWEventDelegate` 与 `kqueue` 目录原子重命名监听，展开期间 `1.5s` 高频刷新；面板扩宽至 `408 pt`，将「开机自启：开/关」移至守护进程卡片头部彻底消除截断，并将品牌兽标由 Metal `Canvas` 改为纯矢量 `Shape`。
+
+### 修复
+
+- **已配对 `diting daemon` 启动死锁与远程相机快速失败。** 补齐 `RelayClient.channel`，为 TLS WebSocket 关闭增加 `0.8s` 超时与 `transport.abort()` 兜底，拆分 `CaptureEngine.prepare()`；修复 `CamStream.close()` 跨线程 `BufferedReader` 锁竞争，未开启相机或无权限时 `< 1s` 返回分类 `command_ack` NACK；修复远端体检 `GatewayAuditReport` 字段访问与 `.command` TUI 启动脚本 `export DITING_LANG` 兼容问题。
+
+## [3.1.0] — 2026-12-30
+
+次版本发布。**全新 `diting.app` 菜单栏面板与内联扫码配对、Developer ID Hardened Runtime 签名与 Apple 公证、Homebrew Tap Cask 自动发布、`ccy.dev`/`ccy.pub` 短链安装，以及 7 天网络健康周报。**
+
+## [3.0.0] — 2026-12-30
+
+主版本发布。**六端协同 v3 架构：统一 `diting.app` 菜单栏与权限载体、`diting daemon` 常驻守护进程、Companion Protocol v4 双向远端控制（`lan.refresh`、`checkup.run`、`device.alias`、`lan.wol`、`lan.port_scan`）与路由器网关安全审计。**
+
 ## [2.2.1] — 2026-12-07
 
 补丁发布。**修复 Apple Silicon 在 Rosetta 下误装 `x86_64` 与定位权限 `CDHash` 碰撞问题。**
