@@ -9,14 +9,15 @@ unknown (newer) major is refused — abstained on — rather than processed.
 
 from __future__ import annotations
 
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 
 # The set of protocol majors this build can decode. A build that
 # understands the v2 vocabulary (the `insight` event) still decodes every
 # v1 envelope; v3 adds the non-event `command` / `media` message classes
-# (remote camera) on top, so this build lists {1, 2, 3}. A v1-only peer
-# lists {1} and abstains on newer envelopes.
-SUPPORTED_VERSIONS: frozenset[int] = frozenset({1, 2, 3})
+# (remote camera); v4 adds silent desktop telemetry (`desktop_status`,
+# `checkup_result`, `command_ack`) and bounded remote control commands,
+# so this build lists {1, 2, 3, 4}.
+SUPPORTED_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4})
 
 # The `command` / `media` sealed message classes (remote camera) were
 # introduced at v3 and are NOT events. They stamp their envelopes at this
@@ -27,13 +28,15 @@ MESSAGE_MIN_VERSION = 3
 
 # Per-event minimum envelope version: the lowest protocol major that can
 # decode an event of this type. Every type defined at v1 is omitted
-# (default 1); `insight` was introduced at v2. The seal path stamps each
-# envelope at its event's minimum version (``envelope_version_for``), so a
-# v1-only consumer keeps receiving every existing event (still v1
-# envelopes) and abstains ONLY on the v2 `insight` envelopes — graceful
-# degradation across a desktop-updated-first skew, not a flag-day bump
-# that would blind a v1 phone to all traffic.
-EVENT_MIN_VERSION: dict[str, int] = {"insight": 2}
+# (default 1); `insight` was introduced at v2; v4 silent telemetry / ack
+# payloads stamp v4 so v1-v3 peers keep receiving all existing events and
+# abstain only on v4-only silent events.
+EVENT_MIN_VERSION: dict[str, int] = {
+    "insight": 2,
+    "desktop_status": 4,
+    "checkup_result": 4,
+    "command_ack": 4,
+}
 
 
 def envelope_version_for(event_type: object) -> int:

@@ -18,7 +18,12 @@
         "camera.keepalive",
         "camera.start",
         "camera.stop",
-        "familiarity.trust"
+        "checkup.run",
+        "device.alias",
+        "familiarity.trust",
+        "lan.port_scan",
+        "lan.refresh",
+        "lan.wol"
       ]
     },
     "cmd_id": {

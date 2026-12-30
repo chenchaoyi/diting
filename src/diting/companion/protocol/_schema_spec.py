@@ -198,7 +198,8 @@ EVENT_SPEC: dict[str, dict[str, dict]] = {
         "enums": {"severity": ["info", "note", "warn", "critical"]},
     },
     # v3 additive (Phase 4B): silent desktop LAN/ARP/OUI snapshot for
-    # enriching the paired phone's LAN view on the same subnet.
+    # enriching the paired phone's LAN view on the same subnet (and remote
+    # read-only inventory across networks).
     "lan_snapshot": {
         "required": {
             "subnet": "str|null",
@@ -208,9 +209,68 @@ EVENT_SPEC: dict[str, dict[str, dict]] = {
         "optional": {"ssid": "str"},
         "enums": {},
     },
+    # v4 additive: silent desktop heartbeat + link/scene/counts/camera summary.
+    "desktop_status": {
+        "required": {
+            "online": "bool",
+            "link_state": "str",
+            "scene": "str",
+            "lan_count": "int",
+            "ble_count": "int",
+            "camera_enabled": "bool",
+        },
+        "optional": {
+            "ssid": "str",
+            "bssid": "str",
+            "rssi_dbm": "int",
+            "gateway_rtt_ms": "num",
+            "wan_rtt_ms": "num",
+            "wan_loss_pct": "num",
+            "hostname": "str",
+            "daemon_active": "bool",
+            "recent_outages": "int",
+        },
+        "enums": {"link_state": ["associated", "disassociated", "unknown"]},
+    },
+    # v4 additive: silent remote checkup summary pushed in response to checkup.run.
+    "checkup_result": {
+        "required": {
+            "ok": "bool",
+            "score": "int",
+            "checks": "objarray",
+        },
+        "optional": {
+            "ssid": "str",
+            "scene": "str",
+            "summary": "str",
+            "camera_findings": "objarray",
+            "cmd_id": "str",
+        },
+        "enums": {},
+    },
+    # v4 additive: silent acknowledgement for sealed mobile->desktop commands.
+    "command_ack": {
+        "required": {
+            "cmd_id": "str",
+            "cmd": "str",
+            "ok": "bool",
+        },
+        "optional": {
+            "message": "str",
+            "detail": "obj",
+        },
+        "enums": {},
+    },
 }
 
 # Wire types that are not part of the in-memory EventRing but still appear
 # as JSONL lines (and so in the report file). session_meta is the header;
-# lan_snapshot is a silent desktop-to-phone LAN table sync.
-HEADER_TYPES = frozenset({"session_meta", "lan_snapshot"})
+# lan_snapshot / desktop_status / checkup_result / command_ack are silent
+# desktop-to-phone state & control-plane sync payloads.
+HEADER_TYPES = frozenset({
+    "session_meta",
+    "lan_snapshot",
+    "desktop_status",
+    "checkup_result",
+    "command_ack",
+})

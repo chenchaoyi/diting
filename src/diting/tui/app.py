@@ -407,6 +407,8 @@ class DitingApp(App):
         self._camera_tick_inflight = False
         self._feedback_poll_mono = 0.0
         self._lan_snapshot_throttle = None
+        from ..outage_log import OutageStore, OutageTracker
+        self._outage_tracker = OutageTracker(OutageStore())
         try:
             from ..companion import runtime as _companion_runtime
             self._companion_sink = _companion_runtime.build_sink()
@@ -419,7 +421,10 @@ class DitingApp(App):
             self._camera_driver = _companion_runtime.make_camera_driver(
                 self._companion_sink,
                 on_feedback=_companion_runtime.make_feedback_handler(
-                    self._familiarity_store
+                    self._familiarity_store,
+                    sink=self._companion_sink,
+                    active_subnet_provider=self._active_lan_subnet,
+                    on_lan_refresh=self._trigger_remote_lan_refresh,
                 ),
             )
         # Session header — written immediately so any subsequent
@@ -807,7 +812,10 @@ class DitingApp(App):
             _companion_runtime.make_camera_driver(
                 sink,
                 on_feedback=_companion_runtime.make_feedback_handler(
-                    self._familiarity_store
+                    self._familiarity_store,
+                    sink=sink,
+                    active_subnet_provider=self._active_lan_subnet,
+                    on_lan_refresh=self._trigger_remote_lan_refresh,
                 ),
             )
             if sink is not None else None
@@ -894,7 +902,10 @@ class DitingApp(App):
                 driver = _companion_runtime.make_camera_driver(
                     sink,
                     on_feedback=_companion_runtime.make_feedback_handler(
-                        self._familiarity_store
+                        self._familiarity_store,
+                        sink=sink,
+                        active_subnet_provider=self._active_lan_subnet,
+                        on_lan_refresh=self._trigger_remote_lan_refresh,
                     ),
                 )
             except Exception:
@@ -1276,6 +1287,14 @@ class DitingApp(App):
                     # the panel reads them on the next tick.
                     self._latency_gw_agg = poller.aggregate("router")
                     self._latency_wan_agg = poller.aggregate("wan")
+                    self._outage_tracker.observe_sample(
+                        target=sample.target,
+                        lost=sample.lost,
+                        ts=sample.ts,
+                        target_ip=sample.target_ip,
+                        ssid=current_ssid,
+                        gateway_ip=current_gw,
+                    )
                     # Spike / loss detectors over the rolling window.
                     history = list(poller._history.get(sample.target, ()))
                     if not history:
@@ -1693,6 +1712,7 @@ class DitingApp(App):
                             subnet=update.subnet,
                             gateway_ip=conn.router_ip if conn else None,
                             ssid=conn.ssid if conn else None,
+                            familiarity=self._familiarity_store,
                         ),
                     )
                 if self._view_mode == "lan":
@@ -2469,6 +2489,18 @@ class DitingApp(App):
             return {}
         return {h.ip: h for h in self._latest_lan.hosts}
 
+    def _active_lan_subnet(self) -> str | None:
+        if self._latest_lan is not None and getattr(self._latest_lan, "subnet", None):
+            return self._latest_lan.subnet
+        if self._latest_connection is not None and self._latest_connection.router_ip:
+            return self._latest_connection.router_ip
+        return None
+
+    def _trigger_remote_lan_refresh(self) -> None:
+        poller = getattr(self, "_lan_inventory_poller", None)
+        if poller is not None and callable(getattr(poller, "force_now", None)):
+            poller.force_now()
+
     def _lan_set_selected(self, mac: str, *, inspect: bool = False) -> None:
         if mac not in self._lan_ordered_macs():
             return
@@ -2477,7 +2509,13 @@ class DitingApp(App):
         if inspect:
             host = self._lan_lookup(mac)
             if host is not None:
-                self.push_screen(LANDetailScreen(host=host))
+                self.push_screen(
+                    LANDetailScreen(
+                        host=host,
+                        familiarity=self._familiarity_store,
+                        allowed_subnet=self._active_lan_subnet(),
+                    )
+                )
 
     def action_lan_select_prev(self) -> None:
         self._step_view_selection(
@@ -2507,7 +2545,13 @@ class DitingApp(App):
             return
         self._lan_selected_mac = mac
         self._refresh_lan_panel()
-        self.push_screen(LANDetailScreen(host=host))
+        self.push_screen(
+            LANDetailScreen(
+                host=host,
+                familiarity=self._familiarity_store,
+                allowed_subnet=self._active_lan_subnet(),
+            )
+        )
 
     def action_open_lan_probe_consent(self) -> None:
         """Open the public-scene one-shot LAN probe consent modal.

@@ -39,8 +39,17 @@ FEEDBACK_COMMANDS: frozenset[str] = frozenset(
     {"familiarity.trust", "alert.mute"}
 )
 
+# Mobile → desktop interactive remote control commands (v4 / Stage 2):
+# refresh LAN snapshot, send unicast Wake-on-LAN, sync device alias/trust,
+# trigger remote checkup, or run subnet-restricted common port scan.
+CONTROL_COMMANDS: frozenset[str] = frozenset(
+    {"lan.refresh", "lan.wol", "device.alias", "checkup.run", "lan.port_scan"}
+)
+
 # Complete closed command set accepted on `/command`. Any other value fails closed.
-ALLOWED_COMMANDS: frozenset[str] = CAMERA_COMMANDS | FEEDBACK_COMMANDS
+ALLOWED_COMMANDS: frozenset[str] = (
+    CAMERA_COMMANDS | FEEDBACK_COMMANDS | CONTROL_COMMANDS
+)
 
 # The only frame format v1 emits. A future codec is an additive enum entry.
 MEDIA_FORMATS: frozenset[str] = frozenset({"jpeg"})

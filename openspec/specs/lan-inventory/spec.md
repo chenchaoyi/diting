@@ -537,3 +537,13 @@ On macOS, when Bonjour has not supplied a model identifier for the local host (`
 #### Scenario: Link-local IMDS and cross-host controlURL are rejected
 - **WHEN** `is_lan_http_url("http://169.254.169.254/latest/meta-data/")` or `parse_igd_control_url(xml_pointing_to_other_host, "http://192.168.1.1:1900/root.xml", expected_ip="192.168.1.1")` is called
 - **THEN** both are rejected (`False` / `None`)
+
+### Requirement: LANDetailScreen SHALL provide inline Quick Ping, Port Scan, Wake-on-LAN, and Trust actions
+`LANDetailScreen` SHALL display saved alias and trust state when available and
+SHALL expose interactive actions for Quick Ping (`p`), subnet-gated Common Port
+Scan (`s`), unicast-validated Wake-on-LAN (`w`), and Trust-state cycling (`t`)
+using the shared `lan_actions` module and `FamiliarityStore`.
+
+#### Scenario: Cycling trust state in LANDetailScreen persists to FamiliarityStore
+- **WHEN** the user presses `t` in `LANDetailScreen` on a host with MAC `aa:bb:cc:dd:ee:01`
+- **THEN** the host's trust state advances (`unconfirmed -> confirmed -> suspicious -> unconfirmed`) and persists to `FamiliarityStore`

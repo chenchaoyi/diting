@@ -8,7 +8,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 const VALID_ROLES = new Set(["desktop", "mobile"]);
-const SUPPORTED_VERSIONS = new Set([1, 2, 3]);
+const SUPPORTED_VERSIONS = new Set([1, 2, 3, 4]);
 const MAX_WS_COMMAND_BYTES = 64 * 1024;
 const MAX_WS_MEDIA_BYTES = 512 * 1024;
 const WS_WRAPPER_HEADROOM_BYTES = 2048;

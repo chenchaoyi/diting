@@ -201,6 +201,7 @@
 | 中继在存储前剥离明文 `push` 摘要兄弟字段 —— 只持久化 / 回传加密信封 | `relay/test/relay.test.js` “strips the cleartext push sibling before storing the envelope” |
 | **forward-insights-over-companion** —— `insight` 线缆类型（v2）以嵌套 `detail` 对象校验，其内层键不受约束（`obj` 标签）；`detail` 可选；`severity` 枚举含 `critical`；非对象 detail / 非法 severity 失败关闭 | `test_companion_protocol.py::test_insight_validates_with_arbitrary_detail`、`::test_insight_detail_inner_keys_unconstrained`、`::test_insight_detail_is_optional`、`::test_insight_rejects_non_object_detail`、`::test_insight_rejects_bad_severity`、`::test_insight_critical_severity_accepted` |
 | **forward-insights-over-companion** —— `PROTOCOL_VERSION` 2、`SUPPORTED_VERSIONS` {1,2}；按信封最小版本盖戳 —— 既有类型封 v1，仅 `insight` 封 v2 —— 故 v1-only 消费者只对 insight 信封弃权；v3 仍不支持 | `test_companion_protocol.py::test_supported_version`、`::test_envelope_validate_fails_closed`（v3 用例）、`test_companion_sender.py::test_seal_stamps_per_event_envelope_version` |
+| **companion-v4-and-desktop-parity** —— `PROTOCOL_VERSION` 4（`SUPPORTED_VERSIONS` `{1,2,3,4}` 与 `relay/` 严格对齐）、静默 v4 事件（`desktop_status`、`checkup_result`、`command_ack`）、受限远程控制指令（`lan.refresh`、`lan.wol`、`device.alias`、`checkup.run`、`lan.port_scan`）及单播 WoL / 活跃私网 `/24` 端口扫描 fail-closed 门禁、`FamiliarityStore` 别名与三态信任、`LANDetailScreen` 内联 Ping/端口扫描/WoL/信任循环，以及 `OutageTracker` + `diting outages [--json]` | `test_stage2_protocol_v4_and_parity.py`（v4 协议与中继对齐、WoL/端口扫描安全门禁、别名/信任持久化与快照携带、v4 指令分发与 ack、断网记录器与 CLI、`LANDetailScreen` 交互） |
 
 ### `companion-bridge`
 

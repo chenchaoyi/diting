@@ -13,10 +13,11 @@ import { ChannelHub } from "./channel_hub.js";
 export { ChannelHub };
 
 // Must track the desktop's SUPPORTED_VERSIONS (companion-protocol
-// version.py): {1,2,3}. v2 added the `insight` event, v3 the non-event
-// command/media message classes. A relay that lags this set 400s traffic
-// the desktop legitimately emits, so the two are pinned together by test.
-const SUPPORTED_VERSIONS = new Set([1, 2, 3]);
+// version.py): {1,2,3,4}. v2 added the `insight` event, v3 the non-event
+// command/media message classes, v4 silent desktop telemetry & controls.
+// A relay that lags this set 400s traffic the desktop legitimately emits,
+// so the two are pinned together by test.
+const SUPPORTED_VERSIONS = new Set([1, 2, 3, 4]);
 const CATEGORIES = new Set(["link", "ble", "lan", "bonjour", "env", "insight"]);
 
 // Channel-presence window. ≥ 2× the mobile pull cadence so one missed

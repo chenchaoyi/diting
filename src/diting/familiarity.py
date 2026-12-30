@@ -218,6 +218,11 @@ def familiarity_key(
     return None
 
 
+VALID_TRUST_STATES: frozenset[str] = frozenset(
+    {"confirmed", "unconfirmed", "suspicious"}
+)
+
+
 @dataclass
 class _Record:
     kind: str
@@ -228,6 +233,8 @@ class _Record:
     dwell_ewma_s: float | None = None
     trusted: bool = False
     muted_until: str | None = None
+    alias: str | None = None
+    trust_state: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -242,6 +249,10 @@ class _Record:
             out["trusted"] = True
         if self.muted_until is not None:
             out["muted_until"] = self.muted_until
+        if self.alias:
+            out["alias"] = self.alias
+        if self.trust_state in VALID_TRUST_STATES:
+            out["trust_state"] = self.trust_state
         return out
 
     @classmethod
@@ -261,6 +272,19 @@ class _Record:
                     dwell_val = parsed_dwell
             except (TypeError, ValueError):
                 dwell_val = None
+        raw_alias = o.get("alias")
+        alias = (
+            raw_alias.strip()
+            if isinstance(raw_alias, str) and raw_alias.strip()
+            else None
+        )
+        raw_state = o.get("trust_state")
+        trust_state = (
+            raw_state
+            if isinstance(raw_state, str) and raw_state in VALID_TRUST_STATES
+            else None
+        )
+        trusted = bool(o.get("trusted", False)) or trust_state == "confirmed"
         return cls(
             kind=str(o["kind"]),
             first_seen_ever=str(o["first_seen_ever"]),
@@ -268,12 +292,14 @@ class _Record:
             total_sightings=int(o.get("total_sightings", 0)),
             days=days,
             dwell_ewma_s=dwell_val,
-            trusted=bool(o.get("trusted", False)),
+            trusted=trusted,
             muted_until=(
                 str(o["muted_until"])
                 if isinstance(o.get("muted_until"), str) and o.get("muted_until")
                 else None
             ),
+            alias=alias,
+            trust_state=trust_state,
         )
 
 
@@ -432,7 +458,94 @@ class FamiliarityStore:
             return False
         with self._lock:
             rec = self._records.get(key)
-            return bool(rec and rec.trusted)
+            return bool(rec and (rec.trusted or rec.trust_state == "confirmed"))
+
+    def set_alias(
+        self,
+        key: str,
+        alias: str | None,
+        *,
+        kind: str | None = None,
+        now: datetime | None = None,
+    ) -> None:
+        """Persist or clear a human-readable alias for ``key``."""
+        if not key:
+            return
+        clean = alias.strip()[:64] if isinstance(alias, str) and alias.strip() else None
+        now = _aware(now) if now is not None else datetime.now().astimezone()
+        ts = now.isoformat()
+        day = now.date().isoformat()
+        with self._lock:
+            rec = self._records.get(key)
+            if rec is None:
+                if clean is None:
+                    return
+                inferred_kind = kind or (key.split(":", 1)[0] if ":" in key else "entity")
+                self._records[key] = _Record(
+                    kind=inferred_kind,
+                    first_seen_ever=ts,
+                    last_seen=ts,
+                    total_sightings=0,
+                    days={day},
+                    alias=clean,
+                )
+            else:
+                rec.alias = clean
+                rec.last_seen = ts
+
+    def alias_for(self, key: str | None) -> str | None:
+        if not key:
+            return None
+        with self._lock:
+            rec = self._records.get(key)
+            return rec.alias if rec and rec.alias else None
+
+    def set_trust_state(
+        self,
+        key: str,
+        state: str,
+        *,
+        kind: str | None = None,
+        now: datetime | None = None,
+    ) -> str:
+        """Persist tri-state trust (``confirmed`` / ``unconfirmed`` / ``suspicious``)."""
+        if not key or state not in VALID_TRUST_STATES:
+            raise ValueError(f"invalid trust state: {state!r}")
+        now = _aware(now) if now is not None else datetime.now().astimezone()
+        ts = now.isoformat()
+        day = now.date().isoformat()
+        with self._lock:
+            rec = self._records.get(key)
+            if rec is None:
+                inferred_kind = kind or (key.split(":", 1)[0] if ":" in key else "entity")
+                self._records[key] = _Record(
+                    kind=inferred_kind,
+                    first_seen_ever=ts,
+                    last_seen=ts,
+                    total_sightings=0,
+                    days={day},
+                    trusted=(state == "confirmed"),
+                    trust_state=state,
+                )
+            else:
+                rec.trust_state = state
+                rec.trusted = state == "confirmed"
+                rec.last_seen = ts
+        return state
+
+    def trust_state_for(self, key: str | None) -> str:
+        """Return ``confirmed`` / ``suspicious`` / ``unconfirmed`` for ``key``."""
+        if not key:
+            return "unconfirmed"
+        with self._lock:
+            rec = self._records.get(key)
+            if rec is None:
+                return "unconfirmed"
+            if rec.trust_state in VALID_TRUST_STATES:
+                return rec.trust_state
+            if rec.trusted:
+                return "confirmed"
+            return "unconfirmed"
 
     def mute(
         self,
@@ -521,7 +634,7 @@ class FamiliarityStore:
     def _prune(self, now: datetime) -> None:
         with self._lock:
             def _is_pinned(rec: _Record) -> bool:
-                if rec.trusted:
+                if rec.trusted or rec.alias or rec.trust_state in VALID_TRUST_STATES:
                     return True
                 if rec.muted_until:
                     until = _parse(rec.muted_until)

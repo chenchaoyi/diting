@@ -142,18 +142,21 @@ describe("auth", () => {
 describe("validation", () => {
   it("rejects an unsupported version", async () => {
     const res = await call("POST", `/v1/channel/${CH}`, {
-      body: { ...envelope(1), v: 4 },
+      body: { ...envelope(1), v: 5 },
       headers: AUTH,
     });
     expect(res.status).toBe(400);
   });
 
-  it("accepts v2 and v3 (tracks the desktop's supported set)", async () => {
+  it("accepts v2, v3, and v4 (tracks the desktop's supported set)", async () => {
     expect((await call("POST", `/v1/channel/${CH}`, {
       body: { ...envelope(1), v: 2 }, headers: AUTH,
     })).status).toBe(200);
     expect((await call("POST", `/v1/channel/${CH}`, {
       body: { ...envelope(2), v: 3 }, headers: AUTH,
+    })).status).toBe(200);
+    expect((await call("POST", `/v1/channel/${CH}`, {
+      body: { ...envelope(3), v: 4 }, headers: AUTH,
     })).status).toBe(200);
   });
 
@@ -433,7 +436,7 @@ describe("camera command queue (phone -> desktop)", () => {
 
   it("rejects an unsupported version on the command route", async () => {
     const res = await call("POST", `/v1/channel/${CH}/command`, {
-      body: { ...cmdEnv(1), v: 4 },
+      body: { ...cmdEnv(1), v: 5 },
       headers: AUTH,
     });
     expect(res.status).toBe(400);

@@ -136,6 +136,7 @@ def _usage() -> str:
         "  replay        replay a recorded JSONL log chronologically  [--json]\n"
         "  troubleshoot  scenario-guided diagnostics (zoom / slow / roam)  [--json]\n"
         "  checkup       room privacy, BLE tracker & gateway security audit  [--json]\n"
+        "  outages       show recorded Wi-Fi / gateway / WAN outage history  [--days N --json]\n"
         "  companion     manage diting-mobile pairing (pair / status / unpair / camera)  [--json]\n"
         "  capture       manage a detached named long watch  [--json]\n"
         "                  actions: start / list / status / stop / tail\n"
@@ -144,7 +145,7 @@ def _usage() -> str:
         "  capabilities  machine-readable manifest of the CLI surface  [--json]\n"
         "\n"
         "Automation: status / scan / analyze / replay / troubleshoot / checkup /\n"
-        "companion / capture / setup / update / capabilities accept --json for\n"
+        "outages / companion / capture / setup / update / capabilities accept --json for\n"
         "machine-readable output (JSON keys are stable English; chrome goes to\n"
         "stderr); stream / capture emit canonical JSONL. Run\n"
         "`diting capabilities --json` to discover the full surface. Exit codes:\n"
@@ -357,6 +358,19 @@ _COMMANDS: list[dict] = [
         "examples": ["diting checkup",
                      "diting checkup --json | jq .verdict",
                      "diting checkup --no-ports --no-wifi --no-ble --json"],
+    },
+    {
+        "name": "outages",
+        "summary": "show recorded Wi-Fi, gateway, and WAN outage history",
+        "output": "json-object",
+        "flags": [
+            {"name": "--days", "type": "string", "default": "7", "repeatable": False,
+             "help": "trailing window in days to include (default 7)"},
+            {"name": "--json", "type": "bool", "default": False, "repeatable": False,
+             "help": "emit structured {days,count,total_downtime_s,uptime_pct,outages} JSON"},
+        ],
+        "exit_codes": {"0": "ok", "2": "usage error"},
+        "examples": ["diting outages", "diting outages --days 30 --json"],
     },
     {
         "name": "companion",

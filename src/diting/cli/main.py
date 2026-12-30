@@ -135,6 +135,10 @@ def _dispatch_checkup(rest: list[str], _scene_cli: str | None) -> None:
     _cmd_module("checkup_cmd")._run_checkup(rest)
 
 
+def _dispatch_outages(rest: list[str], _scene_cli: str | None) -> None:
+    _cmd_module("outages_cmd")._run_outages(rest)
+
+
 def _dispatch_companion(rest: list[str], _scene_cli: str | None) -> None:
     _cmd_module("companion_cmd")._run_companion(rest)
 
@@ -165,6 +169,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[list[str], str | None], None]] = {
     "replay": _dispatch_replay,
     "troubleshoot": _dispatch_troubleshoot,
     "checkup": _dispatch_checkup,
+    "outages": _dispatch_outages,
     "companion": _dispatch_companion,
     "capture": _dispatch_capture,
     "setup": _dispatch_setup,
