@@ -514,6 +514,9 @@ async def run_daemon_async(
         return doc
 
     async def _status_publisher() -> None:
+        # Yield briefly so `engine.run()` completes `engine._setup()` first,
+        # populating `startup_conn` and `_companion_sink` immediately.
+        await asyncio.sleep(0.2)
         last_telemetry_mono = 0.0
         while True:
             doc = _write_live_status(running_flag=True)

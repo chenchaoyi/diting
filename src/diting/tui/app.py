@@ -407,10 +407,12 @@ class DitingApp(App):
         self._camera_tick_inflight = False
         self._feedback_poll_mono = 0.0
         self._lan_snapshot_throttle = None
-        from ..outage_log import OutageStore, OutageTracker
-        self._outage_tracker = OutageTracker(OutageStore())
         from ..daemon import is_daemon_running
         self._daemon_active, _ = is_daemon_running()
+        from ..outage_log import OutageStore, OutageTracker
+        self._outage_tracker = OutageTracker(
+            None if self._daemon_active else OutageStore()
+        )
         try:
             if not self._daemon_active:
                 from ..companion import runtime as _companion_runtime
@@ -1043,6 +1045,23 @@ class DitingApp(App):
                     event.connection,
                     vendor=lookup_ap_vendor(
                         event.connection.bssid
+                        if event.connection else None
+                    ),
+                )
+                self._outage_tracker.observe_link_state(
+                    state=(
+                        "associated"
+                        if event.connection is not None
+                        else "disassociated"
+                    ),
+                    ts=(
+                        event.connection.timestamp
+                        if event.connection is not None
+                        else datetime.now(timezone.utc)
+                    ),
+                    ssid=event.connection.ssid if event.connection else None,
+                    gateway_ip=(
+                        event.connection.router_ip
                         if event.connection else None
                     ),
                 )
