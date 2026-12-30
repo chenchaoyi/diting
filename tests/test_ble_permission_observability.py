@@ -121,7 +121,7 @@ def test_checkup_collect_ble_clean_when_authorized_and_quiet(monkeypatch):
 def test_checkup_ble_permission_note_localized_in_zh_and_english_in_json():
     note = (
         "BLE scan unavailable: Bluetooth permission not_determined — run "
-        "'diting setup' to grant Bluetooth access to diting-tianer.app"
+        "'diting setup' to grant Bluetooth access to diting.app"
     )
     prev = i18n.get_lang()
     try:
@@ -146,7 +146,7 @@ def test_checkup_ble_permission_note_localized_in_zh_and_english_in_json():
 def test_scan_human_error_localized_in_zh_while_json_stays_english(monkeypatch, capsys):
     err_msg = (
         "BLE unavailable (Bluetooth permission: not_determined) — "
-        "run `diting setup` to grant Bluetooth access to diting-tianer.app"
+        "run `diting setup` to grant Bluetooth access to diting.app"
     )
     prev = i18n.get_lang()
     try:

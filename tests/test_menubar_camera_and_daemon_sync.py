@@ -288,8 +288,13 @@ def test_daemon_initial_status_snapshot_is_immediately_associated_without_flash(
         )
     )
 
-    assert len(observed_running_docs) >= 1
-    first = observed_running_docs[0]
+    assert len(observed_running_docs) >= 2
+    assert all(d.get("link_state") != "disassociated" for d in observed_running_docs)
+    assert observed_running_docs[0]["warming_up"] is True
+    assert observed_running_docs[0]["link_state"] == "warming_up"
+    live_docs = [d for d in observed_running_docs if not d.get("warming_up")]
+    assert len(live_docs) >= 1
+    first = live_docs[0]
     assert first["link_state"] == "associated"
     assert first["ssid"] == "Meituan"
     assert first["rssi_dbm"] == -56

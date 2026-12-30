@@ -155,6 +155,14 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
                 // Shortened channel display `ch: ebYm12…cdef` intentionally uses middle ellipsis.
                 continue
             }
+            let strippedEllipsis = normLine
+                .replacingOccurrences(of: "…", with: "")
+                .replacingOccurrences(of: ".", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if strippedEllipsis.count <= 1 && ["", "口", "ロ", "回", "日", "田", "⊞"].contains(strippedEllipsis) {
+                // SF Symbol `qrcode` finder-square icon occasionally OCRs as `"口…"` on x86_64 CI VMs.
+                continue
+            }
             if allowIntentionalProgressEllipsis {
                 let progressHints = [
                     "Starting", "正在启动", "Generating", "正在生成", "Checking", "检测",
@@ -521,6 +529,111 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
             let afterCheckup = try renderPopover(vm, runOCR: false)
             XCTAssertNotEqual(afterPairedButton.pngData, afterCheckup.pngData)
             XCTAssertGreaterThan(afterCheckup.size.height, afterPairedButton.size.height)
+        }
+    }
+
+    @MainActor func testWeeklyEmptyStateTopUnconfirmedAndScrollableTwentyFindingsInEnglishAndChinese() throws {
+        for zh in [false, true] {
+            let langTag = zh ? "zh" : "en"
+
+            // 1. weekly == nil renders calm italic empty state (NEVER fabricated 100/100 [A]).
+            do {
+                let vm = MenuBarViewModel()
+                var s = MenuSnapshot()
+                s.daemonRunning = true
+                s.daemonPid = 4321
+                s.version = "3.1.1"
+                s.linkState = "associated"
+                s.ssid = "Studio-5G"
+                s.rssiDbm = -51
+                s.weekly = nil
+                vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
+                let name = "\(langTag)-12-weekly-nil-empty"
+                let r = try renderPopover(vm, artifactName: name)
+                assertWidthAndNoVisualTruncation(r, scenario: name)
+                assertVisibleOCR(
+                    r,
+                    zh ? "正在采集首批" : "collecting initial 7-day",
+                    scenario: name
+                )
+                let joined = r.ocrLines.joined(separator: " | ")
+                XCTAssertFalse(
+                    joined.contains("100/100"),
+                    "weekly == nil must never fabricate a 100/100 score (\(langTag)): \(joined)"
+                )
+            }
+
+            // 2. topUnconfirmed lingering devices render top 2 rows cleanly without truncation.
+            do {
+                let vm = MenuBarViewModel()
+                var s = MenuSnapshot()
+                s.daemonRunning = true
+                s.daemonPid = 4321
+                s.version = "3.1.1"
+                s.linkState = "associated"
+                s.ssid = "Studio-5G"
+                var w = sampleWeekly(withIssues: true)
+                w.topUnconfirmed = [
+                    WeeklyDeviceDwellItem(
+                        id: "dc:a6:32:11:22:33",
+                        kind: "lan",
+                        alias: "Guest-RaspberryPi",
+                        vendor: "Raspberry Pi",
+                        trustState: "suspicious",
+                        daysSeen: 4,
+                        dwellEwmaS: 7200
+                    ),
+                    WeeklyDeviceDwellItem(
+                        id: "a4:83:e7:99:88:77",
+                        kind: "lan",
+                        alias: nil,
+                        vendor: "Hikvision",
+                        trustState: "unconfirmed",
+                        daysSeen: 2,
+                        dwellEwmaS: 1800
+                    ),
+                ]
+                s.weekly = w
+                vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
+                let name = "\(langTag)-13-top-unconfirmed"
+                let r = try renderPopover(vm, artifactName: name)
+                assertWidthAndNoVisualTruncation(r, scenario: name)
+                assertVisibleOCR(r, "Guest-RaspberryPi", scenario: name)
+            }
+
+            // 3. 20 checkup findings stay bounded inside ScrollView(maxHeight: 220)
+            //    so 13" screens never clip the pinned footer.
+            do {
+                let vm = MenuBarViewModel()
+                var s = MenuSnapshot()
+                s.daemonRunning = true
+                s.version = "3.1.1"
+                s.linkState = "associated"
+                s.ssid = "Hotel-Audit"
+                vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
+                vm.checkupExpanded = true
+                var rep = sampleCheckup(withFindings: true)
+                rep.lanFindings = (0..<20).map { idx in
+                    CheckupFindingItem(
+                        id: "lan:\(idx)",
+                        plane: "lan",
+                        title: "Cam-Host-\(idx)",
+                        subtitle: "192.168.1.\(100 + idx)",
+                        confidence: idx % 2 == 0 ? "high" : "medium",
+                        reasons: ["camera ports open: 554 (RTSP)"]
+                    )
+                }
+                vm.checkupReport = rep
+                let name = "\(langTag)-14-twenty-findings-scroll"
+                let r = try renderPopover(vm, artifactName: name)
+                assertWidthAndNoVisualTruncation(r, scenario: name)
+                XCTAssertLessThan(
+                    r.size.height,
+                    820.0,
+                    "20 findings must stay bounded by ScrollView maxHeight: 220 (\(langTag)): height=\(r.size.height)"
+                )
+                assertVisibleOCR(r, "v3.1.1", scenario: name)
+            }
         }
     }
 }

@@ -250,7 +250,8 @@ _CAMERA_UPNP_NEEDLES: tuple[str, ...] = (
     "ezviz",
     "foscam",
     "amcrest",
-    "tapo",
+    "tapo c",
+    "tapo-c",
     "imou",
     "wyze",
 )
@@ -267,12 +268,29 @@ _CAMERA_NAME_NEEDLES: tuple[str, ...] = (
     "foscam",
     "amcrest",
     "wyzecam",
+    "tapo c",
     "tapo-c",
     "onvif",
     "nvr",
     "dvr",
     "cctv",
 )
+
+_AIRPLAY_RTSP_NEEDLES: tuple[str, ...] = (
+    "airtunes",
+    "airplay",
+    "shairport",
+)
+
+_NON_CAMERA_PORT_554_CLASSES: frozenset[str] = frozenset({
+    "speaker",
+    "tv",
+    "laptop",
+    "desktop",
+    "phone",
+    "tablet",
+    "printer",
+})
 
 _SPYCAM_SSID_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^IPC[-_]?[A-Z0-9]{4,}$", re.IGNORECASE), "IPC-*"),
@@ -544,10 +562,25 @@ async def probe_camera_ports(
 # ---------- read-only RTSP / HTTP camera banner verification ----------
 
 
+def _is_airplay_rtsp_text(raw: bytes | str | None) -> bool:
+    """Return True when an RTSP banner belongs to AirPlay / RAOP audio/video
+    receivers (`AirTunes`, `AirPlay`, `Shairport`) rather than an IP camera."""
+    if not raw:
+        return False
+    text = (
+        raw.decode("utf-8", errors="replace")
+        if isinstance(raw, (bytes, bytearray))
+        else str(raw)
+    ).lower()
+    return any(tok in text for tok in _AIRPLAY_RTSP_NEEDLES)
+
+
 def parse_rtsp_options_banner(raw: bytes | str) -> str | None:
     """Parse an ``OPTIONS * RTSP/1.0`` response into a concise banner string.
 
-    Returns ``None`` when the response is not an RTSP reply. Never raises.
+    Returns ``None`` when the response is not an RTSP reply or belongs to an
+    AirPlay / RAOP receiver (``AirTunes``, ``AirPlay``, ``Shairport``).
+    Never raises.
     """
     if not raw:
         return None
@@ -561,6 +594,8 @@ def parse_rtsp_options_banner(raw: bytes | str) -> str | None:
         return None
     status = lines[0]
     if not status.upper().startswith("RTSP/"):
+        return None
+    if _is_airplay_rtsp_text(text):
         return None
     server = ""
     public = ""
@@ -614,21 +649,21 @@ def parse_http_camera_banner(raw: bytes | str) -> str | None:
     return None
 
 
-async def probe_rtsp_options(
+async def _probe_rtsp_options_raw(
     ip: str,
     port: int = 554,
     timeout_s: float = 0.8,
-) -> str | None:
-    """Send a single read-only ``OPTIONS * RTSP/1.0`` request. Fail-soft."""
+) -> bytes:
+    """Send one read-only ``OPTIONS * RTSP/1.0`` request and return raw reply bytes."""
     if not ip or port <= 0:
-        return None
+        return b""
     try:
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(ip, port),
             timeout=timeout_s,
         )
     except (OSError, asyncio.TimeoutError):
-        return None
+        return b""
     try:
         req = (
             b"OPTIONS * RTSP/1.0\r\n"
@@ -654,15 +689,24 @@ async def probe_rtsp_options(
             total += len(chunk)
             if b"\r\n\r\n" in b"".join(chunks):
                 break
-        raw = b"".join(chunks)
+        return b"".join(chunks)
     except (OSError, asyncio.TimeoutError):
-        return None
+        return b""
     finally:
         try:
             writer.close()
             await asyncio.wait_for(writer.wait_closed(), timeout=0.1)
         except Exception:  # noqa: BLE001
             pass
+
+
+async def probe_rtsp_options(
+    ip: str,
+    port: int = 554,
+    timeout_s: float = 0.8,
+) -> str | None:
+    """Send a single read-only ``OPTIONS * RTSP/1.0`` request. Fail-soft."""
+    raw = await _probe_rtsp_options_raw(ip, port=port, timeout_s=timeout_s)
     return parse_rtsp_options_banner(raw)
 
 
@@ -727,7 +771,12 @@ async def probe_host_banners(
     async def _rtsp() -> str | None:
         for port in _RTSP_BANNER_PORTS:
             if port in open_ports:
-                banner = await probe_rtsp_options(ip, port=port, timeout_s=timeout_s)
+                raw = await _probe_rtsp_options_raw(
+                    ip, port=port, timeout_s=timeout_s,
+                )
+                if _is_airplay_rtsp_text(raw):
+                    return "__AIRPLAY_RTSP__"
+                banner = parse_rtsp_options_banner(raw)
                 if banner:
                     return banner
         return None
@@ -790,6 +839,17 @@ def assess_lan_host_camera(
     reasons: list[str] = []
     has_vendor_or_banner = False
 
+    airplay_rtsp = (
+        rtsp_banner == "__AIRPLAY_RTSP__"
+        or _is_airplay_rtsp_text(rtsp_banner)
+    )
+    clean_rtsp_banner = None if airplay_rtsp else rtsp_banner
+    effective_open_ports = (
+        tuple(p for p in open_ports if p != 554)
+        if airplay_rtsp
+        else tuple(open_ports)
+    )
+
     if onvif is not None:
         detail = onvif.hardware or onvif.name
         if detail:
@@ -797,16 +857,18 @@ def assess_lan_host_camera(
         else:
             reasons.append("ONVIF WS-Discovery (NetworkVideoTransmitter)")
 
-    if rtsp_banner:
+    if clean_rtsp_banner:
         has_vendor_or_banner = True
-        reasons.append(f"RTSP OPTIONS confirmed ({rtsp_banner})")
+        reasons.append(f"RTSP OPTIONS confirmed ({clean_rtsp_banner})")
 
     if http_banner:
         has_vendor_or_banner = True
         reasons.append(f"HTTP camera banner ({http_banner})")
 
-    if open_ports:
-        strong_ports = tuple(p for p in open_ports if p in _STRONG_CAMERA_PORTS)
+    if effective_open_ports:
+        strong_ports = tuple(
+            p for p in effective_open_ports if p in _STRONG_CAMERA_PORTS
+        )
     else:
         strong_ports = ()
 
@@ -838,21 +900,45 @@ def assess_lan_host_camera(
         has_vendor_or_banner = True
         reasons.append("Bonjour camera/stream service")
 
+    # Port 554 (RTSP) is also used by Apple AirPlay / RAOP receivers on speakers,
+    # TVs, Macs, phones, tablets, and printers. When TCP 554 is the ONLY strong
+    # port on a positively classified non-camera device (with no ONVIF, camera
+    # banner, or camera vendor/UPnP/name clue), abstain to prevent false positives.
+    host_cls = (host.device_class or "").strip().lower()
+    has_airplay_bonjour = (
+        "airplay" in bonjour_blob
+        or "raop" in bonjour_blob
+        or "airtunes" in bonjour_blob
+    )
+    if (
+        strong_ports == (554,)
+        and onvif is None
+        and not has_vendor_or_banner
+        and (host_cls in _NON_CAMERA_PORT_554_CLASSES or has_airplay_bonjour)
+    ):
+        return None
+
     # Generic web/admin ports (8000, 8080, 8899) alone do not trigger a
     # finding unless corroborated by a strong camera port, verified RTSP/HTTP
     # camera banner, ONVIF, or camera vendor/UPnP/Bonjour/hostname evidence.
-    if open_ports and (strong_ports or onvif is not None or has_vendor_or_banner):
-        reasons.append(f"camera ports open: {_format_port_list(open_ports)}")
+    if effective_open_ports and (
+        strong_ports or onvif is not None or has_vendor_or_banner
+    ):
+        reasons.append(
+            f"camera ports open: {_format_port_list(effective_open_ports)}"
+        )
 
     if not reasons:
         return None
 
-    stream_ports_open = [p for p in open_ports if p in _STREAM_TCP_PORTS]
+    stream_ports_open = [
+        p for p in effective_open_ports if p in _STREAM_TCP_PORTS
+    ]
     if (
         onvif is not None
-        or rtsp_banner is not None
+        or clean_rtsp_banner is not None
         or http_banner is not None
-        or (open_ports and has_vendor_or_banner)
+        or (effective_open_ports and has_vendor_or_banner)
         or len(stream_ports_open) >= 2
     ):
         confidence = "high"
@@ -865,7 +951,7 @@ def assess_lan_host_camera(
         vendor=host.vendor,
         label=_best_host_label(host),
         confidence=confidence,
-        open_ports=tuple(sorted(open_ports)),
+        open_ports=tuple(sorted(effective_open_ports)),
         onvif=onvif,
         reasons=tuple(reasons),
     )
@@ -1049,7 +1135,7 @@ def _rank_confidence(confidence: str) -> int:
 
 
 async def _collect_lan_hosts(duration_s: float) -> tuple[list[LANHost], str | None]:
-    """Run one bounded LAN sweep using ``LANInventoryPoller``."""
+    """Run one bounded LAN sweep using ``LANInventoryPoller`` enriched by ``BonjourPoller``."""
     from .cli import _backend
     from .lan import LANInventoryPoller
 
@@ -1060,13 +1146,32 @@ async def _collect_lan_hosts(duration_s: float) -> tuple[list[LANHost], str | No
     if conn is None or not conn.router_ip or not conn.ip_address:
         return [], "LAN unavailable: not associated to an IPv4 Wi-Fi network"
 
+    bonjour = None
+    try:
+        from .mdns import BonjourPoller
+
+        bonjour = BonjourPoller()
+    except Exception:  # noqa: BLE001
+        bonjour = None
+
     poller = LANInventoryPoller(
         connection_provider=lambda: conn,
+        bonjour_poller=bonjour,
+        bonjour_poller_provider=lambda: bonjour,
         active_probe_enabled=True,
         upnp_fetch_enabled=True,
         ssdp_timeout_s=min(3.0, max(1.0, duration_s * 0.4)),
     )
     hosts: list[LANHost] = []
+
+    async def _pump_bonjour() -> None:
+        if bonjour is None:
+            return
+        try:
+            async for _ in bonjour.events():
+                pass
+        except Exception:  # noqa: BLE001
+            pass
 
     async def _consume() -> None:
         async for update in poller.events():
@@ -1074,16 +1179,33 @@ async def _collect_lan_hosts(duration_s: float) -> tuple[list[LANHost], str | No
             break
 
     timed_out = False
+    bj_task = (
+        asyncio.create_task(_pump_bonjour(), name="checkup-mdns")
+        if bonjour is not None
+        else None
+    )
     task = asyncio.create_task(_consume(), name="checkup-lan")
     try:
         await asyncio.wait_for(task, timeout=max(3.0, duration_s))
     except asyncio.TimeoutError:
         timed_out = True
     finally:
+        if bj_task is not None:
+            bj_task.cancel()
         try:
             poller.stop()
         except Exception:  # noqa: BLE001
             pass
+        if bonjour is not None:
+            try:
+                bonjour.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        if bj_task is not None:
+            try:
+                await asyncio.wait_for(bj_task, timeout=0.5)
+            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
     if timed_out and not hosts:
         partial = poller.snapshot_hosts()
         if partial:
@@ -1099,12 +1221,12 @@ async def _collect_lan_hosts(duration_s: float) -> tuple[list[LANHost], str | No
 
 
 def _collect_wifi_aps() -> tuple[list[ScanResult], str | None]:
-    """Run one Wi-Fi scan via ``diting-tianer`` helper."""
+    """Run one Wi-Fi scan via ``diting.app`` helper."""
     from . import _helper
 
     binary = _helper.find_helper()
     if binary is None:
-        return [], "Wi-Fi scan unavailable: diting-tianer helper not found"
+        return [], "Wi-Fi scan unavailable: diting.app helper not found"
     try:
         results, _iface, err = _helper.scan_with_error(binary)
     except Exception as exc:  # noqa: BLE001
@@ -1115,13 +1237,13 @@ def _collect_wifi_aps() -> tuple[list[ScanResult], str | None]:
 async def _collect_ble_devices(
     duration_s: float = 4.0,
 ) -> tuple[list[BLEDevice], str | None]:
-    """Run one bounded BLE advertisement collection via ``diting-tianer``."""
+    """Run one bounded BLE advertisement collection via ``diting.app``."""
     from . import _helper
     from .ble import BLEPoller
 
     binary = _helper.find_helper()
     if binary is None:
-        return [], "BLE scan unavailable: diting-tianer helper not found"
+        return [], "BLE scan unavailable: diting.app helper not found"
 
     poller = BLEPoller(binary, presence_gate_s=0.0)
     latest_devices: list[BLEDevice] = []
@@ -1153,7 +1275,7 @@ async def _collect_ble_devices(
             return (
                 [],
                 "BLE scan unavailable: Bluetooth permission denied — run "
-                "'diting setup' to grant Bluetooth access to diting-tianer.app",
+                "'diting setup' to grant Bluetooth access to diting.app",
             )
         if perm == "incompatible":
             return (
@@ -1181,7 +1303,7 @@ async def _collect_ble_devices(
                 return (
                     [],
                     f"BLE scan unavailable: Bluetooth permission {auth} — run "
-                    "'diting setup' to grant Bluetooth access to diting-tianer.app",
+                    "'diting setup' to grant Bluetooth access to diting.app",
                 )
     return latest_devices, None
 

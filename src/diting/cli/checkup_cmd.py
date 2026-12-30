@@ -35,7 +35,7 @@ _RE_WIFI_UNAVAILABLE = re.compile(r"^Wi-Fi scan unavailable: (.+)$")
 _RE_BLE_UNAVAILABLE = re.compile(r"^BLE scan unavailable: (.+)$")
 _RE_BLE_PERM_SETUP = re.compile(
     r"^BLE scan unavailable: Bluetooth permission (denied|restricted|not_determined)"
-    r" — run 'diting setup' to grant Bluetooth access to diting-tianer\.app$"
+    r" — run 'diting setup' to grant Bluetooth access to (?:diting|diting-tianer)\.app$"
 )
 _RE_GW_UNAVAILABLE = re.compile(r"^Gateway audit unavailable: (.+)$")
 _RE_GW_RISKY_PORTS = re.compile(r"^risky gateway ports open: (.+)$")
@@ -113,7 +113,7 @@ def _localize_checkup_text(text: str) -> str:
     if m:
         return t(
             "BLE scan unavailable: Bluetooth permission {state} — run "
-            "'diting setup' to grant Bluetooth access to diting-tianer.app",
+            "'diting setup' to grant Bluetooth access to diting.app",
             state=t(m.group(1)),
         )
     m = _RE_BLE_UNAVAILABLE.match(text)

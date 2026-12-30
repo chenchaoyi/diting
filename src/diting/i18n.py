@@ -644,14 +644,6 @@ _ZH: dict[str, str] = {
     "timestamp:  {ts}": "时间：    {ts}",
     "Country": "区码",
     "Router": "网关",
-    "WARNING: SSID and BSSID are hidden. CoreWLAN is redacted by Location\n"
-    "         Services and neither diting-tianer nor SCDynamicStore returned\n"
-    "         them. Run `diting setup` to grant Location Services to\n"
-    "         diting-tianer.app, or see README's macOS 26 caveats section.\n":
-        "警告：SSID 与 BSSID 不可见。CoreWLAN 被「定位服务」隐藏，\n"
-        "      diting-tianer 与 SCDynamicStore 均未返回该信息。请运行\n"
-        "      `diting setup` 为 diting-tianer.app 授予「定位服务」权限，\n"
-        "      或参考 README 的「macOS 26 注意事项」一节。\n",
     "note: SSID/BSSID via SCDynamicStore fallback (CoreWLAN is redacted).\n":
         "提示：SSID 与 BSSID 来自 SCDynamicStore 旁路（CoreWLAN 已被隐藏）。\n",
 
@@ -1056,28 +1048,6 @@ _ZH: dict[str, str] = {
         "  （manufacturer-ID、GATT 服务、member UUID），以及苹果\n"
         "  Continuity 协议解析（AirDrop / AirPods / Watch 配对 / 热点 等）。\n"
         "  RSSI 用 EMA 平滑后作为排序键，列表行序不再因单包抖动而跳动。\n",
-    "  macOS 14.4+ redacts SSID / BSSID in scan results unless the\n"
-    "  caller has Location Services granted; CoreBluetooth refuses\n"
-    "  to enter poweredOn for processes without Bluetooth grant. A\n"
-    "  Terminal-launched Python CLI cannot earn either. The helper\n"
-    "  is a tiny Swift .app bundle that can — diting auto-builds\n"
-    "  it on first launch, opens it once so macOS shows the prompts,\n"
-    "  and from then on shells out to the bundle for unredacted\n"
-    "  scan data plus the BLE feed.\n\n"
-    "  Build / grant: ./helper/build.sh, then\n"
-    "    open helper/diting-tianer.app  (one-time, click Allow).\n"
-    "  Leave the bundle in place; do NOT move it to /Applications/\n"
-    "  (TCC keys grants by cdhash so a copy forces a re-grant).\n":
-        "  macOS 14.4+ 扫描结果里的 SSID / BSSID 会被遮蔽，除非调用者\n"
-        "  已获得「定位服务」授权；没有「蓝牙」授权的进程，CoreBluetooth\n"
-        "  也不会进入 poweredOn。从终端启动的 Python CLI 拿不到任何一项。\n"
-        "  辅助进程是一个小巧的 Swift .app 包 —— 它能 —— diting 首\n"
-        "  次启动时自动编译并 open 一次，让 macOS 弹出授权提示，之后所有\n"
-        "  扫描和 BLE 数据都通过它拿到完整结果。\n\n"
-        "  构建 / 授权：./helper/build.sh，然后\n"
-        "    open helper/diting-tianer.app  （一次性，点 Allow 即可）。\n"
-        "  让包留在原地；不要移动到 /Applications/\n"
-        "  （TCC 按 cdhash 记授权，复制 / 移动会强制让你重新授权）。\n",
     "  macOS 14.4+ redacts the SSID and BSSID of every AP in the scan\n"
     "  list to None unless the calling process has Location Services\n"
     "  permission, and a Python CLI launched from Terminal cannot get\n"
@@ -1524,8 +1494,6 @@ _ZH: dict[str, str] = {
     "Not paired. Run `diting companion pair` first.":
         "尚未配对。请先运行 `diting companion pair`。",
     "Remote camera disabled.": "已关闭远程摄像头。",
-    "Helper not found — install diting-tianer.app first.":
-        "未找到 helper——请先安装 diting-tianer.app。",
     "Testing camera access (a permission prompt may appear)…":
         "正在测试摄像头访问（可能会弹出权限提示）…",
     "warning: ignoring corrupt companion state ({err})":
@@ -2447,30 +2415,18 @@ _ZH: dict[str, str] = {
     "log spans {n} network switches — metrics mix multiple networks": "日志跨越 {n} 次网络切换 — 指标混合了多个网络",
     "Enable latency monitoring (`diting stream`) and re-run troubleshoot for accurate call-quality checks.": "请开启延迟监测（`diting stream`）后重新运行 troubleshoot 以准确评估通话质量。",
     "restricted": "受限",
-    "BLE scan unavailable: Bluetooth permission {state} — run 'diting setup' to grant Bluetooth access to diting-tianer.app":
-        "BLE 扫描不可用：蓝牙权限为「{state}」— 请运行 `diting setup` 为 diting-tianer.app 授予蓝牙权限",
     "BLE scan unavailable: helper missing ble-scan — rebuild or reinstall diting":
         "BLE 扫描不可用：helper 缺少 ble-scan — 请重新构建或重装 diting",
     "BLE scan unavailable: helper unavailable — run 'diting setup' or reinstall diting":
         "BLE 扫描不可用：helper 不可用 — 请运行 `diting setup` 或重装 diting",
     "BLE scan unavailable: Bluetooth powered off or helper exited with error":
         "BLE 扫描不可用：蓝牙可能已关闭，或 helper 异常退出",
-    "diting-tianer helper not found; cannot scan Wi-Fi":
-        "未找到 diting-tianer helper，无法扫描 Wi-Fi",
-    "diting-tianer helper not found; cannot scan BLE":
-        "未找到 diting-tianer helper，无法扫描 BLE",
     "not associated; cannot enumerate the LAN":
         "当前未连接 Wi-Fi，无法枚举局域网设备",
-    "BLE unavailable (permission: denied) — run `diting setup` or grant Bluetooth access to diting-tianer.app in System Settings → Privacy & Security → Bluetooth":
-        "BLE 不可用（蓝牙权限：未授权）— 请运行 `diting setup`，或在「系统设置 → 隐私与安全性 → 蓝牙」中为 diting-tianer.app 授权",
     "BLE unavailable (helper incompatible: missing ble-scan) — rebuild with `make helper` or reinstall diting":
         "BLE 不可用（helper 不兼容：缺少 ble-scan）— 请执行 `make helper` 重新构建或重装 diting",
-    "BLE unavailable (permission: unavailable) — reinstall diting-tianer.app or run `diting setup`":
-        "BLE 不可用（权限不可用）— 请重新安装 diting-tianer.app 或运行 `diting setup`",
     "BLE scan failed (Bluetooth may be powered off or helper exited with error)":
         "BLE 扫描失败（蓝牙可能已关闭，或 helper 异常退出）",
-    "BLE unavailable (Bluetooth permission: {state}) — run `diting setup` to grant Bluetooth access to diting-tianer.app":
-        "BLE 不可用（蓝牙权限：{state}）— 请运行 `diting setup` 为 diting-tianer.app 授予蓝牙权限",
     "Ping": "Ping 探测",
     "Ports": "端口扫描",
     "WoL": "网络唤醒",
@@ -2581,4 +2537,73 @@ _ZH: dict[str, str] = {
         "运行 `brew upgrade --cask diting` 进行升级。",
     "updating diting via Homebrew (`brew upgrade --cask diting`) …":
         "正在通过 Homebrew（`brew upgrade --cask diting`）升级 diting …",
+    # Round 1 convergence — `diting.app` guidance copy sweep & TUI/CLI polish
+    "WARNING: SSID and BSSID are hidden. CoreWLAN is redacted by Location\n"
+    "         Services and neither diting.app nor SCDynamicStore returned\n"
+    "         them. Run `diting setup` to grant Location Services to\n"
+    "         diting.app, or see README's macOS 26 caveats section.\n":
+        "警告：SSID 与 BSSID 不可见。CoreWLAN 被「定位服务」隐藏，\n"
+        "      diting.app 与 SCDynamicStore 均未返回该信息。请运行\n"
+        "      `diting setup` 为 diting.app 授予「定位服务」权限，\n"
+        "      或参考 README 的「macOS 26 注意事项」一节。\n",
+    "note: diting.app not found and could not be built.\n"
+    "      Scan list will be TCC-redacted. To fix, install the\n"
+    "      Swift toolchain (Xcode CLT) and rerun, or build helper/\n"
+    "      manually. See README's helper section.":
+        "提示：未找到 diting.app，且自动构建失败。\n"
+        "      扫描列表将被 TCC 隐藏。请安装 Swift 工具链（Xcode CLT）\n"
+        "      后重试，或手动构建 helper/ 目录。详见 README 的\n"
+        "      「Helper」一节。",
+    "  macOS 14.4+ redacts SSID / BSSID in scan results unless the\n"
+    "  caller has Location Services granted; CoreBluetooth refuses\n"
+    "  to enter poweredOn for processes without Bluetooth grant. A\n"
+    "  Terminal-launched Python CLI cannot earn either. The helper\n"
+    "  is a tiny Swift .app bundle that can — diting auto-builds\n"
+    "  it on first launch, opens it once so macOS shows the prompts,\n"
+    "  and from then on shells out to the bundle for unredacted\n"
+    "  scan data plus the BLE feed.\n\n"
+    "  Build / grant: ./helper/build.sh, then\n"
+    "    open helper/diting.app  (one-time, click Allow).\n"
+    "  Leave the bundle in place; do NOT move it to /Applications/\n"
+    "  (TCC keys grants by cdhash so a copy forces a re-grant).\n":
+        "  macOS 14.4+ 扫描结果里的 SSID / BSSID 会被遮蔽，除非调用者\n"
+        "  已获得「定位服务」授权；没有「蓝牙」授权的进程，CoreBluetooth\n"
+        "  也不会进入 poweredOn。从终端启动的 Python CLI 拿不到任何一项。\n"
+        "  辅助进程是一个小巧的 Swift .app 包 —— 它能 —— diting 首\n"
+        "  次启动时自动编译并 open 一次，让 macOS 弹出授权提示，之后所有\n"
+        "  扫描和 BLE 数据都通过它拿到完整结果。\n\n"
+        "  构建 / 授权：./helper/build.sh，然后\n"
+        "    open helper/diting.app  （一次性，点 Allow 即可）。\n"
+        "  让包留在原地；不要移动到 /Applications/\n"
+        "  （TCC 按 cdhash 记授权，复制 / 移动会强制让你重新授权）。\n",
+    "Enable diting there, then re-run `diting setup`.":
+        "在那里启用 diting，然后重新运行 `diting setup`。",
+    "Wi-Fi scan unavailable: diting.app helper not found":
+        "Wi-Fi 扫描不可用：未找到 diting.app 辅助应用",
+    "BLE scan unavailable: diting.app helper not found":
+        "BLE 扫描不可用：未找到 diting.app 辅助应用",
+    "BLE scan unavailable: Bluetooth permission {state} — run 'diting setup' to grant Bluetooth access to diting.app":
+        "BLE 扫描不可用：蓝牙权限为「{state}」— 请运行 `diting setup` 为 diting.app 授予蓝牙权限",
+    "diting.app helper not found; cannot scan Wi-Fi":
+        "未找到 diting.app 辅助应用，无法扫描 Wi-Fi",
+    "diting.app helper not found; cannot scan BLE":
+        "未找到 diting.app 辅助应用，无法扫描 BLE",
+    "BLE unavailable (permission: denied) — run `diting setup` or grant Bluetooth access to diting.app in System Settings → Privacy & Security → Bluetooth":
+        "BLE 不可用（蓝牙权限：未授权）— 请运行 `diting setup`，或在「系统设置 → 隐私与安全性 → 蓝牙」中为 diting.app 授权",
+    "BLE unavailable (permission: unavailable) — reinstall diting.app or run `diting setup`":
+        "BLE 不可用（权限不可用）— 请重新安装 diting.app 或运行 `diting setup`",
+    "BLE unavailable (Bluetooth permission: {state}) — run `diting setup` to grant Bluetooth access to diting.app":
+        "BLE 不可用（蓝牙权限：{state}）— 请运行 `diting setup` 为 diting.app 授予蓝牙权限",
+    "Forwarding runs while `diting daemon`, `diting`, or `diting stream` is active.":
+        "当 `diting daemon`、`diting` 或 `diting stream` 运行时会自动转发事件。",
+    "open 7-day network health, outage attribution & newcomer report":
+        "打开最近 7 天网络稳定性、断网归因与新设备报告",
+    "manage the 24x7 background launchd sentinel":
+        "管理 7x24 后台 launchd 常驻守护进程",
+    "7-day network stability, fault attribution & newcomer report":
+        "最近 7 天网络稳定性评分、断网归因与陌生设备报告",
+    "list recorded connectivity outages and merged uptime":
+        "查看历史断网时间线与合并可用率",
+    "(loading 7-day network report)":
+        "（正在加载最近 7 天网络报告）",
 }

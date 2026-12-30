@@ -210,7 +210,7 @@ def _companion_status(*, json_mode: bool = False) -> None:
     print(t("relay:   {url}", url=st.relay_url))
     print(t("last sequence: {n}", n=st.last_seq))
     print(t("remote camera: on") if st.camera_enabled else t("remote camera: off"))
-    print(t("Forwarding runs while `diting` or `diting stream` is active."))
+    print(t("Forwarding runs while `diting daemon`, `diting`, or `diting stream` is active."))
 
 
 def _companion_unpair(*, json_mode: bool = False) -> None:

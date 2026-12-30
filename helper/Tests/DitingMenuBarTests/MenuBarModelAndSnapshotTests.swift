@@ -302,4 +302,102 @@ final class MenuBarModelAndSnapshotTests: XCTestCase {
         XCTAssertNil(firstUnknownGUIArg(["--menubar", "-AppleLanguages", "(zh-Hans)", "-NSQuitAlwaysKeepsWindows", "NO"]))
         XCTAssertEqual(firstUnknownGUIArg(["--menubar", "bogus-cmd"]), "bogus-cmd")
     }
+
+    func testDaemonFlockLivenessRejectsRecycledPIDWhenFlockUnlockedAndAcceptsLockedFlock() throws {
+        let stateDir = ditingStateDirURL()
+        let lockURL = stateDir.appendingPathComponent("daemon.lock")
+        let flockURL = stateDir.appendingPathComponent("daemon.flock")
+
+        // Write our own live PID into daemon.lock to simulate PID recycling after a crash,
+        // and create an UNLOCKED daemon.flock file on disk.
+        try JSONSerialization.data(withJSONObject: ["pid": Int(getpid())]).write(to: lockURL)
+        try Data().write(to: flockURL)
+
+        XCTAssertFalse(
+            isDaemonAliveInStateDir(stateDir, pid: Int(getpid())),
+            "Unlocked daemon.flock must reject a recycled live PID"
+        )
+        let snapUnlocked = readLiveMenuSnapshot(
+            radioProvider: { LiveRadioSnapshot(isAssociated: true, ssid: "Studio-5G", rssiDbm: -50) }
+        )
+        XCTAssertFalse(snapUnlocked.daemonRunning)
+
+        // Now hold an active kernel LOCK_EX on daemon.flock from this test descriptor.
+        let fd = open(flockURL.path, O_RDWR)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer {
+            _ = flock(fd, LOCK_UN)
+            close(fd)
+        }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+
+        XCTAssertTrue(
+            isDaemonAliveInStateDir(stateDir, pid: Int(getpid())),
+            "Held LOCK_EX on daemon.flock must report daemon alive"
+        )
+        let snapLocked = readLiveMenuSnapshot(
+            radioProvider: { LiveRadioSnapshot(isAssociated: true, ssid: "Studio-5G", rssiDbm: -50) }
+        )
+        XCTAssertTrue(snapLocked.daemonRunning)
+        XCTAssertEqual(snapLocked.daemonPid, Int(getpid()))
+    }
+
+    func testWarmingUpDaemonStatusFallsBackToLiveRadioWithoutStaleRTT() throws {
+        let stateDir = ditingStateDirURL()
+        try JSONSerialization.data(withJSONObject: ["pid": Int(getpid())])
+            .write(to: stateDir.appendingPathComponent("daemon.lock"))
+        let nowISO = ISO8601DateFormatter().string(from: Date())
+        let warmingDoc: [String: Any] = [
+            "running": true,
+            "warming_up": true,
+            "pid": Int(getpid()),
+            "updated_at": nowISO,
+            "scene": "home",
+        ]
+        try JSONSerialization.data(withJSONObject: warmingDoc)
+            .write(to: stateDir.appendingPathComponent("daemon-status.json"))
+
+        let snap = readLiveMenuSnapshot(
+            radioProvider: {
+                LiveRadioSnapshot(
+                    isAssociated: true,
+                    ssid: "Warmup-WiFi",
+                    bssid: "aa:bb:cc:11:22:33",
+                    rssiDbm: -49
+                )
+            }
+        )
+        XCTAssertTrue(snap.daemonRunning)
+        XCTAssertTrue(snap.isAssociated)
+        XCTAssertEqual(snap.ssid, "Warmup-WiFi")
+        XCTAssertEqual(snap.rssiDbm, -49)
+        XCTAssertNil(snap.gatewayRttMs)
+        XCTAssertEqual(snap.scene, "home")
+    }
+
+    func testLocalizeCheckupReasonTranslatesStructuredReasonsInChineseMode() {
+        XCTAssertEqual(
+            localizeCheckupReason("ONVIF WS-Discovery (Hikvision DS-2CD)", zh: true),
+            "ONVIF 设备发现（Hikvision DS-2CD）"
+        )
+        XCTAssertEqual(
+            localizeCheckupReason("camera ports open: 554 (RTSP), 8000 (Camera-SDK/HTTP)", zh: true),
+            "开放摄像头端口：554 (RTSP), 8000 (Camera-SDK/HTTP)"
+        )
+        XCTAssertEqual(
+            localizeCheckupReason("risky gateway ports open: 23, 7547", zh: true),
+            "网关开放高危端口：23, 7547"
+        )
+        XCTAssertEqual(
+            localizeCheckupReason("UPnP IGD has 2 active port-forwarding rule(s)", zh: true),
+            "UPnP IGD 存在 2 条生效的端口映射规则"
+        )
+        // English mode leaves wire strings untouched.
+        let raw = "camera ports open: 554 (RTSP)"
+        XCTAssertEqual(localizeCheckupReason(raw, zh: false), raw)
+        XCTAssertEqual(localizeCheckupTitle("(hidden SSID)", zh: true), "<隐藏 SSID>")
+        XCTAssertEqual(localizeCheckupTitle("Router / Gateway", zh: true), "路由器 / 网关")
+        XCTAssertEqual(localizeCheckupTitle("Unknown tracker", zh: true), "未知追踪器")
+        XCTAssertEqual(localizeCheckupTitle("(hidden SSID)", zh: false), "(hidden SSID)")
+    }
 }

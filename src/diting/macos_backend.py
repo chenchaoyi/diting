@@ -530,7 +530,7 @@ class MacOSWiFiBackend(WiFiBackend):
         return self._networks_to_scan_results(cached)
 
     def scan(self) -> list[ScanResult]:
-        # Helper-first: if the diting-tianer.app is installed it owns
+        # Helper-first: if diting.app is installed it owns
         # the Location Services grant and returns unredacted SSID /
         # BSSID. Empty result (helper not installed, or installed but
         # crashed) falls through to direct CoreWLAN, which still yields

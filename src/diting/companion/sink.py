@@ -23,7 +23,7 @@ from .push_policy import PushPolicy
 from .push_summary import push_summary
 from .relay_client import RelayClient
 from .protocol.events_schema import LOCAL_ONLY_FIELDS as _LOCAL_ONLY_FIELDS
-from .state import PairingState, load_state
+from .state import PairingState, _read_seq_cursor, load_state, seq_path_for
 
 PUSH_PRIVACY_ENV = "DITING_COMPANION_PUSH_PRIVACY"
 PUSH_PRIVACY_OPAQUE = "opaque"
@@ -65,11 +65,19 @@ class CompanionSink:
         self._lock = threading.Lock()
         self._unpaired = False
         self._state_mtime_ns: int | None = None
+        initial_seq = max(0, int(state.last_seq))
         if state_path is not None:
             try:
                 self._state_mtime_ns = state_path.stat().st_mtime_ns
+                initial_seq = max(
+                    initial_seq,
+                    _read_seq_cursor(seq_path_for(state_path), state.channel),
+                )
             except OSError:
                 self._state_mtime_ns = None
+        state.last_seq = initial_seq
+        self._seq_cursor = initial_seq
+        self._persisted_seq = initial_seq
         # Media rides its own in-memory sequence, NOT the persisted event
         # `last_seq`: media is ephemeral (delete-on-read) so it needs no
         # durable cursor, and sharing the event cursor would make the phone's
@@ -205,13 +213,16 @@ class CompanionSink:
                 payload.get("type") == "insight"
                 and payload.get("severity") == "critical"
             )
-        # Hold _lock across next_seq() + seal_event() + enqueue() so concurrent
-        # callers (event loop + camera audit thread) enqueue strictly in
-        # monotonic seq order and never cause mobile pull cursor skips.
+        # Hold _lock across in-memory seq allocation + seal_event() + enqueue()
+        # so concurrent callers (UI/event loop + camera audit thread) enqueue
+        # strictly in monotonic seq order with zero synchronous fsync() on the
+        # UI thread; `.seq` is persisted once per `flush()` batch.
         with self._lock:
             if self._unpaired or self._client.auth_rejected:
                 return
-            seq = self._state.next_seq(self._state_path)
+            self._seq_cursor += 1
+            seq = self._seq_cursor
+            self._state.last_seq = seq
             envelope = seal_event(
                 self._key,
                 channel=self._state.channel,
@@ -258,8 +269,34 @@ class CompanionSink:
         self._enqueue_payload(payload, silent=True)
         return True
 
+    def persist_seq(self) -> None:
+        """Persist the highest allocated in-memory ``seq`` to the sibling
+        ``.seq`` file once per batch (no-op when clean, unpaired, or stateless)."""
+        path = self._state_path
+        if path is None:
+            return
+        with self._lock:
+            if self._unpaired or self._client.auth_rejected:
+                return
+            target = self._seq_cursor
+            if target <= self._persisted_seq:
+                return
+        if not path.exists():
+            self._sync_state_from_disk()
+            return
+        try:
+            persisted = self._state.persist_seq(path, min_seq=target)
+        except OSError:
+            return
+        with self._lock:
+            if persisted > self._persisted_seq:
+                self._persisted_seq = persisted
+            if persisted > self._seq_cursor:
+                self._seq_cursor = persisted
+
     def close(self) -> None:
-        """Stop any further outbound relay flushes immediately."""
+        """Persist any dirty in-memory seq (unless unpaired) and stop flushes."""
+        self.persist_seq()
         self._client.close()
 
     def flush(
@@ -268,4 +305,5 @@ class CompanionSink:
         *,
         deadline_s: float | None = None,
     ):
+        self.persist_seq()
         return self._client.flush(max_batch, deadline_s=deadline_s)

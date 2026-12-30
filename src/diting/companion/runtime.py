@@ -99,9 +99,6 @@ async def flush_loop(sink: "CompanionSink", *, interval: float = FLUSH_INTERVAL_
                 )
             except Exception:
                 pass
-        close = getattr(sink, "close", None)
-        if callable(close):
-            close()
         raise
 
 
@@ -344,6 +341,10 @@ class DesktopStatusThrottle:
 
     def should_emit(self, payload: dict[str, Any]) -> bool:
         now = self._monotonic()
+        weekly = payload.get("weekly_summary")
+        weekly_grade = (
+            weekly.get("grade") if isinstance(weekly, dict) else None
+        )
         sig = (
             payload.get("online"),
             payload.get("link_state"),
@@ -351,6 +352,9 @@ class DesktopStatusThrottle:
             payload.get("ssid"),
             payload.get("bssid"),
             payload.get("camera_enabled"),
+            payload.get("gateway_rtt_ms") is not None,
+            payload.get("wan_rtt_ms") is not None,
+            weekly_grade,
             payload.get("lan_count"),
             payload.get("daemon_active"),
             payload.get("recent_outages"),
@@ -362,7 +366,7 @@ class DesktopStatusThrottle:
             self._last_ble_count = ble_count
             return True
         elapsed = now - self._last_sent_at
-        critical_changed = sig[:6] != self._last_sig[:6]
+        critical_changed = sig[:9] != self._last_sig[:9]
         other_changed = (
             sig != self._last_sig
             or abs(ble_count - self._last_ble_count) >= self._ble_delta_threshold
@@ -473,7 +477,7 @@ def run_remote_checkup_sync(
             ble_duration_s=2.5,
             lan_hosts=lan_hosts if lan_hosts else None,
             wifi_aps=wifi_aps if wifi_aps else None,
-            ble_devices=ble_devices if ble_devices else None,
+            ble_devices=ble_devices,
         )
     )
     gw = report.gateway_audit

@@ -112,7 +112,7 @@ def _route_denied_to_settings(key: str) -> None:
     _sprint()
     _sprint(t("{label} looks denied — macOS will not prompt again.", label=label))
     _sprint(t("Opening System Settings → Privacy & Security → {label}.", label=label))
-    _sprint(t("Enable diting-tianer there, then re-run `diting setup`."))
+    _sprint(t("Enable diting there, then re-run `diting setup`."))
 
 
 def _run_update(args: list[str]) -> None:
@@ -217,7 +217,7 @@ def _run_setup(args: list[str]) -> None:
     binary = _helper.find_helper() or _helper.try_build()
     if binary is None:
         msg = (
-            "diting-tianer helper not found and could not be built; "
+            "diting.app helper not found and could not be built; "
             "install it (see the README) or build helper/ with the Swift toolchain"
         )
         if json_mode:
@@ -412,7 +412,7 @@ def _ensure_helper_ready() -> str | None:
         binary = _helper.try_build()
     if binary is None:
         print(t(
-            "note: diting-tianer not found and could not be built.\n"
+            "note: diting.app not found and could not be built.\n"
             "      Scan list will be TCC-redacted. To fix, install the\n"
             "      Swift toolchain (Xcode CLT) and rerun, or build helper/\n"
             "      manually. See README's helper section."

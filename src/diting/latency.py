@@ -298,6 +298,7 @@ class LatencyPoller:
         interval_s: float = 1.0,
         dns_refresh_s: float = 60.0,
         window_s: float = 60.0,
+        timeout_s: float = 1.0,
         ping_path: str = "/sbin/ping",
         clock: Callable[[], float] | None = None,
         dns_resolver: Callable[[str | None], str | None] | None = None,
@@ -313,6 +314,7 @@ class LatencyPoller:
         self._interval_s = interval_s
         self._dns_refresh_s = dns_refresh_s
         self._window_s = window_s
+        self._timeout_s = max(0.1, float(timeout_s))
         self._ping_path = ping_path
         self._clock = clock or time.monotonic
         self._dns_resolver = dns_resolver or _resolve_dns_anchor
@@ -562,19 +564,25 @@ class LatencyPoller:
             await asyncio.sleep(self._interval_s)
 
     def _ping_once(self, target: str, ip: str) -> LatencySample:
-        """Fork-and-wait one ``ping -c 1 -W 1000 -t 64 <ip>`` call (or
-        ``/sbin/ping6 -c 1 <ip>`` for IPv6 addresses when using the default
-        macOS ping binary).
+        """Fork-and-wait one ``/sbin/ping -n -c 1 -i 0.1 -W 1000 -t 1 <ip>``
+        call (or ``/sbin/ping6 -n -c 1 -i 0.1 <ip>`` for IPv6 addresses when
+        using the default macOS ping binary).
 
-        macOS' ``-W`` is in milliseconds (1 ms is meaningless); we pass
-        1000 so a network outage caps the call at ~1 s. ``-t`` is the
-        IP TTL, not a time bound.
+        On macOS BSD ``/sbin/ping``, ``-W`` is per-packet wait in ms (1000 ms)
+        and ``-t`` is total timeout in seconds (1 s; IP TTL is ``-m``). ``-n``
+        suppresses reverse-DNS PTR lookups on output.
         """
         ts = datetime.now().astimezone()
-        if ":" in ip and self._ping_path == "/sbin/ping":
-            cmd = ["/sbin/ping6", "-c", "1", ip]
+        if self._ping_path == "/sbin/ping":
+            if ":" in ip:
+                cmd = ["/sbin/ping6", "-n", "-c", "1", "-i", "0.1", ip]
+            else:
+                cmd = [
+                    "/sbin/ping", "-n", "-c", "1", "-i", "0.1",
+                    "-W", "1000", "-t", "1", ip,
+                ]
         else:
-            cmd = [self._ping_path, "-c", "1", "-W", "1000", "-t", "64", ip]
+            cmd = [self._ping_path, "-n", "-c", "1", "-W", "1000", ip]
         try:
             proc = subprocess.run(
                 cmd,
@@ -608,15 +616,17 @@ class LatencyPoller:
 
         Times the SYN/ACK handshake and records the elapsed time as
         rtt_ms. Connection failure / refusal / timeout all surface as
-        loss. The 1.0 s timeout matches the ICMP path's per-call cap
-        so the diagnostic-panel cadence stays even.
+        loss. If ``sock.connect()`` succeeds yet userland elapsed time
+        exceeds ``1.25 * self._timeout_s``, OS thread scheduling stalled
+        after kernel handshake completion — keep ``lost=False`` while
+        discarding the scheduler-inflated RTT timing (``rtt_ms=None``).
         """
         import socket
         ts = datetime.now().astimezone()
         family = socket.AF_INET6 if ":" in ip else socket.AF_INET
         sock = socket.socket(family, socket.SOCK_STREAM)
-        sock.settimeout(1.0)
-        start = time.monotonic()
+        sock.settimeout(self._timeout_s)
+        start = self._clock()
         try:
             sock.connect((ip, port))
         except (socket.timeout, OSError):
@@ -629,7 +639,13 @@ class LatencyPoller:
                 sock.close()
             except OSError:
                 pass
-        rtt_ms = (time.monotonic() - start) * 1000.0
+        elapsed_s = max(0.0, self._clock() - start)
+        if elapsed_s > self._timeout_s * 1.25:
+            return LatencySample(
+                ts=ts, target=target, target_ip=ip,
+                rtt_ms=None, lost=False,
+            )
+        rtt_ms = elapsed_s * 1000.0
         return LatencySample(
             ts=ts, target=target, target_ip=ip,
             rtt_ms=rtt_ms, lost=False,

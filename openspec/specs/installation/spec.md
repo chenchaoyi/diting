@@ -361,3 +361,10 @@ When `diting` is installed via Homebrew Cask (`/Caskroom/diting/` in the resolve
 #### Scenario: `diting update` under a Homebrew Cask installation
 - **WHEN** `diting update` runs from a frozen binary resolved under `/opt/homebrew/Caskroom/diting/3.0.0/diting-3.0.0/libexec/diting/diting` and a newer release is available
 - **THEN** `diting update --check` instructs the user to run `brew upgrade --cask diting`, and `diting update` invokes `brew upgrade --cask diting` instead of `install.sh`
+
+### Requirement: Homebrew Cask upgrades SHALL manage launchctl daemon lifecycle and restore active services
+`scripts/render_homebrew_cask.py` SHALL declare `launchctl: "dev.ccy.diting.daemon"` alongside `quit: "dev.ccy.diting.desktop"` in the Cask `uninstall` stanza. `update.run_homebrew_upgrade()` SHALL snapshot pre-upgrade `launchd` plist, daemon, and Menu Bar liveness before invoking `brew upgrade --cask diting` and best-effort restore active daemon (`diting daemon install` / `restart`) and Menu Bar (`open -g -n`) afterwards.
+
+#### Scenario: Homebrew Cask renders launchctl and quit uninstall directives
+- **WHEN** `scripts/render_homebrew_cask.py` renders `Casks/diting.rb`
+- **THEN** the `uninstall` stanza includes both `launchctl: "dev.ccy.diting.daemon"` and `quit: "dev.ccy.diting.desktop"` and passes `ruby -c`

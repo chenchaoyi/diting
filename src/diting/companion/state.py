@@ -135,6 +135,57 @@ class PairingState:
         )
         return path
 
+    def persist_seq(
+        self,
+        path: Path | None = None,
+        *,
+        min_seq: int | None = None,
+    ) -> int:
+        """Persist the monotonic sequence cursor in the sibling ``.seq`` file
+        once per batch without rewriting ``diting-companion.json`` or
+        resurrecting ``.seq`` when ``path`` has been unpaired on disk."""
+        state_path = path or default_state_path()
+        if not state_path.exists():
+            return self.last_seq
+        sp = seq_path_for(state_path)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = _seq_lock_path_for(sp)
+        lock_fd = os.open(
+            os.fspath(lock_path),
+            os.O_RDWR | os.O_CREAT,
+            0o600,
+        )
+        try:
+            try:
+                os.fchmod(lock_fd, 0o600)
+            except OSError:
+                pass
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            try:
+                if not state_path.exists():
+                    return self.last_seq
+                disk_seq = _read_seq_cursor(sp, self.channel)
+                target = max(
+                    self.last_seq,
+                    disk_seq,
+                    int(min_seq) if min_seq is not None else 0,
+                )
+                self.last_seq = target
+                if target > disk_seq or not sp.exists():
+                    atomic_write_text(
+                        sp,
+                        json.dumps(
+                            {"channel": self.channel, "last_seq": target},
+                            ensure_ascii=False,
+                        ) + "\n",
+                        mode=0o600,
+                    )
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+        return self.last_seq
+
     def next_seq(self, path: Path | None = None) -> int:
         """Advance + persist the monotonic sequence in the sibling ``.seq``
         cursor without rewriting ``diting-companion.json``."""
