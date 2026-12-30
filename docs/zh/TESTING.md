@@ -11,39 +11,47 @@
 
 ---
 
-## 1. 范围
+## 1. 范围与六端面覆盖
 
-### 在范围内
+`diting` 由六个协同产品端面（`CLI`、`TUI`、`Daemon`、`Menu Bar`、`Relay` 以及跨仓 `Mobile` 协议一致性）组成，横跨 Python、Swift（`helper/`）与 Cloudflare Worker JavaScript（`relay/`）三套技术栈。
 
-- **决定 diting 显示什么的纯逻辑变换**：AP 解析、信号频段标签、
-  扫描 / 连接合并、按 AP 分组聚簇。
-- **外部协议解析**：辅助子进程的 JSON（schema v1 与 v2）、清单 YAML
-  加载。
-- **TUI 冒烟**：App 能 mount，每个绑定都能触发不报错，help 模态能
-  打开和关闭。
+### 自动化覆盖范围（纳入 `make check` 与 CI）
 
-### 不在范围内
+- **纯逻辑变换与领域模型（`L1`）**：物理 AP 聚簇、BLE 广播协议解码与抗轮换稳定身份、局域网设备分类、7 天稳定性评分与故障归因、房间隐私与网关体检评分、Swift 状态快照/配对 URI/体检 JSON 解析器，以及端到端加密原语。
+- **组件与端面契约（`L2`）**：CLI `--json` 纯净 `stdout`/`stderr` 与退出码契约、Textual 面板与弹窗组件、**SwiftUI 菜单栏在真实 AppKit `NSHostingView` 下的双语排版零截断（`NSTextField` 固有宽度校验）与像素级渲染可观测性断言（`cd helper && swift test`）**，以及 `companion-protocol` v4 JSON Schema 与黄金测试向量一致性。
+- **运行时与跨组件集成（`L3`）**：无头 `CaptureEngine` + `diting daemon` 生命周期、非阻塞 WebSocket/HTTP 协同桥与 `CameraSessionDriver`、Swift `DirectoryFileWatcher`（`kqueue` 目录监听）+ 模拟 CLI 控制器集成，以及 Cloudflare `workerd` + Durable Object（`ChannelHub`）+ D1 盲中继运行时测试（`cd relay && npm test`）。
+- **应用级操作旅程（`L4`）**：16 个中英文合成 TUI 全屏交互与视觉断言场景（`scripts/tui_snapshot.py --mode regression --check`，共 48 项断言），以及安装器与 `.command` 脚本在 POSIX `/bin/sh` 下的真实执行旅程。
+- **横向质量与架构门禁（`G`）**：`ruff`、`./scripts/check-design.sh`（工作流守卫、锁定 OpenSpec 2.2.0、中英文文档镜像对称、协议 SHA-256 清单，以及 **`scripts/check_test_architecture.py` 分层测试目录完整性门禁**）与 Hardened Runtime / 公证校验。
 
-- **真实 CoreWLAN / SCDynamicStore 调用**。结果取决于测试瞬间是否
-  存在 Wi-Fi 关联，既不确定也无法在 CI runner 上跑。SCDynamicStore
-  的 bplist 解析也不在范围内 —— 没有合适办法在不快照原始字节的前提下
-  造一个具有代表性的 fixture。
-- **Swift 辅助二进制本身**。开发期手工测；Python 这一侧在
-  `subprocess.run` 边界 mock。
-- **视觉渲染**（颜色、信号条宽度、对齐）。冒烟测试证明 App 能 compose；
-  像素级截图脆弱，性价比不高。
-- **性能**。轮询与渲染受 helper 子进程 I/O 主导；偶尔肉眼观察，不做
-  benchmark。
+### 显式物理与系统边界（`M` —— 人工 / 真机验收边界）
+
+- **真实射频场与 macOS 系统 TCC 弹窗**：无状态 CI 在硬件边界注入确定性桩或 `LiveRadioSnapshot`；真实 macOS 首次隐私授权弹窗、实体 iPhone OTA 远程相机与 APNs NSE 推送解密、以及物理 Intel Mac 真机均在每次发版的结构化测试报告（`docs/zh/RELEASE.md`）中如实记录执行证据或未覆盖边界。
 
 ---
 
-## 2. 分层
+## 2. 验证分层体系（对标 `gtmux` 边界分层模型）
 
-| 层 | 位置 | 证明的事 |
-|---|---|---|
-| 单元 | `tests/test_*.py`（除 tui_smoke） | 每个纯函数在其全部输入空间内表现符合规约，包括来自真实 bug 的回归用例。 |
-| 冒烟 | `tests/test_tui_smoke.py` | Textual App 能被 compose、mount、走完每个绑定、unmount，全程不抛异常。使用一个返回确定数据的 `_FakeBackend`。 |
-| 快照回归 | `scripts/tui_snapshot.py --mode regression` | 11 个场景在固定合成输入下渲染 TUI；断言验证面板内容、模态布局、解码输出。CI 失败时上传 `snapshot-output/`。 |
+测试分层按**所验证的系统边界**划分，而非按编程语言划分——Python、Swift 与 JavaScript 各自均可覆盖多个验证层级：
+
+| 层级 | 要回答的问题与可观察判据 | `diting` 对应测试套件与入口 | 环境假设与诚实边界 |
+|---|---|---|---|
+| **L1 · 单元 / 纯逻辑** | 独立解析器、分类器、评分器与状态机在正常、边界与异常输入下是否产出精确结果？ | `tests/test_*.py`（纯逻辑、解码器、周报、体检、加密）、`helper/Tests/DitingMenuBarTests/MenuBarModelAndSnapshotTests.swift` | 合成时钟与输入；不直接证明 AppKit 实际排版或子进程接线 |
+| **L2 · 组件 / 契约** | 单个 UI 组件、CLI 动词或协议边界是否正确消费状态、完整绘制无截断并输出合规结构？ | `tests/test_cli*.py`、`tests/test_tui_*.py`、`helper/Tests/DitingMenuBarTests/MenuBarLayoutAndTruncationTests.swift`（`NSHostingView` 中英零截断与像素差分）、`make sync-mobile-check` | 离屏 `NSHostingView` / 合成后端；不代表 `launchd` 常驻或真实无线网卡 |
+| **L3 · 运行时集成** | 多个模块在真实异步事件循环、`kqueue`、多线程、管道与 Worker 运行时中能否无死锁配合？ | `tests/test_menubar_camera_and_daemon_sync.py`、`tests/test_stage3_daemon_and_menubar.py`、`helper/Tests/DitingMenuBarTests/MenuBarControllerIntegrationTests.swift`、`cd relay && npm test`（`workerd` + DO + D1） | 隔离临时目录 / 桩 CLI 或本地 `workerd`；不等同于公网生产边缘节点 |
+| **L4 · 应用操作旅程** | 用户能否在渲染后的完整界面与打包产物上走通多步交互流程？ | `scripts/tui_snapshot.py --mode regression --check`（16 个中英场景、48 项断言）、安装器与 `.command` `/bin/sh` 执行验证 | 合成输入驱动；真机射频巡检使用 `--mode explore` |
+| **G · 质量与架构门禁** | 源码、OpenSpec、双语文档、协议哈希与三端测试目录是否满足全局结构不变量？ | `make lint`、`./scripts/check-design.sh`、`python3 scripts/check_test_architecture.py`（`make test-design`） | 拦截漂移与漏登记测试；结构门禁是对行为断言的补充而非替代 |
+| **M · 人工 / 真机边界** | 系统原生 TCC 授权、Gatekeeper 公证验签、真实射频环境与手机实机联动是否可用？ | 安装后实机冒烟（`spctl`、`stapler`、`diting status/scan/checkup/daemon`、iPhone 扫码与远程相机实测） | 按 `docs/zh/RELEASE.md` 记录精确命令、结果与时间戳 |
+
+### 六端面 × 验证层级覆盖矩阵
+
+| 产品端面 | L1（纯逻辑） | L2（组件 / 契约） | L3（运行时集成） | L4 / G / M |
+|---|---|---|---|---|
+| **CLI** | 参数/时长解析、退出码映射 | `test_cli*.py`（`--json` 纯净流与中英报错契约） | 子进程与 `capture` 会话生命周期 | `capabilities --json` 自描述门禁 |
+| **TUI** | 漫游评分、CJK 单元格列宽计算 | Textual 面板与弹窗测试（`test_tui_*.py`） | 轮询器 + Companion + `daemon.lock` 共存 | `tui_snapshot.py --mode regression --check`（16 场景） |
+| **Daemon** | 文件锁/PID/周报/断网账本模型 | `daemon-status.json` 与 `launchd` plist 契约 | `run_daemon_async`、非阻塞 WS 热重载、毫秒级响应式状态落盘 | 实机 `launchctl` 与公证二进制冒烟 |
+| **Menu Bar (`diting.app`)** | `MenuBarModelAndSnapshotTests.swift`（`MenuSnapshot`、实时网卡兜底、`CheckupReportSnapshot`、配对 URI、Retina 图标） | `MenuBarLayoutAndTruncationTests.swift`（`NSHostingView` 中英 10 状态零截断与像素差分验证） | `MenuBarControllerIntegrationTests.swift`（`kqueue` 目录监听 + 模拟 CLI 内联隐私体检/配对/相机/守护控制） | `codesign --strict`、`stapler validate`、`spctl` |
+| **Relay (`relay/`)** | Bearer HMAC 与字段校验 | HTTP 状态码 / 信封 / `410` 墓碑契约 | `relay/test/relay.test.js`（54 条 `workerd` + DO WebSocket + D1 + APNs 用例） | 线上 `/healthz` 探针 |
+| **Mobile 协议层** | 权威 JSON Schema 与加密原语 | `test_companion_protocol.py` + `scripts/sync_protocol.py --check` | 桌面 ↔ 手机 v4 指令/回执/媒体流闭环 | `diting-mobile` Flutter 测试套件（`585+` 用例） |
 
 ---
 
@@ -1101,7 +1109,12 @@ CI 在 macos-latest × Python 3.11 / 3.12 / 3.13 上对每次 push 与 PR
 | `test_stage3_daemon_and_menubar.py` 与 `test_helper.py::test_find_helper_prefers_diting_app_over_legacy_tianer_at_every_tier`（`diting daemon` `launchd` plist 生成/安装/卸载/状态/日志/运行、PID+`lstart` `daemon.lock` 活性校验与僵尸锁收敛、定位 TCC 未授权 `ssid=None` 下 `link_state="associated"` 与防假断网守卫、`DitingApp` `_daemon_active` 自动静默重复 companion 同步与断网文件写入、统一 `diting.app` 菜单栏包与旧版 `diting-tianer.app` 兼容回退） | 真实子进程 `daemon.lock` 与失效/复用 PID 锁对照、参数化 `ssid="HomeSentinel"` / `ssid=None` / `conn=None` `CaptureEngine` 状态、隔离 `DITING_LAUNCH_AGENTS_DIR` + 限时 `run_daemon_async`、守护进程在线时启动已配对 `DitingApp`、`diting.app` 与 `diting-tianer.app` 多级搜索优先级及 `MenuBarController.swift` `flock` + `diting-companion.json` 契约 | 防止守护进程与 TUI 同时运行时产生 companion 序号与断网日志重复写入冲突、定位权限遮蔽 SSID 时误报 `disassociated`、进程异常退出后残留假在线状态，以及菜单栏与 CLI 子进程实例竞争 |
 | `test_v3_audit_convergence.py`（`CameraSessionDriver.tick()` 端到端在 `_lock` 外分发全部 5 项 v4 `CONTROL_COMMANDS`、`CaptureEngine`/`DitingApp` 接线 `checkup.run` 输出 `checkup_result` + 立即刷新的 `command_ack`、`LanSnapshotThrottle.force_next()` 与跨线程安全的 `LANInventoryPoller.force_now()`、`CaptureEngine.reconcile_companion()` 运行期热加载配对/换绑/解绑、`DesktopStatusThrottle` 状态变化立发 + 300s 稳态心跳 + 优雅退出 `online=False`、`diting daemon install/start` 动态场景保留与定位遮蔽下 `WPA2 Enterprise`/`gateway_mac` 场景识别、`fcntl.flock` `daemon.lock` 互斥与 `install_launch_agent` 接管后台进程、`FamiliarityStore.flush()` 跨进程文件锁合并、`summarize_outages` 重叠断网区间并集与断开清理、`lan_actions.py`/`LANDetailScreen` CIDR 感知默认拒绝校验、CLI `--days`/`--duration` 有限数校验、`HelperAppDelegate` 重复打开授权窗口与 `MenuBarController` 停机态清理契约、`conftest.py` `DITING_OUTAGE_LOG` 测试隔离） | 参数化验证全部 5 项 `CONTROL_COMMANDS` 在摄像头推流锁占用时仍不阻塞执行、运行中动态创建/轮换/删除 `diting-companion.json`、双实例并发写入 `FamiliarityStore`（别名/信任态/静默）、`wifi`+`router`+`wan` 重叠断网区间、`/22` 宽网段与 `allowed_subnet=None` 端口扫描、`nan`/`inf` CLI 参数、Swift 源码契约核验 | 为 v3 全面自检发现的全部问题（覆盖 CLI、TUI、Daemon、Menu Bar 与 Companion Protocol v4）建立针对性与同类全局回归防控网 |
 | `test_v31_menubar_signing_weekly.py`（7×24 `weekly_report.build_weekly_report` 稳定性评分/评级与跨 `TZ=UTC` 时区保持、WAN 外网 vs 路由器网关 vs 本机 Wi-Fi 断网归因、7 天每日趋势桶与 `sparkline`、24 小时时段 `peak_issue_window` 抖动聚类、`FamiliarityStore` 新出现与未确认陌生设备驻留排行、`diting report [--days N] [--markdown] [--json]` 中英与有限 `--days` 校验、`diting companion pair/unpair --json`、60s 缓存的 `daemon-status.json` 与 v4 增量字段 `desktop_status.weekly_summary`、`resolve_sign_id.py` Developer ID 自动探测与 ad-hoc 降级、`notarize_macos.py` `notarytool`/`stapler` 公证校验与 `-1005` 瞬断重试、`helper/diting.entitlements` Hardened Runtime 权限声明、SwiftUI `MenuBarPopoverView` / `CIQRCodeGenerator` / Retina `25×18 pt` 状态栏图标契约，以及 POSIX `/bin/sh` `.command` 终端启动脚本真实执行与全仓 `exec VAR=val` 拦截守卫） | `TZ=UTC` 下合成跨多日 `OutageStore` + JSONL `latency_spike`/`loss_burst` + `FamiliarityStore` 数据、CLI `report` 与 `companion pair/unpair --json` 调用、`security find-identity`/`codesign` 与 `notarytool`/`stapler` 子进程桩、参数化 `/bin/sh` `.command` 真实执行（`holdOnExit` × 中英 × 含空格单引号路径）及全仓 `exec VAR=` 扫描 | 守卫跨时区与全六端的 7 天网络与陌生设备历史周报、Developer ID 签名公证升级免重授权能力、菜单栏免终端二维码原生配对体验，以及防止 `exec: DITING_LANG=en: not found` 的 `.command` 终端启动回归 |
+| `test_tui_snapshot.py`（`scripts/tui_snapshot.py` 16 场景合成回归执行器、`--check` 断言失败非零退出码强制契约与 JSON 报告结构校验） | 合成场景下正常通过与刻意构造断言失败的回归运行 | 确保 TUI 视觉与文案快照断言一旦失败，CI 与 `make check` 必定以非零码阻断 |
 | `test_homebrew_and_short_install.py`（`scripts/render_homebrew_cask.py` 确定性生成 `Casks/diting.rb` 与缺失/畸形 SHA-256 默认拒绝校验 + `ruby -c` 语法检查、`.github/workflows/release.yml` `HOMEBREW_TAP_TOKEN` 自动同步契约、`update.is_homebrew_install` `/Caskroom/diting/` 路径识别与 `diting update` / `--check` 中英 `brew upgrade --cask diting` 委派、`update.run_installer` `ccy.dev`/`ccy.pub` 官方短安装链接兜底，以及 `install.sh` `open -g -n` 菜单栏重启与 `start_daemon` 首次签名 XProtect 冷启动 `wait_s` 守卫） | 合成合法/缺失架构/畸形摘要的 `SHASUMS256.txt`、模拟 `/opt/homebrew/Caskroom/diting/...` 软链可执行路径、桩 `brew` 与 `urllib` 回退链路、`install.sh` 与 `daemon.start_daemon` 契约校验 | 防止产出损坏的 Homebrew Cask、避免 Homebrew 安装用户执行 `diting update` 时在 `~/.local/share/diting` 装出双份副本、保障 `ccy.dev`/`ccy.pub` 短地址兜底可靠，并确保签名升级后菜单栏与守护进程稳定拉起 |
+| `test_menubar_camera_and_daemon_sync.py`（`RelayClient.channel` 与 `CompanionSink.channel` 在已配对 `CaptureEngine` 启动时的通道标识保持、`ws_client.run_ws_session` `writer.wait_closed()` 与 `reconcile_companion()` / `command_poll_loop()` 任务取消超时上界、`CaptureEngine.prepare()` 消除首次 `daemon-status.json` 假 `disassociated` 闪烁、链路切换亚秒级响应式状态刷新、`_helper.CamStream.frames()` 在并发 `CamStream.close()` 下静默干净退出、全仓禁止无超时 `wait_closed()` 的 AST 静态防线，以及 `scripts/check_test_architecture.py` 分层测试目录门禁自测） | 已配对 `diting-companion.json` + `wait_closed()` 永久挂起的模拟 TLS `StreamWriter`、已连接 Wi-Fi 的 `run_daemon_async` 冷启动、多线程迭代中途关闭 `CamStream` 管道、合成损坏的测试目录输入 | 彻底杜绝已配对 `diting daemon` 在启动 `0.2s` 时死锁 `_status_publisher`（导致菜单栏永久停在「未连接 Wi-Fi」）并杀死 `CameraSessionDriver`（导致手机远程相机无法连接），消除关闭相机时的 `ValueError` 异常栈，并强制守护全仓分层测试体系完整性 |
+| `helper/Tests/DitingMenuBarTests/MenuBarModelAndSnapshotTests.swift`（`swift test` L1：`readLiveMenuSnapshot` 在守护停止/冷启动预热/状态过期/正常运行四种状态下融合 `daemon-status.json` 与进程内 `LiveRadioSnapshot`、`CheckupReportSnapshot.parse` 四维摄像头/热点/追踪器/路由器网关审计解析与摘要生成、`WeeklySummarySnapshot.parse`、`buildDitingPairingURI`、Retina `makeDitingStatusBarIcon` 状态点规则，以及 `AppEntry` GUI/CLI 参数分流校验） | 隔离临时 `DITING_STATE_DIR` / `DITING_CONFIG_DIR`（新鲜与过期 `daemon-status.json`、`diting-companion.json`）、注入 `LiveRadioSnapshot`（`"Meituan"`、`-56 dBm`）、全绿与多风险项 `diting checkup --json` 载荷 | 确保只要本机实际连着 Wi-Fi，菜单栏在任何守护生命周期阶段都能立即显示真实连接而绝不卡在「未连接 Wi-Fi」，并在原生 Swift 层验证四维体检模型与图标绘制 |
+| `helper/Tests/DitingMenuBarTests/MenuBarLayoutAndTruncationTests.swift`（`swift test` L2：真实 AppKit `NSHostingView` + 离屏 `NSWindow` 对 `MenuBarPopoverView` 在中英双语 × 10 种状态——未运行、正常关联、超长 SSID、定位受限、未关联、展开配对码、体检扫描中、体检全绿、体检发现多类风险、错误提示——下的排版零截断与像素差分测试） | 遍历布局后 `NSHostingView` 子树内所有 `NSTextField` 校验固有宽度与省略号截断 + `408 pt` 固定宽度下 PNG 位图差分对比 | 从机制上拦截按钮文案截断（防止 `"Auto-start"` 被挤成 `"Auto-st…"` 在中英文任一模式下复发），验证展开配对或内联体检抽屉时宽度恒定且高度向下自然生长，并证明每项关键指标确实被绘制到屏幕上 |
+| `helper/Tests/DitingMenuBarTests/MenuBarControllerIntegrationTests.swift`（`swift test` L3：`DirectoryFileWatcher` `kqueue` 目录监听在原子 `os.replace` 写盘下的毫秒级合并唤醒，以及 `MenuBarViewModel` 配合模拟 `DITING_CLI_BIN` 完成内联隐私体检 JSON 执行不弹终端、扫码配对/解绑、远程相机开关与守护/开机自启控制闭环） | 隔离临时状态/配置目录 + 记录调用参数并返回 JSON 夹具的可执行桩 `diting` 脚本 | 证明 `daemon-status.json` 原子替换可在 `< 300 ms` 内唤醒菜单栏刷新，并证明点击「隐私体检」完全在菜单栏浮窗内部异步执行 `diting checkup --duration 8s --json` 而绝不拉起 `Terminal.app` |
 
 ---
 

@@ -865,6 +865,14 @@ class DitingApp(App):
         return bool(getattr(client, "auth_rejected", False))
 
     async def _companion_flush(self) -> None:
+        cur_daemon = getattr(self, "_daemon_active", None)
+        if cur_daemon is not None:
+            from ..daemon import is_daemon_running
+
+            daemon_now, _ = is_daemon_running()
+            if daemon_now != cur_daemon:
+                self._reload_companion()
+                return
         sink = self._companion_sink
         if sink is None or self._companion_flush_inflight:
             return
@@ -893,6 +901,14 @@ class DitingApp(App):
         frame), run off the UI thread since it does blocking GET / subprocess
         / POST work. Watches live ``camera_enabled`` on disk so external
         ``diting companion camera on/off`` takes effect without restarting."""
+        cur_daemon = getattr(self, "_daemon_active", None)
+        if cur_daemon is not None:
+            from ..daemon import is_daemon_running
+
+            daemon_now, _ = is_daemon_running()
+            if daemon_now != cur_daemon:
+                self._reload_companion()
+                return
         sink = self._companion_sink
         if sink is None or self._camera_tick_inflight:
             return

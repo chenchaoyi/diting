@@ -485,6 +485,7 @@ class CamStream:
     def __init__(self, proc) -> None:
         self._proc = proc
         self._closed = False
+        self._iterating = False
         self.last_error: str | None = None
 
     def frames(self):
@@ -494,23 +495,40 @@ class CamStream:
         stdout = self._proc.stdout
         if stdout is None:
             return
-        for line in stdout:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                d = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(d, dict):
-                continue
-            err = d.get("error")
-            if isinstance(err, str) and err and not self._closed:
-                self.last_error = err
-                raise RuntimeError(f"camstream error: {err}")
-            b64, w, h = d.get("b64"), d.get("w"), d.get("h")
-            if isinstance(b64, str) and b64 and isinstance(w, int) and isinstance(h, int):
-                yield {"fmt": "jpeg", "w": w, "h": h, "b64": b64}
+        self._iterating = True
+        try:
+            for line in stdout:
+                if self._closed:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(d, dict):
+                    continue
+                err = d.get("error")
+                if isinstance(err, str) and err and not self._closed:
+                    self.last_error = err
+                    raise RuntimeError(f"camstream error: {err}")
+                b64, w, h = d.get("b64"), d.get("w"), d.get("h")
+                if isinstance(b64, str) and b64 and isinstance(w, int) and isinstance(h, int):
+                    yield {"fmt": "jpeg", "w": w, "h": h, "b64": b64}
+        except (ValueError, OSError):
+            if self._closed:
+                return
+            raise
+        finally:
+            self._iterating = False
+            if self._closed:
+                close_fn = getattr(stdout, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except (OSError, ValueError):
+                        pass
         if not self._closed:
             poll_fn = getattr(self._proc, "poll", None)
             if callable(poll_fn):
@@ -556,13 +574,14 @@ class CamStream:
             except (subprocess.TimeoutExpired, OSError, ValueError):
                 pass
         finally:
-            stdout = getattr(self._proc, "stdout", None)
-            close_fn = getattr(stdout, "close", None)
-            if callable(close_fn):
-                try:
-                    close_fn()
-                except OSError:
-                    pass
+            if not self._iterating:
+                stdout = getattr(self._proc, "stdout", None)
+                close_fn = getattr(stdout, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except (OSError, ValueError):
+                        pass
 
 
 def camstream(

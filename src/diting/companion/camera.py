@@ -153,9 +153,10 @@ class CameraSessionDriver:
         now = self._now()
         cmds = self._sink.drain_commands()
         pending_callbacks: list[dict[str, Any]] = []
+        pending_acks: list[tuple[str, bool, str]] = []
         with self._lock:
             for cmd in cmds:
-                if self._handle_locked(cmd, now):
+                if self._handle_locked(cmd, now, pending_acks=pending_acks):
                     pending_callbacks.append(cmd)
             if (
                 self._active
@@ -163,6 +164,8 @@ class CameraSessionDriver:
                 and (now - self._last_seen).total_seconds() > self._liveness_timeout
             ):
                 self._stop("liveness timeout")
+        for ack_cmd_id, ack_ok, ack_reason in pending_acks:
+            self._emit_camera_ack(cmd_id=ack_cmd_id, ok=ack_ok, reason=ack_reason)
         if pending_callbacks and self._on_command is not None:
             for cmd in pending_callbacks:
                 try:
@@ -206,10 +209,49 @@ class CameraSessionDriver:
         except Exception:  # noqa: BLE001 — audit failure must never break session control
             log.warning("remote-camera: failed to emit audit event", exc_info=True)
 
+    def _emit_camera_ack(self, *, cmd_id: str, ok: bool, reason: str) -> None:
+        offer_silent = getattr(self._sink, "offer_silent", None)
+        if not callable(offer_silent):
+            return
+        payload: dict[str, Any] = {
+            "ts": self._now().isoformat(),
+            "type": "command_ack",
+            "cmd_id": cmd_id,
+            "cmd": "camera.start",
+            "ok": bool(ok),
+            "message": reason,
+            "detail": {"reason": reason},
+        }
+        try:
+            offer_silent(payload)
+            flush = getattr(self._sink, "flush", None)
+            if callable(flush):
+                try:
+                    flush(16, deadline_s=2.0)
+                except TypeError:
+                    flush(16)
+        except Exception:  # noqa: BLE001
+            log.warning("remote-camera: failed to emit command_ack", exc_info=True)
+
+    @staticmethod
+    def _classify_stream_error(stream: Any, exc: BaseException | None = None) -> str:
+        raw = str(getattr(stream, "last_error", "") or "")
+        if not raw and exc is not None:
+            raw = str(exc)
+        low = raw.lower()
+        if any(tok in low for tok in ("denied", "restricted", "not_determined", "permission", "unauthorized")):
+            return "camera_permission_denied"
+        if any(tok in low for tok in ("no camera", "no default", "not found", "no video", "unavailable")):
+            return "no_camera_device"
+        return "camera_open_failed"
+
     def _handle(self, cmd: dict[str, Any], now: datetime) -> None:
         dispatch = False
+        pending_acks: list[tuple[str, bool, str]] = []
         with self._lock:
-            dispatch = self._handle_locked(cmd, now)
+            dispatch = self._handle_locked(cmd, now, pending_acks=pending_acks)
+        for ack_cmd_id, ack_ok, ack_reason in pending_acks:
+            self._emit_camera_ack(cmd_id=ack_cmd_id, ok=ack_ok, reason=ack_reason)
         if dispatch and self._on_command is not None:
             try:
                 self._on_command(cmd)
@@ -220,7 +262,13 @@ class CameraSessionDriver:
                     exc_info=True,
                 )
 
-    def _handle_locked(self, cmd: dict[str, Any], now: datetime) -> bool:
+    def _handle_locked(
+        self,
+        cmd: dict[str, Any],
+        now: datetime,
+        *,
+        pending_acks: list[tuple[str, bool, str]] | None = None,
+    ) -> bool:
         # Evict expired command IDs so long-running daemons stay bounded.
         if self._seen_ids:
             expired = [cid for cid, seen_exp in self._seen_ids.items() if seen_exp < now]
@@ -238,17 +286,25 @@ class CameraSessionDriver:
             return True
         if name == "camera.start":
             if self._camera_allowed is not None and not self._camera_allowed():
+                if pending_acks is not None:
+                    pending_acks.append((cmd_id, False, "camera_disabled"))
                 return False
             start_args = _clamp_start_args(cmd.get("args"))
             pump_alive = self._pump is not None and self._pump.is_alive()
             if self._active and pump_alive and start_args == self._active_args:
                 self._last_seen = now
             else:
+                old_pump: threading.Thread | None = None
                 if self._active:
+                    old_pump = self._pump
                     self._stop(
                         "preset changed" if pump_alive else "stream ended"
                     )
-                self._start(now, start_args)
+                if old_pump is not None and old_pump is not threading.current_thread():
+                    old_pump.join(timeout=1.5)
+                if not self._start(now, start_args, start_cmd_id=cmd_id):
+                    if pending_acks is not None:
+                        pending_acks.append((cmd_id, False, "camera_open_failed"))
         elif name == "camera.keepalive":
             if self._active:
                 self._last_seen = now
@@ -257,31 +313,43 @@ class CameraSessionDriver:
                 self._stop("stop command")
         return False
 
-    def _start(self, now: datetime, start_args: dict[str, Any]) -> None:
+    def _start(
+        self,
+        now: datetime,
+        start_args: dict[str, Any],
+        *,
+        start_cmd_id: str | None = None,
+    ) -> bool:
         if start_args and _accepts_kwargs(self._open_stream):
             stream = self._open_stream(**start_args)
         else:
             stream = self._open_stream()
         if stream is None:
             log.warning("remote-camera: cannot open the camera stream — session not started")
-            return
+            return False
         self._active = True
         self._last_seen = now
         self._frame_seq = 0
         self._active_args = dict(start_args)
         self._stream = stream
         self._pump = threading.Thread(
-            target=self._run_pump, args=(stream,), name="camera-pump", daemon=True
+            target=self._run_pump,
+            args=(stream, start_cmd_id),
+            name="camera-pump",
+            daemon=True,
         )
         self._pump.start()
         self._emit_audit(phase="started")
         log.info("remote-camera session started")
+        return True
 
-    def _run_pump(self, stream: _Stream) -> None:
+    def _run_pump(self, stream: _Stream, start_cmd_id: str | None = None) -> None:
         """Forward streamed frames to the media plane until the session stops
         (the stream is closed → its frame iterator ends). Always cleans up
         session state on premature EOF or error so the driver never wedges."""
         stop_reason: str | None = None
+        got_frame = False
+        caught_exc: BaseException | None = None
         try:
             for frame in stream.frames():
                 with self._lock:
@@ -289,11 +357,13 @@ class CameraSessionDriver:
                         break
                     self._frame_seq += 1
                     seq = self._frame_seq
+                got_frame = True
                 status = self._sink.send_frame({**frame, "seq": seq})
                 if status in (401, 403):
                     stop_reason = "auth rejected"
                     break
-        except Exception:  # noqa: BLE001 — a pump error must not crash the daemon
+        except Exception as exc:  # noqa: BLE001 — a pump error must not crash the daemon
+            caught_exc = exc
             stop_reason = "stream error"
             log.warning("remote-camera pump ended on error", exc_info=True)
         finally:
@@ -318,6 +388,11 @@ class CameraSessionDriver:
                     frames = self._frame_seq
                     stop_reason = stop_reason or "stream ended"
             if should_cleanup:
+                if not got_frame and start_cmd_id and frames == 0:
+                    err_code = self._classify_stream_error(stream, caught_exc)
+                    self._emit_camera_ack(
+                        cmd_id=start_cmd_id, ok=False, reason=err_code,
+                    )
                 try:
                     stream.close()
                 except Exception:  # noqa: BLE001

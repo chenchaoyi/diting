@@ -139,11 +139,12 @@ For instance: you walk from the study to the living room and your Mac stays glue
 You do not need an open terminal window to keep watching your network:
 
 - **`diting daemon` (`launchd` background service).** `diting daemon install` registers and starts `~/Library/LaunchAgents/dev.ccy.diting.daemon.plist` under your user account (no `sudo`, no root daemon). It continuously monitors Wi-Fi link state, gateway/WAN outages, LAN host arrivals/departures, unfamiliar device dwell times, and encrypted `diting-mobile` sync, writing atomic status snapshots to `~/.diting/daemon-status.json` (`0600`).
-- **`diting.app` Menu Bar popover.** Running `open -a diting` (or enabling **Launch at Login** inside the popover) places a lightweight native SwiftUI instrument in the macOS Menu Bar:
-  - Live SSID / AP, RSSI, channel, gateway RTT, WAN RTT, and active scene at a glance.
+- **`diting.app` Menu Bar popover.** Running `open -a diting` (or toggling **Auto-start: On** inside the popover) places a lightweight native SwiftUI instrument (`408 pt`) in the macOS Menu Bar:
+  - Instant (`< 50 ms`) live Wi-Fi SSID / AP and RSSI directly from in-process CoreWLAN + `SCDynamicStore`, overlaid with `kqueue`-driven gateway RTT, WAN RTT, LAN/BLE inventory, and active scene from `diting daemon`.
   - 7-day network stability score (`0–100`), grade, sparkline, fault attribution, and lingering newcomer count.
-  - Inline **Mobile Companion QR pairing**, connected-phone presence counter, and **Remote Camera** privacy toggle — no terminal required.
-  - One-click daemon start/stop, Login Item toggle, and instant Terminal launchers for the full **TUI**, **Room Checkup**, and **Weekly Report**.
+  - Inline **Privacy & Router Checkup** drawer — runs the full four-plane LAN camera, Wi-Fi spy-AP, separated BLE tracker, and router UPnP/NAT-PMP/DNS audit right inside the popover with one-click Markdown copy (zero Terminal window needed).
+  - Inline **Mobile Companion QR pairing**, relay reachability check, and **Remote Camera** privacy toggle — no terminal required.
+  - One-click daemon start/stop/restart, **Auto-start** Login Item toggle, and a self-cleaning Terminal launcher for the full engineer **TUI**.
 - **Seamless TUI coexistence.** Launching `diting` in a terminal while the daemon is running automatically detects `~/.diting/daemon.lock`, displays `daemon: active` in the header, and mutes duplicate companion egress and outage writes from the TUI process.
 - **Outage ledger & 7-day weekly report (`diting outages` & `diting report` / TUI `w`).** Every Wi-Fi drop, gateway failure, or upstream ISP blackout is recorded to `~/.diting/outages.jsonl` with root-cause attribution (`wifi_drop`, `gateway_unreachable`, `wan_unreachable`). Press `w` in the TUI or run `diting report --days 7 --markdown` to get a 7-day health score, ISP vs router vs Wi-Fi blame breakdown, 24-hour peak jitter window detection, and unfamiliar LAN/BLE newcomer dwell summaries.
 

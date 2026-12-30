@@ -43,6 +43,7 @@ uv run ruff check src tests scripts
 uv run pytest
 DITING_LANG=zh uv run pytest
 (cd relay && npm test)
+(cd helper && swift test)
 uv run python scripts/tui_snapshot.py --mode regression --check
 ./scripts/check-design.sh
 ```
@@ -56,7 +57,9 @@ make test              # uv run pytest（单元测试 + Textual 烟雾测试）
 make test-all          # 在 EN、DITING_LANG=zh、LC_ALL=zh_CN.UTF-8 三种语言环境下跑全量 pytest
 make test-system       # TUI 合成快照回归（--mode regression --check）
 make relay-test        # Cloudflare Worker + D1 + Durable Object 盲中继测试套件（54 条用例）
-make design-check      # 工作流守卫 + OpenSpec 校验 + 归档卫生 + 中英文档对称 + 协议哈希清单校验
+make helper-test       # 原生 macOS Swift XCTest 菜单栏与辅助包测试套件（L1 模型 + L2 AppKit 零截断/像素布局 + L3 集成）
+make test-design       # 校验六层 × 六端面测试架构及 TESTING.md 100% 登记率
+make design-check      # 工作流守卫 + OpenSpec 校验 + 归档卫生 + 中英文档对称 + 协议哈希清单 + 测试架构门禁
 make sync-mobile       # 重新生成 companion-protocol 并同步共享字典至 ../diting-mobile，自动跑 Dart 一致性测试
 make preview           # 重新渲染中英文 README 顶部的 TUI 预览 SVG
 ```

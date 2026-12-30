@@ -43,6 +43,7 @@ uv run ruff check src tests scripts
 uv run pytest
 DITING_LANG=zh uv run pytest
 (cd relay && npm test)
+(cd helper && swift test)
 uv run python scripts/tui_snapshot.py --mode regression --check
 ./scripts/check-design.sh
 ```
@@ -56,7 +57,9 @@ make test              # uv run pytest (unit + Textual smoke)
 make test-all          # pytest across EN, DITING_LANG=zh, and LC_ALL=zh_CN.UTF-8
 make test-system       # synthetic TUI snapshot regression (--mode regression --check)
 make relay-test        # Cloudflare Worker + D1 + Durable Object vitest suite (54 tests)
-make design-check      # workflow + OpenSpec + hygiene + EN/ZH docs parity + protocol manifest
+make helper-test       # Native macOS Swift XCTest Menu Bar & helper suite (L1 + L2 AppKit layout + L3 integration)
+make test-design       # Verify Six-Layer x Six-Surface test architecture & 100% TESTING.md coverage
+make design-check      # workflow + OpenSpec + hygiene + EN/ZH docs parity + protocol manifest + test architecture
 make sync-mobile       # regenerate companion-protocol + sync shared tables to ../diting-mobile + run Dart conformance
 make preview           # regenerate both EN and ZH README TUI SVG previews
 ```

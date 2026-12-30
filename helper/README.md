@@ -4,7 +4,7 @@
 
 A unified native Cocoa / SwiftUI `.app` (`CFBundleIdentifier = dev.ccy.diting.desktop`, executable `diting-app`) that plays two tightly related roles:
 
-1. **Lightweight macOS Menu Bar control center (`NSStatusItem`)** — ambient 5-zone dark-instrument popover showing live Wi-Fi / gateway / WAN health, 7-day stability score & sparkline, inline QR phone pairing for `diting-mobile`, `diting daemon` & Login Item toggles, remote camera privacy switch, and one-click Terminal launchers (`TUI` / `Checkup` / `Weekly Report`).
+1. **Lightweight macOS Menu Bar control center (`NSStatusItem`)** — ambient `408 pt` dark-instrument popover showing instant in-process Wi-Fi + `kqueue`-synced gateway / WAN health, 7-day stability score & sparkline, inline 4-plane Room Privacy & Router Checkup drawer, inline QR phone pairing for `diting-mobile`, `diting daemon` & **Auto-start** Login Item toggles, remote camera privacy switch, and one-click engineer `TUI` launcher.
 2. **macOS TCC permission owner & headless sensor sidecar** — holds **Location Services**, **Bluetooth**, **Camera**, and **Notifications** TCC grants once so `diting` (CLI, TUI, and `diting daemon`) can read unredacted Wi-Fi SSIDs/BSSIDs, stream raw CoreBluetooth advertisements, post `diting`-branded notifications, and run opt-in remote camera check-ins.
 
 > **Spec**: subprocess contracts, schema integers, and TCC exit-code signalling are specified in [`openspec/specs/macos-helper/spec.md`](../openspec/specs/macos-helper/spec.md).

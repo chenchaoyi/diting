@@ -70,6 +70,7 @@ and are archived **in the same PR** once implementation is complete.
    uv run pytest
    DITING_LANG=zh uv run pytest
    (cd relay && npm test)
+   (cd helper && swift test)
    uv run python scripts/tui_snapshot.py --mode regression --check
    ./scripts/check-design.sh
    ```

@@ -979,5 +979,12 @@ describe("Wave 11 relay hardening", () => {
     const p = buildPushPayload(CH, "ble", emojiDetail);
     expect([...p.aps.alert.body].length).toBe(256);
     expect(/[\uD800-\uDFFF]/.test(p.aps.alert.body.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, ""))).toBe(false);
+
+    // Health endpoints (`GET /` and `GET /healthz`) succeed for Menu Bar probes
+    const rootHealth = await call("GET", "/");
+    expect(rootHealth.status).toBe(200);
+    const healthz = await call("GET", "/healthz");
+    expect(healthz.status).toBe(200);
+    expect((await healthz.json()).ok).toBe(true);
   });
 });

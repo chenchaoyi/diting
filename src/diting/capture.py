@@ -77,6 +77,7 @@ class CaptureEngine:
         notify: bool = False,
         insight_interval_s: float = 20.0,
         familiarity_flush_interval_s: float = 60.0,
+        on_status_change=None,
     ) -> None:
         self._backend = backend
         self._inv = inv
@@ -93,6 +94,8 @@ class CaptureEngine:
         self._notify_enabled = notify
         self._insight_interval_s = insight_interval_s
         self._familiarity_flush_interval_s = familiarity_flush_interval_s
+        self._on_status_change = on_status_change
+        self._prepared = False
 
         self._active = self._resolve_active()
         self._rf_active = self._active["rf"]
@@ -247,13 +250,33 @@ class CaptureEngine:
         # Status / degradation notes go to stderr so stdout stays pure JSONL.
         print(f"diting: {message}", file=sys.stderr)
 
+    def _notify_status_change(self) -> None:
+        cb = self._on_status_change
+        if callable(cb):
+            try:
+                cb()
+            except Exception:  # noqa: BLE001
+                pass
+
     # ---------- lifecycle ----------
+
+    def prepare(self) -> None:
+        """Idempotently initialize sensors, initial Wi-Fi connection, and
+        companion sink so callers (such as ``diting daemon``) can publish an
+        accurate initial ``daemon-status.json`` before entering ``run()``."""
+        if self._prepared:
+            return
+        self._setup()
+        self._prepared = True
 
     async def run(self, duration_s: float | None = None) -> None:
         try:
-            self._setup()
+            self.prepare()
             self._spawn_consumers()
             if duration_s is not None:
+                # Yield once so spawned consumer loops enter and arm their
+                # initial timers before the bounded duration timer starts.
+                await asyncio.sleep(0)
                 await asyncio.sleep(duration_s)
             else:
                 # Run until cancelled. Consumers self-isolate runtime errors,
@@ -284,8 +307,9 @@ class CaptureEngine:
         except Exception:
             self._companion_sink = None
         if self._companion_sink is not None:
-            self._companion_channel = getattr(
-                getattr(self._companion_sink, "client", None), "channel", None
+            self._companion_channel = (
+                getattr(self._companion_sink, "channel", None)
+                or getattr(getattr(self._companion_sink, "client", None), "channel", None)
             )
             self._logger.set_observer(self._companion_sink.offer)
 
@@ -460,15 +484,17 @@ class CaptureEngine:
         if desired_channel == cur_channel and not cur_revoked:
             return False
 
-        # Tear down stale companion tasks + sink.
+        # Tear down stale companion tasks + sink with strict bounds so a
+        # half-open TLS socket can never deadlock status publishing or
+        # starve `CameraSessionDriver` command polling.
         for attr in ("_flush_task", "_command_poll_task"):
             task = getattr(self, attr, None)
             setattr(self, attr, None)
             if task is not None:
                 task.cancel()
                 try:
-                    await task
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    await asyncio.wait_for(task, timeout=2.0)
+                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
         if cur_sink is not None:
             close_fn = getattr(cur_sink, "close", None)
@@ -486,8 +512,10 @@ class CaptureEngine:
             except Exception:
                 self._companion_sink = None
         if self._companion_sink is not None:
-            self._companion_channel = getattr(
-                getattr(self._companion_sink, "client", None), "channel", desired_channel
+            self._companion_channel = (
+                getattr(self._companion_sink, "channel", None)
+                or getattr(getattr(self._companion_sink, "client", None), "channel", None)
+                or desired_channel
             )
             self._logger.set_observer(self._companion_sink.offer)
             self._start_companion_tasks()
@@ -547,8 +575,8 @@ class CaptureEngine:
             if task is None:
                 continue
             try:
-                await task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                await asyncio.wait_for(task, timeout=2.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
         for poller in (self._bonjour, self._lan):
             if poller is not None:
@@ -649,8 +677,21 @@ class CaptureEngine:
                 async for event in stream:
                     now = datetime.now(timezone.utc)
                     if isinstance(event, ConnectionUpdate):
+                        prev_conn = self._latest_connection
                         conn = event.connection
                         self._latest_connection = conn
+                        prev_sig = (
+                            prev_conn is not None,
+                            prev_conn.ssid if prev_conn else None,
+                            prev_conn.bssid if prev_conn else None,
+                        )
+                        new_sig = (
+                            conn is not None,
+                            conn.ssid if conn else None,
+                            conn.bssid if conn else None,
+                        )
+                        if new_sig != prev_sig or (prev_conn is None and conn is not None):
+                            self._notify_status_change()
                         if self._outage_tracker is not None:
                             self._outage_tracker.observe_link_state(
                                 state="associated" if conn is not None else "disassociated",
@@ -777,11 +818,17 @@ class CaptureEngine:
                             current_ssid = live.ssid
                         if live.bssid is not None:
                             current_bssid = live.bssid
+                    had_gw = self._latest_gw_rtt_ms is not None
+                    had_wan = self._latest_wan_rtt_ms is not None
                     gw_agg = poller.aggregate("router")
                     wan_agg = poller.aggregate("wan")
                     self._latest_gw_rtt_ms = gw_agg.rtt_ms if gw_agg else None
                     self._latest_wan_rtt_ms = wan_agg.rtt_ms if wan_agg else None
                     self._latest_wan_loss_pct = wan_agg.loss_pct if wan_agg else None
+                    if (not had_gw and self._latest_gw_rtt_ms is not None) or (
+                        not had_wan and self._latest_wan_rtt_ms is not None
+                    ):
+                        self._notify_status_change()
                     if self._outage_tracker is not None:
                         self._outage_tracker.observe_sample(
                             target=sample.target,
@@ -844,7 +891,10 @@ class CaptureEngine:
         try:
             async with contextlib.aclosing(poller.events()) as stream:
                 async for event in stream:
+                    prev_ble_n = len(self._latest_ble)
                     self._latest_ble = list(getattr(event, "devices", ()) or ())
+                    if len(self._latest_ble) != prev_ble_n and prev_ble_n == 0:
+                        self._notify_status_change()
                     for t_ev in poller.drain_transitions():
                         if isinstance(t_ev, BLEDeviceSeenEvent):
                             self._logger.emit_ble_device_seen(t_ev)
@@ -893,8 +943,11 @@ class CaptureEngine:
         self._lan_snapshot_throttle = lan_throttle
         try:
             async for update in poller.events():
+                prev_lan_n = len(self._latest_lan_hosts)
                 self._latest_lan_hosts = list(update.hosts or ())
                 self._latest_lan_subnet = update.subnet
+                if len(self._latest_lan_hosts) != prev_lan_n:
+                    self._notify_status_change()
                 for t_ev in poller.drain_transitions():
                     if isinstance(t_ev, LANHostSeenEvent):
                         self._logger.emit_lan_host_seen(t_ev)

@@ -196,8 +196,8 @@ async def _probe_tcp_port(ip: str, port: int, timeout: float) -> int | None:
         return None
     try:
         writer.close()
-        await writer.wait_closed()
-    except OSError:
+        await asyncio.wait_for(writer.wait_closed(), timeout=0.1)
+    except (OSError, asyncio.TimeoutError):
         pass
     del reader
     return port

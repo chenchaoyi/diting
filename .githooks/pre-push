@@ -36,11 +36,14 @@ for key in ("user.email",):
         sys.exit(1)
 PY
 
-echo "pre-push: ruff · design/OpenSpec · relay · pytest (EN)…"
+echo "pre-push: ruff · design/OpenSpec · relay · swift XCTest · pytest (EN)…"
 uv run ruff check src tests scripts
 ./scripts/check-design.sh
 if [ -d relay/node_modules ]; then
   ( cd relay && npm test )
+fi
+if [ "$(uname -s)" = "Darwin" ]; then
+  ( cd helper && swift test )
 fi
 uv run pytest -n 4 --dist load -q
 echo "✓ pre-push checks passed."

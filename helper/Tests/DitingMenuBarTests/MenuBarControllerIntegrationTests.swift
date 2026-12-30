@@ -1,0 +1,294 @@
+import AppKit
+import Foundation
+import XCTest
+@testable import DitingAppCore
+
+final class MenuBarControllerIntegrationTests: XCTestCase {
+    private var tempDir: URL!
+    private var stateDir: URL!
+    private var cfgDir: URL!
+    private var agentsDir: URL!
+    private var cliLogURL: URL!
+    private var mockCLIURL: URL!
+
+    override class func setUp() {
+        super.setUp()
+        _ = NSApplication.shared
+    }
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        tempDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("diting-menubar-l3-\(UUID().uuidString)", isDirectory: true)
+        stateDir = tempDir.appendingPathComponent("state", isDirectory: true)
+        cfgDir = tempDir.appendingPathComponent("cfg", isDirectory: true)
+        agentsDir = tempDir.appendingPathComponent("agents", isDirectory: true)
+        cliLogURL = tempDir.appendingPathComponent("cli-invocations.log")
+        mockCLIURL = tempDir.appendingPathComponent("mock-diting")
+
+        try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: cfgDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: agentsDir, withIntermediateDirectories: true)
+
+        setenv("DITING_STATE_DIR", stateDir.path, 1)
+        setenv("DITING_CONFIG_DIR", cfgDir.path, 1)
+        setenv("DITING_LAUNCH_AGENTS_DIR", agentsDir.path, 1)
+        setenv("DITING_CLI_LOG", cliLogURL.path, 1)
+        setenv("DITING_CLI_BIN", mockCLIURL.path, 1)
+        setenv("MOCK_LIVE_DAEMON_PID", "\(getpid())", 1)
+        unsetenv("DITING_COMPANION_STATE")
+
+        try installMockDitingCLI()
+    }
+
+    override func tearDownWithError() throws {
+        unsetenv("DITING_STATE_DIR")
+        unsetenv("DITING_CONFIG_DIR")
+        unsetenv("DITING_LAUNCH_AGENTS_DIR")
+        unsetenv("DITING_CLI_LOG")
+        unsetenv("DITING_CLI_BIN")
+        unsetenv("MOCK_LIVE_DAEMON_PID")
+        unsetenv("DITING_COMPANION_STATE")
+        if let tempDir {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        try super.tearDownWithError()
+    }
+
+    private func installMockDitingCLI() throws {
+        let script = """
+        #!/bin/sh
+        set -eu
+        printf '%s\\n' "$*" >> "$DITING_CLI_LOG"
+        cmd="${1:-}"
+        sub="${2:-}"
+        case "$cmd" in
+          checkup)
+            cat <<'JSON'
+        {"timestamp":"2026-12-30T11:45:00Z","verdict":"findings","lan_hosts_scanned":9,"wifi_aps_scanned":15,"ble_devices_scanned":21,"ports_probed":true,"wifi_probed":true,"ble_probed":true,"gateway_probed":true,"lan_findings":[{"ip":"192.168.1.77","vendor":"Hikvision","label":"Cam-77","confidence":"high","open_ports":[554],"reasons":["Open RTSP 554"]}],"wifi_findings":[],"ble_findings":[],"gateway_audit":{"gateway_ip":"192.168.1.1","verdict":"findings","upnp_mappings":[],"nat_pmp_enabled":true,"risky_ports":[23],"dns_nxdomain_hijacked":false,"findings":["Telnet port 23 open"]},"errors":[],"limitations":[]}
+        JSON
+            ;;
+          companion)
+            case "$sub" in
+              pair)
+                cat > "$DITING_CONFIG_DIR/diting-companion.json" <<'JSON'
+        {"version":4,"relay_url":"http://127.0.0.1:9","channel":"mockChan123456","key_b64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","camera_enabled":false}
+        JSON
+                cat <<'JSON'
+        {"qr_uri":"diting-pair://v4/mockChan123456?k=AAAA&relay=http%3A%2F%2F127.0.0.1%3A9","channel":"mockChan123456","relay_url":"http://127.0.0.1:9"}
+        JSON
+                ;;
+              unpair)
+                /bin/rm -f "$DITING_CONFIG_DIR/diting-companion.json"
+                printf '{"unpaired":true}\\n'
+                ;;
+              camera)
+                mode="${3:-off}"
+                if [ "$mode" = "on" ]; then
+                  enabled="true"
+                else
+                  enabled="false"
+                fi
+                cat > "$DITING_CONFIG_DIR/diting-companion.json" <<JSON
+        {"version":4,"relay_url":"http://127.0.0.1:9","channel":"mockChan123456","key_b64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","camera_enabled":$enabled}
+        JSON
+                printf '{"camera_enabled":%s}\\n' "$enabled"
+                ;;
+            esac
+            ;;
+          daemon)
+            case "$sub" in
+              start|restart)
+                python3 -c 'import json, os; p=os.environ["DITING_STATE_DIR"]; pid=int(os.environ["MOCK_LIVE_DAEMON_PID"]); open(p+"/daemon.lock","w").write(json.dumps({"pid":pid})); open(p+"/daemon-status.json","w").write(json.dumps({"running":True,"pid":pid,"link_state":"associated","ssid":"Meituan","rssi_dbm":-51,"gateway_rtt_ms":2.2,"wan_rtt_ms":14.8,"lan_count":11,"ble_count":27,"scene":"office"}))'
+                printf '{"running":true}\\n'
+                ;;
+              stop)
+                /bin/rm -f "$DITING_STATE_DIR/daemon.lock"
+                printf '{"running":false}\\n'
+                ;;
+              install)
+                printf '<plist/>' > "$DITING_LAUNCH_AGENTS_DIR/dev.ccy.diting.daemon.plist"
+                printf '{"installed":true}\\n'
+                ;;
+              uninstall)
+                /bin/rm -f "$DITING_LAUNCH_AGENTS_DIR/dev.ccy.diting.daemon.plist"
+                printf '{"installed":false}\\n'
+                ;;
+            esac
+            ;;
+          report)
+            printf '# 7-Day Network Report\\n\\n- Score: 99/100 (A)\\n'
+            ;;
+        esac
+        """
+        guard FileManager.default.createFile(
+            atPath: mockCLIURL.path,
+            contents: Data(script.utf8),
+            attributes: [.posixPermissions: NSNumber(value: 0o755)]
+        ) else {
+            throw NSError(domain: "DitingMenuBarTests", code: 10)
+        }
+    }
+
+    private func waitUntil(timeout: TimeInterval = 3.0, predicate: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if predicate() { return true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return predicate()
+    }
+
+    func testDirectoryFileWatcherFiresUnder300msOnAtomicTempAndRename() throws {
+        var events = 0
+        let watcher = DirectoryFileWatcher(directoryURL: stateDir, debounceInterval: 0.03) {
+            events += 1
+        }
+        defer { watcher.stop() }
+
+        for round in 1...2 {
+            let before = events
+            let t0 = Date()
+            let tmp = stateDir.appendingPathComponent(".daemon-status.json.tmp.\(round)")
+            let dst = stateDir.appendingPathComponent("daemon-status.json")
+            try Data("{\"round\":\(round)}".utf8).write(to: tmp)
+            _ = rename(tmp.path, dst.path)
+
+            XCTAssertTrue(
+                waitUntil(timeout: 0.45) { events > before },
+                "DirectoryFileWatcher missed atomic rename round \(round)"
+            )
+            let elapsedMs = Date().timeIntervalSince(t0) * 1000.0
+            XCTAssertLessThan(elapsedMs, 350.0, "kqueue wakeup took too long (\(elapsedMs) ms)")
+        }
+    }
+
+    func testTerminalLaunchScriptExecutesCleanlyUnderShAndZshWithExportedLang() throws {
+        // Guard against `exec: DITING_LANG=en: not found` and paths containing spaces/quotes.
+        let trickyDir = tempDir.appendingPathComponent("bin with 'quote'", isDirectory: true)
+        try FileManager.default.createDirectory(at: trickyDir, withIntermediateDirectories: true)
+        let probeBin = trickyDir.appendingPathComponent("diting")
+        let outFile = tempDir.appendingPathComponent("tui-probe.out")
+
+        let probeScript = """
+        #!/bin/sh
+        printf 'LANG=%s ARGS=%s\\n' "${DITING_LANG:-unset}" "$*" > "\(outFile.path)"
+        """
+        FileManager.default.createFile(
+            atPath: probeBin.path,
+            contents: Data(probeScript.utf8),
+            attributes: [.posixPermissions: NSNumber(value: 0o755)]
+        )
+
+        for shell in ["/bin/sh", "/bin/zsh"] {
+            for lang in ["en", "zh"] {
+                try? FileManager.default.removeItem(at: outFile)
+                let cmdFile = tempDir.appendingPathComponent("launch-\(UUID().uuidString).command")
+                let content = buildTerminalLaunchScript(
+                    cliPath: probeBin.path,
+                    subargs: ["--scene", "office"],
+                    lang: lang,
+                    holdOnExit: false
+                )
+                XCTAssertFalse(content.contains("exec DITING_LANG="))
+                FileManager.default.createFile(
+                    atPath: cmdFile.path,
+                    contents: Data(content.utf8),
+                    attributes: [.posixPermissions: NSNumber(value: 0o700)]
+                )
+
+                let task = Process()
+                task.executableURL = URL(fileURLWithPath: shell)
+                task.arguments = [cmdFile.path]
+                let errPipe = Pipe()
+                task.standardError = errPipe
+                try task.run()
+                task.waitUntilExit()
+
+                let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                XCTAssertEqual(task.terminationStatus, 0, "\(shell) failed (\(lang)): \(errText)")
+                XCTAssertFalse(FileManager.default.fileExists(atPath: cmdFile.path), ".command must self-delete")
+                let recorded = try String(contentsOf: outFile, encoding: .utf8)
+                XCTAssertEqual(recorded.trimmingCharacters(in: .whitespacesAndNewlines), "LANG=\(lang) ARGS=--scene office")
+            }
+        }
+    }
+
+    func testControllerInlineCheckupCompanionCameraDaemonAndTUIFlows() throws {
+        var openedTerminalScripts: [URL] = []
+        let controller = MenuBarController(
+            onOpenSetup: {},
+            radioProvider: {
+                LiveRadioSnapshot(
+                    isAssociated: true,
+                    ssid: "Meituan",
+                    bssid: "a8:5b:f7:e1:d5:b4",
+                    rssiDbm: -54
+                )
+            },
+            enableSystemObservers: false,
+            terminalOpener: { url in
+                openedTerminalScripts.append(url)
+                return true
+            }
+        )
+
+        // Initial snapshot immediately shows live Wi-Fi even before daemon starts.
+        XCTAssertTrue(controller.viewModel.cliAvailable)
+        XCTAssertFalse(controller.viewModel.snapshot.daemonRunning)
+        XCTAssertEqual(controller.viewModel.snapshot.ssid, "Meituan")
+        XCTAssertEqual(controller.viewModel.snapshot.rssiDbm, -54)
+
+        // 1. Inline Checkup runs directly inside Menu Bar WITHOUT opening Terminal.app!
+        controller.viewModel.toggleCheckupDrawer()
+        XCTAssertTrue(controller.viewModel.checkupExpanded)
+        XCTAssertTrue(
+            waitUntil { !controller.viewModel.checkupRunning && controller.viewModel.checkupReport != nil },
+            "Inline checkup did not complete"
+        )
+        XCTAssertEqual(openedTerminalScripts.count, 0, "Inline Checkup MUST NOT launch Terminal.app")
+        XCTAssertEqual(controller.viewModel.checkupReport?.verdict, "findings")
+        XCTAssertEqual(controller.viewModel.checkupReport?.totalFindingsCount, 2)
+
+        // 2. Pair Phone -> Toggle Cam On while daemon stopped -> surfaces actionable daemon notice.
+        controller.mintOrRotatePairing()
+        XCTAssertTrue(waitUntil { !controller.viewModel.pairingBusy && controller.viewModel.snapshot.companionPaired })
+        XCTAssertEqual(controller.viewModel.snapshot.companionChannel, "mockChan123456")
+
+        controller.handleToggleCamera()
+        XCTAssertTrue(waitUntil { !controller.viewModel.cameraBusy && controller.viewModel.snapshot.cameraEnabled })
+        XCTAssertNotNil(controller.viewModel.inlineNotice)
+        XCTAssertFalse(controller.viewModel.inlineIsError)
+
+        // 3. Start Daemon + Toggle Login Auto-Start.
+        controller.handleToggleDaemon()
+        XCTAssertTrue(waitUntil { !controller.viewModel.daemonBusy && controller.viewModel.snapshot.daemonRunning })
+        XCTAssertEqual(controller.viewModel.snapshot.lanCount, 11)
+        XCTAssertEqual(controller.viewModel.snapshot.bleCount, 27)
+
+        controller.handleToggleLoginAgent()
+        XCTAssertTrue(waitUntil { !controller.viewModel.daemonBusy && controller.viewModel.snapshot.plistInstalled })
+
+        // 4. Unpair companion.
+        controller.unpairCompanion()
+        XCTAssertTrue(waitUntil { !controller.viewModel.pairingBusy && !controller.viewModel.snapshot.companionPaired })
+
+        // 5. Open TUI creates self-cleaning .command and invokes terminalOpener once.
+        controller.handleOpenTUI()
+        XCTAssertEqual(openedTerminalScripts.count, 1)
+        let generatedScript = try String(contentsOf: openedTerminalScripts[0], encoding: .utf8)
+        XCTAssertTrue(generatedScript.contains("export DITING_LANG="))
+        XCTAssertFalse(generatedScript.contains("exec DITING_LANG="))
+        try? FileManager.default.removeItem(at: openedTerminalScripts[0])
+
+        let logLines = try String(contentsOf: cliLogURL, encoding: .utf8)
+            .split(separator: "\n")
+            .map(String.init)
+        XCTAssertTrue(logLines.contains("checkup --duration 8s --json"))
+        XCTAssertTrue(logLines.contains("companion pair --json"))
+        XCTAssertTrue(logLines.contains("companion camera on --json"))
+        XCTAssertTrue(logLines.contains("daemon start --json"))
+        XCTAssertTrue(logLines.contains("daemon install --json"))
+        XCTAssertTrue(logLines.contains("companion unpair --json"))
+    }
+}

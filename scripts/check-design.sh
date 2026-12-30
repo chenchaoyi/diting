@@ -8,14 +8,14 @@ cd "$REPO_ROOT"
 
 fail=0
 
-echo "==> 1/5 workflow guard (AGENTS.md + thin pointers + OpenSpec 2.x skills)"
+echo "==> 1/6 workflow guard (AGENTS.md + thin pointers + OpenSpec 2.x skills)"
 python3 scripts/workflow_guard.py "$REPO_ROOT" || fail=1
 
-echo "==> 2/5 pinned OpenSpec 2.2.0 validation (specs + active changes)"
+echo "==> 2/6 pinned OpenSpec 2.2.0 validation (specs + active changes)"
 python3 scripts/openspec_check.py --specs || fail=1
 python3 scripts/openspec_check.py --changes || fail=1
 
-echo "==> 3/5 OpenSpec change hygiene (same-PR archive + no workflow checkboxes)"
+echo "==> 3/6 OpenSpec change hygiene (same-PR archive + no workflow checkboxes)"
 python3 - <<'PY' || fail=1
 import re
 import sys
@@ -56,7 +56,7 @@ if errors:
 print("openspec-hygiene: OK")
 PY
 
-echo "==> 4/5 EN <-> ZH docs parity"
+echo "==> 4/6 EN <-> ZH docs parity"
 python3 - <<'PY' || fail=1
 import sys
 from pathlib import Path
@@ -99,7 +99,7 @@ if errors:
 print("docs-parity: OK")
 PY
 
-echo "==> 5/5 companion-protocol manifest integrity"
+echo "==> 5/6 companion-protocol manifest integrity"
 python3 - <<'PY' || fail=1
 import hashlib
 import json
@@ -130,6 +130,9 @@ if errors:
     sys.exit(1)
 print(f"protocol-manifest: OK ({len(artifacts)} artifacts verified)")
 PY
+
+echo "==> 6/6 layered test architecture & TESTING.md coverage gate"
+python3 scripts/check_test_architecture.py || fail=1
 
 if [ "$fail" -ne 0 ]; then
   echo "check-design: FAILED" >&2
