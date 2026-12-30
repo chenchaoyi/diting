@@ -140,18 +140,29 @@ def probe_bluetooth_readonly(binary: str | None) -> str | None:
 
 def open_bundle(binary: str, *, lang: str) -> bool:
     """`open` the helper `.app` so macOS surfaces the prompts, in the
-    user's locale. Returns False when the binary is not inside a bundle
-    (no UI to trigger prompts). Best-effort: a failed `open` returns
-    False rather than raising."""
+    user's locale. Passes `-n` + `--setup` so `diting.app` either launches
+    into the TCC onboarding window or signals an already-running Menu Bar
+    instance to surface it. Returns False when the binary is not inside a
+    bundle. Best-effort: a failed `open` returns False rather than raising."""
     bundle = _helper.bundle_path(binary)
     if bundle is None:
         return False
     tag = "zh-Hans" if lang == "zh" else "en"
     try:
         subprocess.Popen(
-            ["/usr/bin/open", "--env", f"DITING_LANG={lang}",
-             bundle, "--args", "-AppleLanguages", f"({tag})"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            [
+                "/usr/bin/open",
+                "-n",
+                "--env",
+                f"DITING_LANG={lang}",
+                bundle,
+                "--args",
+                "-AppleLanguages",
+                f"({tag})",
+                "--setup",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
     except OSError:
         return False

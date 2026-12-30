@@ -127,11 +127,19 @@ BSSID. Same path as menu-off-then-on, in one keystroke.
   airtime contention) — plus hour-of-day / heatmap / per-network /
   daily-trend / top-contributor charts.
 - **Drive it from an agent or a script.** `status`, `scan`, `analyze`,
-  `replay`, `troubleshoot`, `checkup`, `companion`, `setup`, `update`, and
-  `capabilities` accept `--json` for clean machine-readable output
-  (keys stay stable English even under `--lang zh`), while `stream` emits
-  canonical JSONL; the CLI never prints a traceback and has documented exit
-  codes. See [Use from an agent](#use-from-an-agent-or-a-script).
+  `replay`, `troubleshoot`, `checkup`, `outages`, `companion`, `daemon`,
+  `capture`, `setup`, `update`, and `capabilities` accept `--json` for clean
+  machine-readable output (keys stay stable English even under `--lang zh`),
+  while `stream` emits canonical JSONL; the CLI never prints a traceback and
+  has documented exit codes. See [Use from an agent](#use-from-an-agent-or-a-script).
+- **Run a 24x7 home sentinel + macOS Menu Bar.** `diting daemon install`
+  registers a user-level `launchd` background service (`dev.ccy.diting.daemon`)
+  that continuously tracks LAN arrivals, link outages (`diting outages`), and
+  encrypted `diting-mobile` companion telemetry/commands even while your
+  terminal is closed — paired with `diting.app` in the macOS Menu Bar for
+  one-click daemon control, remote-camera toggling, and permission status.
+  Opening the interactive TUI automatically detects a running daemon
+  (`daemon: active`) and avoids duplicate relay sync.
 - **Hand it to an AI chat for richer interpretation.**
   `diting analyze --for-llm` writes one self-contained `.md`
   (analyst prompt + the full report) and copies it to your

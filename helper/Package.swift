@@ -12,11 +12,11 @@ import PackageDescription
 // plist has it — because the strict TCC path does not fall back to
 // Contents/Info.plist when bundle context was not set up by launchd.
 let package = Package(
-    name: "diting-tianer",
+    name: "diting-app",
     platforms: [.macOS(.v11)],
     targets: [
         .executableTarget(
-            name: "diting-tianer",
+            name: "diting-app",
             path: "Sources/diting-tianer",
             linkerSettings: [
                 .unsafeFlags([

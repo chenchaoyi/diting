@@ -10,8 +10,8 @@
 #   ├── libexec/diting/        # PyInstaller --onedir output
 #   │   ├── diting             # frozen entry binary
 #   │   └── _internal/         # Python interpreter + deps
-#   └── share/diting-tianer.app/
-#       └── Contents/MacOS/diting-tianer
+#   └── share/diting.app/
+#       └── Contents/MacOS/diting-app
 #
 # Usage:
 #   scripts/package_release.sh [version]
@@ -71,8 +71,8 @@ else
   ( cd helper && ./build.sh )
 fi
 
-if [ ! -d helper/diting-tianer.app ]; then
-  echo "helper/diting-tianer.app missing (run helper/build.sh first)" >&2
+if [ ! -d helper/diting.app ]; then
+  echo "helper/diting.app missing (run helper/build.sh first)" >&2
   exit 2
 fi
 
@@ -104,7 +104,7 @@ cp -R dist/diting "$STAGE_DIR/libexec/diting"
 
 # Drop the helper bundle in share/. install.sh copies it onward to
 # ~/Library/Application Support/diting/ on the user's machine.
-cp -R helper/diting-tianer.app "$STAGE_DIR/share/diting-tianer.app"
+cp -R helper/diting.app "$STAGE_DIR/share/diting.app"
 
 # ---- produce tarball ----
 

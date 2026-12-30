@@ -138,6 +138,7 @@ def _usage() -> str:
         "  checkup       room privacy, BLE tracker & gateway security audit  [--json]\n"
         "  outages       show recorded Wi-Fi / gateway / WAN outage history  [--days N --json]\n"
         "  companion     manage diting-mobile pairing (pair / status / unpair / camera)  [--json]\n"
+        "  daemon        manage the 24x7 background sentinel (status / start / stop / install)  [--json]\n"
         "  capture       manage a detached named long watch  [--json]\n"
         "                  actions: start / list / status / stop / tail\n"
         "  setup         drive + verify the macOS TCC permission grants  [--json]\n"
@@ -145,7 +146,7 @@ def _usage() -> str:
         "  capabilities  machine-readable manifest of the CLI surface  [--json]\n"
         "\n"
         "Automation: status / scan / analyze / replay / troubleshoot / checkup /\n"
-        "outages / companion / capture / setup / update / capabilities accept --json for\n"
+        "outages / companion / daemon / capture / setup / update / capabilities accept --json for\n"
         "machine-readable output (JSON keys are stable English; chrome goes to\n"
         "stderr); stream / capture emit canonical JSONL. Run\n"
         "`diting capabilities --json` to discover the full surface. Exit codes:\n"
@@ -384,6 +385,26 @@ _COMMANDS: list[dict] = [
         ],
         "exit_codes": {"0": "ok", "1": "runtime / relay / helper error", "2": "unknown action"},
         "examples": ["diting companion pair", "diting companion status --json"],
+    },
+    {
+        "name": "daemon",
+        "summary": "manage the 24x7 background sentinel (status / start / stop / restart / install / uninstall / logs / run)",
+        "output": "json-object",
+        "flags": [
+            {"name": "-n", "type": "string", "default": "50", "repeatable": False,
+             "help": "logs: number of trailing log lines"},
+            {"name": "--duration", "type": "duration", "default": None, "repeatable": False,
+             "help": "run: optional bounded duration in seconds (e.g. 10s)"},
+            {"name": "--json", "type": "bool", "default": False, "repeatable": False,
+             "help": "emit structured JSON output"},
+        ],
+        "exit_codes": {"0": "ok", "1": "runtime error", "2": "usage error"},
+        "examples": [
+            "diting daemon status --json",
+            "diting daemon install",
+            "diting daemon start",
+            "diting daemon stop",
+        ],
     },
     {
         "name": "capture",

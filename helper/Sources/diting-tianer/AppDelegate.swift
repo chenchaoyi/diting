@@ -34,8 +34,10 @@ private let kBrandOrange = NSColor(srgbRed: 254.0 / 255.0,
                                    green: 166.0 / 255.0,
                                    blue: 43.0 / 255.0, alpha: 1.0)
 
-final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManagerDelegate, CBCentralManagerDelegate {
-    private var window: NSWindow!
+final class HelperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, CLLocationManagerDelegate, CBCentralManagerDelegate {
+    var terminateOnComplete: Bool = true
+    var onWindowClosed: (() -> Void)?
+    private var window: NSWindow?
     private var rows: [PermRow] = []
     private var footnote: NSTextField!
     private let locationManager = CLLocationManager()
@@ -46,9 +48,31 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
     private var notificationsGranted = false
     private var autoCloseScheduled = false
     private var step: InstallStep = .requestingLocation
-    private let strings = HelperStrings(lang: detectHelperLang())
+    private var strings = HelperStrings(lang: detectHelperLang())
+
+    var hasVisibleWindow: Bool {
+        window?.isVisible == true
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        presentOnboardingWindow()
+    }
+
+    func presentOnboardingWindow() {
+        strings = HelperStrings(lang: detectHelperLang())
+        NSApp.setActivationPolicy(.regular)
+        if let existing = window {
+            existing.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        rows = []
+        locationSettled = false
+        bluetoothSettled = false
+        notificationsSettled = false
+        notificationsGranted = false
+        autoCloseScheduled = false
+        step = .requestingLocation
         let pad: CGFloat = 24
         let contentWidth: CGFloat = 480
         let textWidth = contentWidth - pad * 2
@@ -113,21 +137,24 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
             body.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -pad),
         ])
 
-        window = NSWindow(
+        let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: contentWidth, height: 200),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
-        window.title = strings.title
-        window.contentView = container
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+        win.title = strings.title
+        win.contentView = container
+        window = win
         // Populate rows BEFORE initial layout so fittingSize reflects real text.
         report()
         container.layoutSubtreeIfNeeded()
         let fit = body.fittingSize
-        window.setContentSize(NSSize(width: contentWidth, height: fit.height + pad * 2))
-        window.center()
-        window.makeKeyAndOrderFront(nil)
+        win.setContentSize(NSSize(width: contentWidth, height: fit.height + pad * 2))
+        win.center()
+        win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
         // Step 1/3 — Location only. The Bluetooth and Notifications
@@ -265,21 +292,35 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
             footnote.stringValue = requiredGranted ? strings.allGranted : strings.closingWindow
             footnote.isHidden = false
             // Refit window height now that the footnote is visible.
-            if let content = window?.contentView {
+            if let win = window, let content = win.contentView {
                 content.layoutSubtreeIfNeeded()
                 let needed = content.fittingSize.height
                 if needed > content.frame.height {
-                    window.setContentSize(NSSize(width: content.frame.width, height: needed))
+                    win.setContentSize(NSSize(width: content.frame.width, height: needed))
                 }
             }
             // 4 s gives the user a beat to actually read the final
             // outcome before the window vanishes. TCC grants are
             // persistent — diting's Python launcher will pick them
             // up on its next poll cycle regardless.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
-                NSApp.terminate(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+                guard let self = self else { return }
+                if self.terminateOnComplete {
+                    NSApp.terminate(nil)
+                } else {
+                    self.window?.close()
+                }
             }
         }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        locationManager.stopUpdatingLocation()
+        window = nil
+        if !terminateOnComplete {
+            NSApp.setActivationPolicy(.accessory)
+        }
+        onWindowClosed?()
     }
 
     /// Set a row's glyph (symbol + tint) and text for the given status.
@@ -386,6 +427,8 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, CLLocationManage
             : strings.notificationsDenied()
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        terminateOnComplete
+    }
 }
 

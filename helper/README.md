@@ -1,11 +1,18 @@
 <sub>**English** · [中文](../docs/zh/HELPER.md)</sub>
 
-# diting-tianer
+# diting.app (Menu Bar & macOS TCC sidecar)
 
-A minimal Cocoa `.app` that owns macOS Location Services AND Bluetooth
-permissions so the Python TUI can read **unredacted SSID and BSSID**
-for every AP in the scan list and **stream nearby BLE advertisements**
-in the BLE view.
+A unified native Cocoa `.app` (`CFBundleIdentifier = dev.ccy.diting.desktop`,
+executable `diting-app`) that:
+
+1. Runs the lightweight **macOS Menu Bar** control center (`NSStatusItem`)
+   for `diting daemon`, Mobile Companion remote camera toggle, quick Terminal
+   launchers (`TUI` / `Checkup` / `Companion`), and TCC permission onboarding;
+2. Owns macOS **Location Services**, **Bluetooth**, **Camera**, and
+   **Notifications** TCC permissions so `diting` (CLI, TUI, and `diting daemon`)
+   can read **unredacted Wi-Fi SSID/BSSID** and **stream nearby BLE
+   advertisements** (`_helper.find_helper()` prefers `diting.app` and falls
+   back seamlessly to legacy `diting-tianer.app`).
 
 > **Spec**: the helper's subprocess contract, schema versioning,
 > cdhash invariant, and TCC-denial signalling are pinned in
@@ -36,20 +43,21 @@ cd helper
 ./build.sh
 ```
 
-Produces `helper/diting-tianer.app`.
+Produces `helper/diting.app` (signed with `${DITING_CODESIGN_IDENTITY:--}`).
 
 ## Install
 
-Just leave `diting-tianer.app` where `build.sh` produced it
-(`helper/diting-tianer.app`) and grant once:
+Just leave `diting.app` where `build.sh` produced it
+(`helper/diting.app`) and launch once:
 
 ```bash
-open helper/diting-tianer.app
+open helper/diting.app
 ```
 
-The bundle window appears and requests Location Services + Bluetooth.
-Click Allow on each prompt, close the window. `diting` auto-detects
-the in-place bundle on the next launch — no further setup.
+On first launch, `diting.app` installs the macOS Menu Bar icon and presents the
+TCC onboarding window (Location Services → Bluetooth → Notifications). Click
+Allow on each prompt; the window closes automatically while `diting.app` stays
+resident in your Menu Bar.
 
 > Earlier versions of this README suggested moving the bundle into
 > `/Applications/`. **That is no longer recommended.** TCC keys

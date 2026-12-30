@@ -1,37 +1,26 @@
-// diting-tianer — Swift sidecar that owns the macOS Location Services
-// and Bluetooth permissions so the Python TUI can read unredacted scan-list
-// SSIDs / BSSIDs and stream nearby BLE advertisements.
+// diting-app — unified macOS Menu Bar app, TCC permission onboarding
+// window, and headless CoreWLAN / CoreBluetooth / AVFoundation sidecar.
 //
-// Three roles in one binary:
+// Roles in one binary (`diting.app/Contents/MacOS/diting-app`):
 //
-//   diting-tianer           (no args, launched as a .app from Finder
-//                               via `open` or by Launch Services)
-//                              -> opens a small AppKit window, requests
-//                                 Location Services AND Bluetooth
-//                                 authorization, parks until the user
-//                                 closes the window so the bundle stays
-//                                 foregrounded long enough for the
-//                                 system prompts.
+//   diting-app [--menubar]   (launched as `diting.app` from Finder / `open`)
+//                              -> runs single-instance `NSStatusItem` Menu Bar
+//                                 reading `~/.diting/daemon-status.json`; auto-
+//                                 presents the TCC onboarding window on first
+//                                 run when Location or Bluetooth is
+//                                 `.notDetermined`.
 //
-//   diting-tianer scan      (invoked by the Python backend as a
-//                               subprocess)
-//                              -> performs a CoreWLAN scan, prints a
-//                                 single JSON document {"networks": [...]}
-//                                 to stdout, exits.
+//   diting-app --setup       (invoked by `diting setup` / `install.sh`)
+//                              -> starts the Menu Bar (or signals the already-
+//                                 running Menu Bar via DistributedNotification)
+//                                 and opens the TCC permission onboarding
+//                                 window in the foreground.
 //
-//   diting-tianer ble-scan  (invoked by the Python backend as a
-//                               long-running subprocess)
-//                              -> initialises CBCentralManager and
-//                                 streams JSON Lines (one ad per line)
-//                                 to stdout until SIGTERM / pipe close.
+//   diting-app scan          (invoked by Python CLI / TUI / daemon)
+//                              -> performs a CoreWLAN scan, prints JSON, exits.
 //
-// The bundle's Info.plist declares NSLocationUsageDescription and
-// NSBluetoothAlwaysUsageDescription, so the .app shows up in System
-// Settings -> Privacy & Security -> Location Services AND Bluetooth
-// after first launch and is grantable for both. Once granted, the CLI
-// subprocesses inherit the bundle's TCC identity and CoreWLAN /
-// CoreBluetooth return full data.
-
+//   diting-app ble-scan      (invoked by Python BLEPoller)
+//                              -> streams CoreBluetooth JSONL ads until SIGTERM.
 
 import Cocoa
 import Foundation
@@ -42,14 +31,6 @@ import Foundation
 
 let args = CommandLine.arguments
 
-// Only these tokens are subcommands. Anything else after the binary path
-// — most importantly a Cocoa / LaunchServices flag like `-AppleLanguages
-// (en)` that `open --args` injects — is NOT a subcommand and MUST fall
-// through to the GUI, so `diting setup` / the installer (which open the
-// bundle with `--args -AppleLanguages (tag)` to localise the prompts)
-// still launch the permission window. Previously the `default` case
-// exit(64)'d on `-AppleLanguages`, so the GUI never ran and no prompt
-// ever appeared.
 let knownSubcommands: Set<String> = [
     "scan", "connection", "ble-scan", "bluetooth-status", "location-status",
     "bluetooth-authorization", "notification-status", "notify",
@@ -62,9 +43,39 @@ let cliArgs = Array(args.dropFirst().drop(while: { $0.hasPrefix("-psn_") }))
 
 func isKnownCocoaGUIFlag(_ arg: String) -> Bool {
     arg == "-AppleLanguages"
+        || arg == "--setup"
+        || arg == "--menubar"
         || arg.hasPrefix("-psn_")
         || arg.hasPrefix("-NS")
         || arg.hasPrefix("-Apple")
+}
+
+/// Validate that all non-subcommand CLI tokens belong to known GUI / Cocoa
+/// launch flags (`--setup`, `--menubar`, `-AppleLanguages <tag>`, `-NS*`,
+/// `-psn_*`). Returns the first unknown token if any.
+private func firstUnknownGUIArg(_ tokens: [String]) -> String? {
+    var i = 0
+    while i < tokens.count {
+        let tok = tokens[i]
+        if tok == "-AppleLanguages" {
+            i += (i + 1 < tokens.count) ? 2 : 1
+            continue
+        }
+        if tok.hasPrefix("-NS") || tok.hasPrefix("-Apple") {
+            if i + 1 < tokens.count && !tokens[i + 1].hasPrefix("-") {
+                i += 2
+            } else {
+                i += 1
+            }
+            continue
+        }
+        if isKnownCocoaGUIFlag(tok) {
+            i += 1
+            continue
+        }
+        return tok
+    }
+    return nil
 }
 
 if let first = cliArgs.first, knownSubcommands.contains(first) {
@@ -94,11 +105,15 @@ if let first = cliArgs.first, knownSubcommands.contains(first) {
         runCamStreamAndExit(args: subArgs)
     case "--help", "-h":
         print("""
-        diting-tianer
+        diting-app
 
-          (no args)         Launch the bundle UI; request Location Services
-                            and Bluetooth, keep the window open so the
-                            system prompts can show.
+          (no args) / --menubar
+                            Launch the diting Menu Bar app (single-instance
+                            NSStatusItem); auto-opens TCC permission setup on
+                            first run when Location or Bluetooth is unset.
+          --setup           Open the TCC permission onboarding window (Location,
+                            Bluetooth, Notifications) and keep the Menu Bar
+                            active.
           scan              Perform a CoreWLAN scan and print one JSON
                             document to stdout, then exit. Used by the
                             Python backend as a subprocess.
@@ -128,49 +143,43 @@ if let first = cliArgs.first, knownSubcommands.contains(first) {
                             radio). Exit 0 allowedAlways, 3 denied,
                             4 notDetermined, 5 restricted.
           notify --title T --body B
-                            Post a UserNotification with the helper's
-                            bundle identity (icon = diting logo).
-                            Best-effort; exits within ~1 s regardless
-                            of whether macOS surfaced the notification.
-                            Used by the Python TUI watchdog.
+                            Post a UserNotification with the bundle's
+                            identity (icon = diting logo).
           associate --ssid S [--bssid B]
-                            Associate to SSID S via CoreWLAN. The password
-                            is read from STDIN (never argv — `ps` would
-                            otherwise see it); empty stdin drives the
-                            Keychain-or-AppKit-sheet resolution chain.
-                            Writes one JSON object to stdout on every
-                            outcome. Exit codes: 0 ok, 5
-                            enterprise_unsupported, 6 cancelled, 7
-                            auth_failed, 8 ssid_not_found, 64 bad args.
+                            Associate to SSID S via CoreWLAN (password on
+                            STDIN or Keychain / AppKit sheet).
           camsnap [--width W --height H --quality Q]
                             Grab one still frame from the default camera and
-                            print {"schema","fmt":"jpeg","w","h","b64"} to
-                            stdout. Requests camera access on first run.
-                            Exit codes: 0 ok, 2 timeout / no device,
-                            3 denied, 5 restricted. Used by the companion
-                            remote-camera session.
+                            print {"schema","fmt":"jpeg","w","h","b64"}.
           camstream [--interval S --width W --height H --quality Q]
                             Keep the camera open and stream JSON-Line frames
-                            (one still per line, throttled to --interval,
-                            default ~4 fps) until the parent closes the pipe.
-                            Warms up once, so the preview is smooth. Same
-                            camera-auth exit codes as camsnap.
+                            until the parent closes the pipe.
         """)
         exit(0)
     default:
-        break  // unreachable — guarded by knownSubcommands above
+        break
     }
-} else if let first = cliArgs.first, !isKnownCocoaGUIFlag(first) {
-    // Any unknown subcommand or non-Cocoa flag (e.g. `--version`, `--badflag`)
-    // must fail cleanly with exit 64 instead of launching the GUI and hanging.
-    FileHandle.standardError.write("unknown subcommand \(first)\n".data(using: .utf8)!)
+} else if let bad = firstUnknownGUIArg(cliArgs) {
+    FileHandle.standardError.write("unknown subcommand \(bad)\n".data(using: .utf8)!)
     exit(64)
 }
 
-// No subcommand, or a Cocoa / LaunchServices flag (e.g. `-AppleLanguages`):
-// launch the GUI permission window so the macOS prompts can show.
+// GUI mode: single-instance Menu Bar (`NSStatusItem`) + on-demand TCC setup.
+let forceSetup = cliArgs.contains("--setup")
+guard let lockFD = acquireMenuBarSingleInstanceLock() else {
+    if forceSetup {
+        DistributedNotificationCenter.default().postNotificationName(
+            kOpenSetupNotification,
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+    exit(0)
+}
+
 let app = NSApplication.shared
-app.setActivationPolicy(.regular)
-let delegate = HelperAppDelegate()
+app.setActivationPolicy(.accessory)
+let delegate = DesktopAppDelegate(forceSetup: forceSetup, lockFD: lockFD)
 app.delegate = delegate
 app.run()

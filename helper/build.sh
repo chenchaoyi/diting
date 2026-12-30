@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Build diting-tianer.app from Swift source.
+# Build diting.app from Swift source.
 #
-# Output: helper/diting-tianer.app — a minimal Cocoa bundle that
-# diting's Python backend can shell out to for unredacted CoreWLAN
-# scans once the user has granted Location Services to the bundle.
+# Output: helper/diting.app — unified macOS Menu Bar app, TCC permission
+# onboarding window, and headless CoreWLAN / CoreBluetooth / AVFoundation
+# sidecar for diting CLI, TUI, and daemon.
 #
 # Requires: Swift 5.9+ (Xcode command line tools or full Xcode).
 
@@ -11,8 +11,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-readonly BUNDLE="diting-tianer.app"
-readonly BIN_NAME="diting-tianer"
+readonly BUNDLE="diting.app"
+readonly BIN_NAME="diting-app"
 
 echo "==> swift build -c release"
 # DITING_HELPER_UNIVERSAL=1 builds a universal2 binary (arm64 +
@@ -86,11 +86,12 @@ for lproj in Resources/*.lproj; do
     fi
 done
 
-echo "==> ad-hoc code signing"
-# Ad-hoc signature is enough for local use; macOS still recognises the
-# bundle as a distinct TCC subject. For distribution, replace `-` with
-# a Developer ID identity.
-codesign --force --deep --sign - "$STAGE"
+SIGN_IDENTITY="${DITING_CODESIGN_IDENTITY:--}"
+echo "==> code signing (${SIGN_IDENTITY})"
+# Ad-hoc signature (`-`) is enough for local use; macOS still recognises
+# the bundle as a distinct TCC subject. Set DITING_CODESIGN_IDENTITY to a
+# Developer ID Application identity for signed releases.
+codesign --force --deep --sign "$SIGN_IDENTITY" "$STAGE"
 
 # Atomically swap the signed staging bundle into place so a mid-build failure
 # never leaves a broken or unsigned bundle on disk.

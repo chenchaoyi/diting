@@ -143,6 +143,10 @@ def _dispatch_companion(rest: list[str], _scene_cli: str | None) -> None:
     _cmd_module("companion_cmd")._run_companion(rest)
 
 
+def _dispatch_daemon(rest: list[str], scene_cli: str | None) -> None:
+    _cmd_module("daemon_cmd")._run_daemon_cmd(rest, scene=scene_cli)
+
+
 def _dispatch_capture(rest: list[str], scene_cli: str | None) -> None:
     _cmd_module("capture_cmd")._run_capture(rest, scene=scene_cli)
 
@@ -171,6 +175,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[list[str], str | None], None]] = {
     "checkup": _dispatch_checkup,
     "outages": _dispatch_outages,
     "companion": _dispatch_companion,
+    "daemon": _dispatch_daemon,
     "capture": _dispatch_capture,
     "setup": _dispatch_setup,
     "update": _dispatch_update,

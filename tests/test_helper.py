@@ -441,6 +441,35 @@ def _redirect_search_locations(tmp_path, monkeypatch):
     return fake_repo
 
 
+def _make_diting_app_bundle(parent: Path) -> Path:
+    """Create a minimal executable looking like the unified `diting.app` bundle."""
+    binary = parent / "diting.app" / "Contents" / "MacOS" / "diting-app"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.chmod(binary.stat().st_mode | stat.S_IXUSR | stat.S_IRUSR | stat.S_IWUSR)
+    return binary
+
+
+def test_find_helper_prefers_diting_app_over_legacy_tianer_at_every_tier(
+    tmp_path, monkeypatch,
+):
+    """When both `diting.app` and legacy `diting-tianer.app` exist in the same
+    search directory, `find_helper()` MUST resolve `diting.app/Contents/MacOS/diting-app`,
+    and fall back to `diting-tianer.app` when `diting.app` is absent."""
+    fake_repo = _redirect_search_locations(tmp_path, monkeypatch)
+    app_support_dir = tmp_path / "Library" / "Application Support" / "diting"
+    legacy_bin = _make_bundle(app_support_dir)
+    assert _helper.find_helper() == str(legacy_bin)
+
+    new_bin = _make_diting_app_bundle(app_support_dir)
+    assert _helper.find_helper() == str(new_bin)
+
+    repo_helper_dir = fake_repo / "helper"
+    _make_bundle(repo_helper_dir)
+    repo_new_bin = _make_diting_app_bundle(repo_helper_dir)
+    assert _helper.find_helper() == str(repo_new_bin)
+
+
 def test_find_helper_picks_up_application_support_bundle(tmp_path, monkeypatch):
     """The curl-bash one-line installer drops the helper at
     ~/Library/Application Support/diting/diting-tianer.app.

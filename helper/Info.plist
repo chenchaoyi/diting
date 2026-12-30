@@ -6,13 +6,13 @@
     <string>en</string>
 
     <key>CFBundleExecutable</key>
-    <string>diting-tianer</string>
+    <string>diting-app</string>
 
     <key>CFBundleIdentifier</key>
-    <string>com.chenchaoyi.diting.tianer</string>
+    <string>dev.ccy.diting.desktop</string>
 
     <!-- Packed by helper/build.sh from Resources/AppIcon.iconset
-         via `iconutil --convert icns`. The PNG sources are
+         via `iconutil -c icns`. The PNG sources are
          committed (see scripts/build_app_icon.py for the
          pixel-art-from-logo-mark renderer). Adding this key bumps
          the bundle's cdhash, so users upgrading from a v1.0.x
@@ -30,10 +30,10 @@
          Older macOS that doesn't honour CFBundleLocalizations still
          falls back to these top-level values. -->
     <key>CFBundleName</key>
-    <string>diting · tianer</string>
+    <string>diting</string>
 
     <key>CFBundleDisplayName</key>
-    <string>diting · tianer</string>
+    <string>diting</string>
 
     <key>CFBundleLocalizations</key>
     <array>
