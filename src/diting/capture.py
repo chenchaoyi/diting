@@ -274,6 +274,9 @@ class CaptureEngine:
             self.prepare()
             self._spawn_consumers()
             if duration_s is not None:
+                # Yield once so spawned consumer loops enter and arm their
+                # initial timers before the bounded duration timer starts.
+                await asyncio.sleep(0)
                 await asyncio.sleep(duration_s)
             else:
                 # Run until cancelled. Consumers self-isolate runtime errors,

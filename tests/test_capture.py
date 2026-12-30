@@ -283,6 +283,8 @@ def test_capture_engine_wires_insights_threats_and_rf_stir_magnitude(monkeypatch
             yield ConnectionUpdate(conn)
             await asyncio.Event().wait()
 
+    monkeypatch.setenv("DITING_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("DITING_COMPANION", "0")
     monkeypatch.setattr(capture, "WiFiPoller", lambda *a, **k: _WifiPoller())
     monkeypatch.setattr(
         "diting.familiarity.default_store_path",
