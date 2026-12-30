@@ -2,149 +2,107 @@
 
 # diting — Contributing & Development
 
-> [`README.md`](README.md) covers what diting does and how to use it.
-> This document covers how to develop, test, and contribute to it.
+> [`README.md`](README.md) ([中文](docs/zh/README.md)) covers what `diting` does and how to install and use it.
+> This guide covers local development, testing gates, architecture internals, and cross-repo synchronization.
 
-diting runs on **OpenSpec-style SDD**. Every behaviour-affecting
-change carries a spec delta proposal under `openspec/changes/`,
-gets reviewed alongside the code, and on merge has its delta applied
-to the canonical spec under `openspec/specs/<capability>/spec.md`.
+`diting` runs on **OpenSpec 2.x spec-driven development (SDD)**. Every behaviour-affecting change starts on a new branch with a proposal under `openspec/changes/<id>/` (including a mandatory six-surface `## Surfaces` section), ships with tests and regression guards, passes `make check`, and archives into `openspec/specs/<capability>/spec.md` **in the same PR**.
 
-## Entry points
+## Canonical contributor entry points
 
-| Doc | Purpose |
+| Document | Purpose |
 |---|---|
-| [`docs/workflow.md`](docs/workflow.md) ([中文](docs/zh/workflow.md)) | Canonical SDD process — branch rules, change proposals, archive flow, self-test discipline |
-| [`tests/TESTING.md`](tests/TESTING.md) ([中文](docs/zh/TESTING.md)) | Canonical test plan — every test maps to a spec requirement; spec coverage matrix lists gaps explicitly |
-| [`openspec/AGENTS.md`](openspec/AGENTS.md) | Rules for AI agents working in `openspec/` |
-| [`.github/pull_request_template.md`](.github/pull_request_template.md) | PR checklist (branch / spec / test / docs / archive) |
-| [`CLAUDE.md`](CLAUDE.md) | Quick orientation + hard rules summary |
+| [`AGENTS.md`](AGENTS.md) | Single source of truth for repo orientation, deploy boundaries, and review-blocking rules |
+| [`docs/architecture.md`](docs/architecture.md) ([中文](docs/zh/architecture.md)) | Two-repository, six-surface (`CLI`, `TUI`, `Daemon`, `Menu Bar`, `Relay`, `Mobile`) blueprint |
+| [`docs/workflow.md`](docs/workflow.md) ([中文](docs/zh/workflow.md)) | Branch naming, OpenSpec 2.x lifecycle, Bug-to-Guard class-wide sweep discipline, same-PR archive |
+| [`tests/TESTING.md`](tests/TESTING.md) ([中文](docs/zh/TESTING.md)) | Canonical test plan — update EN + ZH test rows *before* adding or changing automated tests |
+| [`docs/RELEASE.md`](docs/RELEASE.md) ([中文](docs/zh/RELEASE.md)) | Release tarballs, Developer ID signing & Apple notarization, Homebrew Tap push, Release Test Report |
+| [`openspec/README.md`](openspec/README.md) | Full index of all 33 canonical capability specs under `openspec/specs/` |
+| [`SECURITY.md`](SECURITY.md) | Secret storage boundaries, rotation order, blind-relay contract, and active-probe guards |
+| [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | Recurring engineering pitfalls (pinned OpenSpec 2.2.0, `TERM=dumb`, TCC `cdhash`, snapshot `--check`) |
 
-CI gates on every PR: pytest matrix (3.11 / 3.12 / 3.13) · TUI snapshot
-regression · `openspec validate --specs --strict`.
-
-## Capability index
-
-Each capability has a canonical contract under
-`openspec/specs/<name>/spec.md`. New behaviour goes through a change
-proposal under `openspec/changes/<name>/` first, then archives into
-the canonical spec.
-
-| Capability | What it owns |
-|---|---|
-| [`macos-helper`](openspec/specs/macos-helper/spec.md) | Swift helper bundle (TCC, subprocess contract, schemas) |
-| [`wifi-scanning`](openspec/specs/wifi-scanning/spec.md) | What a scan row promises; redaction handling |
-| [`bluetooth-scanning`](openspec/specs/bluetooth-scanning/spec.md) | Schema-4 raw passthrough, vendor resolution chain, anonymous-vs-unknown |
-| [`ble-decoders`](openspec/specs/ble-decoders/spec.md) | Per-protocol decoder framework (iBeacon / Eddystone / Apple Continuity / MS CDP / RuuviTag) |
-| [`ble-detail-modal`](openspec/specs/ble-detail-modal/spec.md) | Per-device inspect modal: selection, sparkline, decoded payload |
-| [`link-health`](openspec/specs/link-health/spec.md) | Gateway/WAN ping aggregates, jitter/loss bursts |
-| [`environment-monitor`](openspec/specs/environment-monitor/spec.md) | RF stir detector, σ baselines, calibration |
-| [`events`](openspec/specs/events/spec.md) | Five-event vocabulary, ring buffer, JSONL serialisation |
-| [`event-log`](openspec/specs/event-log/spec.md) | JSONL writer for `--log` and `diting monitor` |
-| [`analyze`](openspec/specs/analyze/spec.md) | Pure-rules log post-processor + heuristic catalogue |
-| [`inventory`](openspec/specs/inventory/spec.md) | `aps.yaml` resolution, OUI vendor map, cluster labels |
-| [`roam-detection`](openspec/specs/roam-detection/spec.md) | 0–100 link score, +10 dB candidate threshold, press-`c` re-roam |
-| [`i18n`](openspec/specs/i18n/spec.md) | EN / ZH UI invariants, JSONL English-keys rule, column-cell math |
-| [`tui-shell`](openspec/specs/tui-shell/spec.md) | Four-panel layout, view-toggle, modal lifecycle, GroupedFooter |
-| [`cli`](openspec/specs/cli/spec.md) | Subcommand vocabulary, `--lang` precedence, `--log`, exit-hint |
-
-## Local development
+## Local setup & pre-push gate
 
 ```bash
-uv sync --all-groups          # installs runtime + dev deps (pytest)
-make test                     # full pytest suite
-make test-all                 # pytest under EN, ZH, locale-detected ZH
-make preview                  # regenerate BOTH preview SVGs (EN + ZH)
-make help                     # list all make targets
+git config core.hooksPath .githooks   # enable local pre-push guard against direct main pushes
+uv sync --all-groups                  # install Python runtime + dev + release deps
+make helper                           # build + sign helper/diting.app (auto-uses Developer ID if in Keychain, else ad-hoc)
+open helper/diting.app                # grant Location → Bluetooth → Notifications once
+uv run diting                         # launch TUI against in-repo helper/diting.app
 ```
 
-Self-test before push (the four CI gates):
+Before opening or updating a PR, run the full local gate (`make check`):
 
 ```bash
+make check
+```
+
+`make check` executes every required CI gate locally:
+
+```bash
+uv run ruff check src tests scripts
 uv run pytest
-uv run python scripts/tui_snapshot.py --mode regression
-openspec validate --specs --strict
-openspec validate <active-change> --strict   # if there is one
+DITING_LANG=zh uv run pytest
+(cd relay && npm test)
+uv run python scripts/tui_snapshot.py --mode regression --check
+./scripts/check-design.sh
 ```
 
-Or delegate the same to a subagent via the `/opsx:test` slash command
-in Claude Code, which keeps the parent context clean.
+> **Note:** Always run `python3 scripts/openspec_check.py --specs` (pinned `@fission-ai/openspec@2.2.0`, invoked inside `./scripts/check-design.sh`) rather than unpinned `openspec validate`, and always pass `--check` to `scripts/tui_snapshot.py --mode regression` so assertion failures exit non-zero.
 
-GitHub Actions runs the suite on every push and PR to `main` against
-Python 3.11 / 3.12 / 3.13 on macOS. CoreWLAN and SCDynamicStore are
-not exercised live in CI — those surfaces are mocked at the
-subprocess and dynamic-store boundaries.
-
-## Bilingual UI / docs discipline
-
-Two languages live in this repo and they must move together:
-
-1. **Strings.** Every user-visible literal in `src/diting/`
-   routes through `i18n.t(...)`. When you add or edit one, also
-   add the matching key to `_ZH` in `src/diting/i18n.py`. A
-   missing key falls back to the English source, so a stale
-   catalog never breaks the app — but it does silently skip
-   translation, so translation lag is on the author of the change.
-2. **Docs.** Every English doc has a Chinese mirror under
-   `docs/zh/`. When you edit one, edit the other in the same
-   commit. The cross-link strip at the top of each file
-   (`English · 中文`) makes drift visible to readers.
-3. **Preview SVGs.** `docs/preview.svg` (English) and
-   `docs/preview.zh.svg` (Chinese) are both rendered from the
-   same fake backend in `docs/_capture_preview.py`. **Any UI
-   change that affects rendering means rerunning `make preview`**
-   so both SVGs stay in sync with the code. A drift here is
-   immediately visible in the README hero shot.
-
-## How it works
-
-This section is for the curious; everyday use does not require
-reading it.
-
-**Resolving an AP from a BSSID.** Two rules, both gated by a
-last-byte proximity check:
-
-1. *First five octets match + last-byte window.* Radios and VAPs
-   are allocated as `mgmt + N` for small N (typically 1..6). When
-   several APs share an OUI block (e.g. an H3C controller handing
-   out APs at `…3c:07`, `…3c:15`, `…3c:54`), the prefix alone is
-   ambiguous; the rule requires the BSSID's last byte to fall
-   within 8 above the AP's mgmt MAC last byte and picks the closest
-   match.
-2. *Octets 2..5 match + same window.* Some vendors split a chip's
-   "user" SSIDs and "vendor-internal" SSIDs across sibling OUI
-   blocks (H3C uses `40:fe:95:…` and `44:fe:95:…`). Octets 2..5
-   carry the chip's serial bits and stay the same across both
-   blocks; this rule groups them under one AP. False-match
-   probability is ~1 / 2³².
-
-`radio_overrides` always wins above both rules.
-
-**Channel comes from `SCDynamicStore`'s top-level `CHANNEL` field**,
-not from `CWInterface.wlanChannel().channelNumber()`. macOS does
-periodic background scans while associated, and a 1 Hz CoreWLAN
-poll catches the radio mid-scan often enough that the channel
-appears to oscillate. The `SCDynamicStore` field reflects the OS's
-notion of the radio's current associated channel and is stable.
-
-**Pluggable backend.** `WiFiBackend` is an ABC with
-`get_connection`, `scan`, and `permission_state` methods; macOS
-lives in `MacOSWiFiBackend`. A future Linux backend (`nl80211` /
-`iw`) drops in without touching the polling, alias, or UI layers.
-
-**Cross-repo companion sync.** `wifiscope` owns the canonical
-`companion-protocol` artifacts (`src/diting/companion/protocol/`),
-BLE decoder golden fixtures (`fixtures/ble-decoder-fixtures.json`),
-and Bluetooth SIG / OUI tables (`src/diting/data/`). After changing
-any of them, run:
+Useful individual targets (`make help` lists all):
 
 ```bash
-uv run python scripts/sync_protocol.py            # regenerate + sync to ../diting-mobile + run mobile conformance tests
-uv run python scripts/sync_protocol.py --check    # read-only drift check against ../diting-mobile
+make test              # uv run pytest (unit + Textual smoke)
+make test-all          # pytest across EN, DITING_LANG=zh, and LC_ALL=zh_CN.UTF-8
+make test-system       # synthetic TUI snapshot regression (--mode regression --check)
+make relay-test        # Cloudflare Worker + D1 + Durable Object vitest suite (54 tests)
+make design-check      # workflow + OpenSpec + hygiene + EN/ZH docs parity + protocol manifest
+make sync-mobile       # regenerate companion-protocol + sync shared tables to ../diting-mobile + run Dart conformance
+make preview           # regenerate both EN and ZH README TUI SVG previews
 ```
 
-## See also
+## Capability map (33 canonical specs)
 
-- [`CHANGELOG.md`](CHANGELOG.md) — version-by-version log
-- [`docs/explainers/wifi-sensing.md`](docs/explainers/wifi-sensing.md) —
-  what diting deliberately does *not* claim about Wi-Fi sensing
+See [`openspec/README.md`](openspec/README.md) for direct links to every `openspec/specs/<capability>/spec.md`:
+
+- **Wireless & LAN sensing:** `wifi-scanning`, `roam-detection`, `inventory`, `bluetooth-scanning`, `ble-decoders`, `mdns-scanning`, `lan-inventory`, `link-health`, `environment-monitor`
+- **Intelligence, events & security:** `events`, `event-log`, `salience`, `insights`, `threats`, `familiarity-store`, `scenes`, `analyze`, `anomaly-watchdog`
+- **Desktop surfaces & runtime:** `tui-shell`, `wifi-detail-modal`, `ble-detail-modal`, `bonjour-detail-modal`, `cli`, `headless-capture`, `capture-sessions`, `macos-helper`, `permission-setup`, `installation`, `i18n`
+- **Companion & encrypted cross-network sync:** `companion-protocol`, `companion-bridge`, `companion-sync`, `remote-camera`
+
+## Bilingual UI & documentation parity
+
+English and Chinese are equal first-class surfaces in `diting`:
+
+1. **Runtime UI strings (`src/diting/i18n.py`).** Route every user-visible string through `t(...)` using the English string as key, and add/update the matching `_ZH` entry in the same commit. Use `pad_cells` / `fit_cells` instead of `str.ljust` in column-aligned TUI widgets because CJK glyphs occupy two terminal cells.
+2. **Documentation parity (`./scripts/check-design.sh` step 4/5).** Every edit to `README.md`, `DEVELOPMENT.md`, `CHANGELOG.md` (at release time), `tests/TESTING.md`, `helper/README.md` (`docs/zh/HELPER.md`), `docs/<file>.md`, or `docs/explainers/<file>.md` MUST land with its matching `docs/zh/` mirror in the same PR (`docs/TROUBLESHOOTING.md` and `docs/design/` are the only single-language exceptions).
+3. **Preview SVGs.** `docs/preview*.svg` and `docs/preview*.zh.svg` render from the deterministic fixture backend in `docs/_capture_preview.py`. Rerun `make preview` whenever a TUI layout or label change affects the hero views.
+
+## Architecture internals
+
+### Resolving a physical AP from a BSSID
+
+`NetworkInventory` clusters multiple radios/VAPs onto one physical AP using two rules gated by a last-octet proximity window (`radio_overrides` in `aps.yaml` always takes precedence):
+
+1. **First five octets match + `+8` last-byte window.** Enterprise and mesh APs allocate radio BSSIDs as `mgmt_mac + N` for small `N` (`1..6`). Requiring the BSSID's last byte to sit within `+8` of `mgmt_mac` (picking the closest match) prevents collisions when a controller assigns neighboring APs out of the same OUI block (`…:3c:07`, `…:3c:15`, `…:3c:54`).
+2. **Octets 2..5 match + same window.** Vendors such as H3C split user SSIDs and internal radios across sibling OUI prefixes (`40:fe:95:…` and `44:fe:95:…`) while keeping chip serial octets `2..5` identical. Matching octets `2..5` within the same last-octet window folds both radios onto one physical AP (~`1 / 2^32` accidental collision probability).
+
+### Stable associated channel via `SCDynamicStore`
+
+`MacOSWiFiBackend` reads the current associated channel from `SCDynamicStore`'s top-level `CHANNEL` key rather than `CWInterface.wlanChannel().channelNumber()`. Because macOS performs periodic off-channel background scans while associated, polling CoreWLAN at 1 Hz frequently catches the radio mid-dwell on another channel; `SCDynamicStore` reports the steady associated channel without oscillation.
+
+### Unified `diting.app` bundle & LaunchServices TCC attribution
+
+`helper/` builds a single universal2 Cocoa bundle (`diting.app`, bundle ID `dev.ccy.diting.desktop`, executable `diting-app`):
+
+- Launched without CLI subcommands (`open helper/diting.app` or `/Applications/diting.app`), it runs as a single-instance `.accessory` macOS Menu Bar popover watching `~/.diting/daemon-status.json` via filesystem events (near-zero idle CPU).
+- Invoked with a subcommand (`scan`, `connection`, `associate`, `ble-scan`, `camsnap`, `camstream`, `notify`, `*-status`), it runs headlessly without acquiring the Menu Bar single-instance lock. On macOS 26+, direct-exec child processes do not inherit a bundle's Location TCC grant from a terminal parent, so `scan` / `connection` re-launch through LaunchServices (`/usr/bin/open`) under an outer/inner handoff wrapper that traps `SIGTERM` cleanly.
+
+### Cross-repo `companion-protocol` synchronization
+
+This repository owns the canonical `companion-protocol` schemas, golden encrypted envelope fixtures, `manifest.json` SHA-256 hashes (`src/diting/companion/protocol/`), BLE decoder fixtures (`fixtures/ble-decoder-fixtures.json`), and vendor lookup tables (`src/diting/data/`). Whenever you modify any of them:
+
+```bash
+make sync-mobile         # regenerate manifest + copy artifacts into ../diting-mobile + run Flutter conformance_test.dart
+make sync-mobile-check   # CI / pre-push read-only drift verification against ../diting-mobile
+```

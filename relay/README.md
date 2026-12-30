@@ -1,75 +1,45 @@
 # diting companion relay
 
-End-to-end-encrypted store-and-forward for diting desktop→mobile pairing,
-on a Cloudflare Worker + D1. The relay forwards **ciphertext only** and
-rings an APNs doorbell; it never holds the secretbox key and cannot read
-event content. The wire contract is `companion-protocol`, owned in the
-diting repo (`openspec/changes/add-companion-bridge`).
+Zero-knowledge, end-to-end-encrypted store-and-forward and real-time WebSocket relay for `diting` desktop ↔ `diting-mobile` pairing, running on Cloudflare Workers + Durable Objects (`ChannelHub`) + D1.
 
-## What it does
+The relay forwards **libsodium `secretbox` ciphertext only** and rings content-free APNs doorbells; it never holds the channel symmetric key and cannot inspect wireless snapshots, events, commands, or camera frames. The canonical wire contract lives in [`src/diting/companion/protocol/`](../src/diting/companion/protocol/) (`openspec/specs/companion-protocol/spec.md`).
 
-- `POST /v1/channel/:id` — store one ciphertext envelope (producer). The
-  channel binds to the bearer's hash on first contact (trust-on-first-use);
-  later requests must present the same bearer. Idempotent per `seq`. If the
-  channel has a registered APNs token, fires a content-free push. An
-  optional `X-Diting-Category: ble|lan|link|bonjour|env` header is forwarded
-  as a coarse hint (no identifiers).
-- `GET /v1/channel/:id?since=N` — pull envelopes with `seq > N` in order
-  (consumer). Expired rows (past TTL) are excluded and lazily purged. Each
-  authenticated pull also upserts a short-TTL (90 s) presence entry keyed
-  by an opaque, non-reversible hash of the connection (`sha256(channel +
-  ":" + cf-connecting-ip)`) — never the IP, never a device identity.
-- `GET /v1/channel/:id/presence` — count-only connected-puller report for
-  the desktop pairing screen: `{ "active": N, "ttl_s": 90, "as_of": "…" }`.
-  Read-only (does not itself register a puller), so a desktop polling it
-  never inflates the count. Phones behind one NAT collapse to one entry
-  (undercount); the relay stores nothing identifying.
-- `POST /v1/channel/:id/apns` — register the consumer's APNs device token
-  (`{ "token": "...", "sandbox": false }`).
-- `DELETE /v1/channel/:id` — unpair: drop the channel, its envelopes, and
-  its presence rows.
+## Endpoints & security model
 
-Auth bearer = `urlsafe_b64(HMAC-SHA256(channel_key, "diting-companion/v1 relay-auth"))`,
-derived identically by the desktop (`diting.companion.protocol.auth`) and
-the mobile consumer. The relay stores only `sha256(bearer)`.
+- **`POST /v1/channel/:id`** — store one desktop→mobile ciphertext envelope (idempotent per `seq`; trust-on-first-use binds the channel to `sha256(bearer)`). Broadcasts wake notifications to connected WebSocket peers and, if an APNs token is registered, dispatches an APNs push (`mutable-content: 1`, category-only `opaque` doorbell by default so the iPhone Notification Service Extension decrypts the payload locally on-device).
+- **`GET /v1/channel/:id?since=N`** — ordered cursor pull of envelopes with `seq > N` (excluding expired rows), updating an opaque, privacy-preserving 90 s presence slot (`sha256(channel + ":" + cf-connecting-ip)` — never raw IP or device ID).
+- **`GET /v1/channel/:id/ws`** — authenticated Durable Object (`ChannelHub`) WebSocket upgrade for low-latency bidirectional wakeup, sealed mobile→desktop commands (`lan.refresh`, `lan.wol`, `lan.port_scan`, `device.alias`, `checkup.run`, `cam.*`), and live opt-in camera frames.
+- **`POST /v1/channel/:id/commands` & `GET /v1/channel/:id/commands?since=N`** — authenticated HTTP fallback queue for sealed mobile→desktop control envelopes.
+- **`GET /v1/channel/:id/presence`** — read-only active puller/WebSocket count (`{ "active": N, "ttl_s": 90, "as_of": "…" }`) displayed on desktop pairing surfaces without inflating presence.
+- **`POST /v1/channel/:id/apns`** — register or update the mobile consumer's hex-validated APNs token (`{ "token": "...", "sandbox": false }`).
+- **`DELETE /v1/channel/:id`** — unpair: purges envelopes, commands, APNs tokens, and presence rows, and writes a **tombstone** so subsequent hits to a revoked channel return `410 Gone` cleanly.
 
-## Deployed instance
+Authentication bearer = `urlsafe_b64(HMAC-SHA256(channel_key, "diting-companion/v1 relay-auth"))`, derived identically in Python and Dart. Only `sha256(bearer)` is persisted in D1.
 
-- URL: `https://diting-companion-relay.ccy-chenchaoyi.workers.dev`
-- D1: `diting-companion` (binding `DB`, id in `wrangler.jsonc`)
-- Verified live: store / ordered cursor pull / 401 / 403 / 404 / idempotent
-  re-store / unpair / envelope validation. APNs push is wired but inert
-  until the secrets below are set (needs a paid Apple Developer account).
+## Production instance
 
-## Deploy
+- **Canonical URL**: `https://diting-relay.ccy.dev` (`DEFAULT_RELAY_URL` in `src/diting/companion/__init__.py`, custom domain route in [`wrangler.jsonc`](wrangler.jsonc))
+- **Bindings**: D1 `DB` (`diting-companion`), Durable Object `CHANNEL_HUB` (`ChannelHub`), hourly TTL purge Cron (`0 * * * *`)
+
+## Deploy (manual — merging to `main` does not auto-deploy)
 
 ```bash
+cd relay
 npm ci
-npx wrangler d1 create diting-companion       # paste the id into wrangler.jsonc
 npm run migrate:remote
-# APNs token-auth credentials (from your paid Apple Developer account):
-npx wrangler secret put APNS_KEY              # contents of the .p8 (PEM)
-npx wrangler secret put APNS_KEY_ID           # 10-char key id
-npx wrangler secret put APNS_TEAM_ID          # 10-char team id
+# Configure APNs token-auth secrets once (never put secrets in wrangler.jsonc):
+npx wrangler secret put APNS_KEY         # .p8 PEM contents
+npx wrangler secret put APNS_KEY_ID      # 10-char Apple Key ID
+npx wrangler secret put APNS_TEAM_ID     # 10-char Apple Team ID
 npm run deploy
 ```
-
-Set `APNS_BUNDLE_ID` (the mobile app's bundle id) and `APNS_HOST` in
-`wrangler.jsonc` `vars`. Use the sandbox host per-channel via the
-`sandbox` flag at APNs registration; `APNS_HOST` is the production default.
 
 ## Test
 
 ```bash
+cd relay
 npm ci
-npm test    # vitest inside the Workers runtime (workerd) + local D1
+npm test    # 54 vitest cases running inside Cloudflare workerd + local D1 + Durable Objects
 ```
 
-The suite (`test/relay.test.js`) covers store/forward, cursor pulls,
-idempotency, TTL exclusion, auth (TOFU bind / 401 / 403 / 404), envelope
-validation, and APNs registration / unpair.
-
-> Authored without a reachable npm registry, so the JS suite was not
-> executed in-repo. The cross-language auth-token derivation it depends on
-> **is** verified on the Python side
-> (`tests/test_companion_protocol.py::test_committed_relay_auth_fixture_matches_derivation`).
+`test/relay.test.js` covers store/forward, cursor pagination, idempotency, TTL expiry & Cron pruning, TOFU bearer auth (`401` / `403` / `404`), `410 Gone` revocation tombstones, body-size limits (`413`), Durable Object WebSocket push & command round-trips, and `opaque` vs `summary` APNs payload verification.

@@ -1,112 +1,85 @@
+<sub>**English** · [中文](zh/RELEASE.md)</sub>
+
 # Releasing diting
 
-How to cut a new version that the curl-bash one-liner installs.
+How to cut, notarize, verify, and publish a `diting` release across GitHub Releases, the short `curl` installer endpoints (`ccy.dev` / `ccy.pub`), and `chenchaoyi/homebrew-tap`.
 
-> Chinese mirror: [`docs/zh/RELEASE.md`](zh/RELEASE.md). Edits to
-> either file MUST land with a matching edit to the other.
+> **Chinese mirror**: [`docs/zh/RELEASE.md`](zh/RELEASE.md). Edits to
+> either file MUST land with a matching edit to the other in the same PR.
 
-## What gets released
+## Release artifacts & channels
 
-Each tagged version produces these release assets on GitHub:
+Pushing a git tag `vX.Y.Z` triggers `.github/workflows/release.yml`, producing:
 
-| Asset | Built by | Consumed by |
+| Asset / Channel | Built / updated by | Consumed by |
 |---|---|---|
-| `diting-X.Y.Z-darwin-arm64.tar.gz` | `macos-14` runner (native) | install.sh on Apple Silicon |
-| `diting-X.Y.Z-darwin-x86_64.tar.gz` | `macos-14` runner under Rosetta 2 | install.sh on Intel |
-| `<arch>.tar.gz.sha256` (×2) | `package_release.sh` (one per arch) | sidecar, aggregated by `shasums` job |
-| `SHASUMS256.txt` | `shasums` job after both arch builds | install.sh SHA verification |
+| `diting-X.Y.Z-darwin-arm64.tar.gz` | `macos-14` runner (native arm64 + notarized universal2 `diting.app`) | `install.sh` & Homebrew Cask on Apple Silicon |
+| `diting-X.Y.Z-darwin-x86_64.tar.gz` | `macos-14` runner under Rosetta 2 (`arch -x86_64` + same universal2 `diting.app`) | `install.sh` & Homebrew Cask on Intel Macs |
+| `SHASUMS256.txt` (+ `.sha256` sidecars) | `release.yml` atomic checksum step | `install.sh` SHA-256 verification & Homebrew Cask rendering |
+| `chenchaoyi/homebrew-tap` (`Casks/diting.rb`) | `scripts/render_homebrew_cask.py` + `HOMEBREW_TAP_TOKEN` step in `release.yml` | `brew install --cask chenchaoyi/tap/diting` & `diting update` |
+| `https://ccy.dev/diting/install` & `https://ccy.pub/diting/install` | Provenance-pinned `install.sh` hosted on `ccy.dev` (Cloudflare) & `ccy.pub` (mainland China edge) | One-line `curl -fsSL ... \| bash` installs and standalone `diting update` |
 
-Both arches are built from the **same** `macos-14` (arm64) runner.
-The Swift helper is built once as a universal2 binary (one Mach-O
-with both arm64 and x86_64 slices) and shipped inside both
-tarballs. The PyInstaller-frozen Python is arch-specific and gets
-built twice: natively for arm64, under Rosetta 2 (`arch -x86_64`)
-for x86_64. See the `build` job in `.github/workflows/release.yml`
-for the full sequence.
-
-Each tarball contains a PyInstaller-frozen `diting` binary plus a
-copy of the universal2 Swift Menu Bar & helper bundle (`diting.app`).
-Layout:
+Both architectures build inside one `macos-14` job so the universal2 `diting.app` bundle is compiled, Developer-ID-signed, Apple-notarized, and stapled **once**, guaranteeing identical bundle signatures across arm64 and x86_64 tarballs:
 
 ```
 diting-X.Y.Z/
-├── bin/diting             # relative symlink → libexec/diting/diting
-├── libexec/diting/        # PyInstaller --onedir output
+├── bin/diting             # relative symlink → ../libexec/diting/diting
+├── libexec/diting/        # PyInstaller --onedir frozen CLI (Developer ID signed & notarized)
 │   ├── diting
 │   └── _internal/
-└── share/diting.app/
+└── share/diting.app/      # universal2 Menu Bar & macOS TCC bundle (Developer ID signed, notarized & stapled)
 ```
 
 ## Developer ID signing & Apple notarization
 
-Local builds outside `CI` auto-detect an installed
-`"Developer ID Application: ..."` identity via
-`scripts/resolve_sign_id.py` and sign `diting.app` (with
-`helper/diting.entitlements`) and frozen PyInstaller binaries (with
-`scripts/pyinstaller.entitlements`) under Hardened Runtime (`--options
-runtime --timestamp`). Signing with a stable Developer ID Team identity
-anchors macOS TCC grants (Location Services, Bluetooth, Camera,
-Notifications) to the Team Designated Requirement so upgrades preserve
-permissions without re-prompting. Pass `DITING_ALLOW_ADHOC=1` or
-`DITING_CODESIGN_IDENTITY=-` to force ad-hoc signing.
+- **Local builds (`helper/build.sh` & `scripts/package_release.sh`)**: `scripts/resolve_sign_id.py` auto-detects `"Developer ID Application: ..."` in Keychain and signs `diting.app` (`helper/diting.entitlements`) and frozen PyInstaller binaries (`scripts/pyinstaller.entitlements`) inside-out under Hardened Runtime (`--options runtime --timestamp`). Anchoring the signature to a stable Apple Developer Team identity (`Team 2337SY8FRT`) preserves macOS TCC permissions (Location Services, Bluetooth, Camera, Notifications) across upgrades without re-prompting. Pass `DITING_ALLOW_ADHOC=1` or `DITING_CODESIGN_IDENTITY=-` to force ad-hoc signing on machines without a Developer ID certificate.
+- **GitHub Actions cloud signing & notarization**: Six repository secrets on `chenchaoyi/diting` drive fully automated CI signing, Apple `notarytool` submission, `xcrun stapler` ticket stapling, and Homebrew Tap publishing:
+  - `MACOS_CERT_P12` (base64-encoded Developer ID `.p12` bundle)
+  - `MACOS_CERT_PASSWORD` (`.p12` import password)
+  - `MACOS_NOTARY_KEY_P8` (base64-encoded App Store Connect API `.p8` key)
+  - `MACOS_NOTARY_KEY_ID` (App Store Connect Key ID)
+  - `MACOS_NOTARY_ISSUER` (App Store Connect Issuer UUID)
+  - `HOMEBREW_TAP_TOKEN` (fine-grained PAT with `contents:write` on `chenchaoyi/homebrew-tap`)
 
-For GitHub Actions tagged releases, configure five repository secrets to
-enable automatic Developer ID signing, Apple `notarytool` submission,
-and `stapler` ticket stapling:
-`MACOS_CERT_P12` (base64 `.p12`), `MACOS_CERT_PASSWORD`,
-`MACOS_NOTARY_KEY_P8` (base64 App Store Connect `.p8`),
-`MACOS_NOTARY_KEY_ID`, and `MACOS_NOTARY_ISSUER`. Locally, set
-`DITING_NOTARY_PROFILE` (or `DITING_NOTARY_KEY` / `_KEY_ID` / `_ISSUER`)
-before running `helper/build.sh` or `scripts/package_release.sh`.
+## Homebrew Tap & short installer endpoints
 
-## Homebrew Tap & Short Installer URLs
-
-- **Homebrew Tap (`chenchaoyi/homebrew-tap` → `brew install --cask chenchaoyi/tap/diting`)**:
-  - `scripts/render_homebrew_cask.py` renders `Casks/diting.rb` from the release `SHASUMS256.txt`, installing both `diting.app` (`/Applications/diting.app`) and the `diting` CLI binary.
-  - Set the `HOMEBREW_TAP_TOKEN` repository secret (PAT with write access to `chenchaoyi/homebrew-tap`) so `.github/workflows/release.yml` automatically commits and pushes `Casks/diting.rb` on every stable `v*` tag push.
-- **Short `curl` endpoints (`https://ccy.dev/diting/install` & `https://ccy.pub/diting/install`)**:
-  - Whenever `install.sh` itself changes on `main`, re-sync the provenance-pinned static copy in `chenchaoyi/ccy.dev` via `node scripts/sync-diting-installer.mjs /path/to/diting <40-char-commit>` and deploy `ccy.dev` / `ccy.pub`. Routine `vX.Y.Z` tags that do not alter `install.sh` require no website sync.
+- **Homebrew Tap (`chenchaoyi/homebrew-tap`)**: Automatically updated on every stable `v*` tag push (pre-release tags containing `-` skip Tap auto-publishing). Verify locally with `brew style Casks/diting.rb` and `brew info --cask chenchaoyi/tap/diting`.
+- **Short `curl` endpoints (`ccy.dev` & `ccy.pub`)**: `install.sh` resolves the latest GitHub Release dynamically at runtime, so routine `vX.Y.Z` tags need **no** website redeploy. Only when `install.sh` itself changes on `main`, sync its provenance-pinned copy in `chenchaoyi/ccy.dev` (`node scripts/sync-diting-installer.mjs /path/to/diting <40-char-sha>`) and deploy both `ccy.dev` and `ccy.pub` (`./scripts/deploy-cn.sh`).
 
 ## Cutting a release
 
-1. **Bump the version.** Edit `pyproject.toml` `version = "X.Y.Z"`
-   and `uv.lock` (run `uv sync` to refresh). Commit on `main` —
-   per the v0.9.0 CHANGELOG policy the release notes are derived
-   from the OpenSpec archive at release time, not per-PR.
+1. **Prepare the release PR (`chore/release-vX.Y.Z`).**
+   - Bump `version = "X.Y.Z"` in `pyproject.toml` and run `uv sync` to update `uv.lock`.
+   - Compile user-facing release notes from archived OpenSpec changes (`openspec/changes/archive/`) into `CHANGELOG.md` and `docs/zh/CHANGELOG.md` (`Added` / `Changed` / `Fixed` / `Removed`).
+   - Run `make check`, open the PR, wait for green CI, and squash-merge to `main`.
 
-2. **Tag.**
+2. **Tag & push.**
    ```bash
-   git tag -a vX.Y.Z -m "release X.Y.Z"
+   git checkout main && git pull --ff-only
+   git tag -a vX.Y.Z -m "diting vX.Y.Z"
    git push origin vX.Y.Z
    ```
-   The tag push triggers `.github/workflows/release.yml`.
 
-3. **Watch the workflow.** The single `build` job on `macos-14`
-   produces both arches: builds the universal2 helper once,
-   PyInstaller-freezes Python natively for arm64, then again under
-   Rosetta 2 for x86_64. Both tarballs + their `.sha256` sidecars
-   are uploaded to the release. The `shasums` job runs after,
-   pulls the tarballs back down via `gh release download`, computes
-   `SHASUMS256.txt`, and uploads it as a sibling asset.
-
-4. **Smoke-test the install.** On a clean macOS account (or a Mac
-   without the source tree), run:
+3. **Monitor `.github/workflows/release.yml`.**
    ```bash
-   DITING_VERSION=vX.Y.Z curl -fsSL https://raw.githubusercontent.com/chenchaoyi/diting/main/install.sh | bash
-   diting --help
-   diting
+   gh run watch --exit-status
    ```
-   First launch should prompt for Location Services and Bluetooth.
+   Confirm `verify-linux`, `build` (including `Configure Developer ID signing & notarization`, `Build Swift helper (universal2)`, arm64 + x86_64 packaging, `SHASUMS256.txt` upload, and `Publish Homebrew cask to chenchaoyi/homebrew-tap`) all succeed.
 
-5. **Update the GitHub Release notes** (web UI). Pull bullets from
-   the merged OpenSpec proposals under
-   `openspec/changes/archive/<since-last-tag>/`. Group as
-   Added / Changed / Fixed / Removed.
+4. **Verify notarization & live install smoke.**
+   ```bash
+   curl -fsSL https://ccy.dev/diting/install | bash   # or https://ccy.pub/diting/install in mainland China
+   codesign --verify --strict --verbose=2 "$HOME/Library/Application Support/diting/diting.app"
+   xcrun stapler validate "$HOME/Library/Application Support/diting/diting.app"
+   spctl -a -vvv "$HOME/Library/Application Support/diting/diting.app"   # expect: accepted / source=Notarized Developer ID
+   diting --version
+   diting setup --json
+   diting status --json
+   diting daemon status --json
+   ```
 
-6. **Deliver a Structured Release Test Report (mandatory).** Every release
-   (Desktop `vX.Y.Z`, Relay deploy, or paired Mobile cut) MUST publish a
-   structured test report using the exact schema below (in the release summary
-   and/or GitHub Release notes):
+5. **Publish GitHub Release notes & Structured Release Test Report (mandatory).**
+   Every release (Desktop `vX.Y.Z`, Relay deploy, or paired Mobile cut) MUST deliver a structured Release Test Report using this exact schema:
 
    ```markdown
    ## Release Test Report — vX.Y.Z
@@ -114,8 +87,8 @@ before running `helper/build.sh` or `scripts/package_release.sh`.
    ### 1. Executive Verdict
    - **Verdict**: GO / NO-GO
    - **Version / Commit / Tag**: `vX.Y.Z` (`<sha>`)
-   - **Artifacts Verified**: arm64 tarball (`sha256`), x86_64 tarball (`sha256`), universal2 bundle, Relay version ID (if deployed)
-   - **Known Limits / Untested Boundaries**: (e.g. Intel Rosetta hardware, physical iPhone TCC prompt)
+   - **Artifacts Verified**: arm64 tarball (`sha256`), x86_64 tarball (`sha256`), notarized universal2 `diting.app`, Homebrew Tap commit, Relay version ID (if deployed)
+   - **Known Limits / Untested Boundaries**: (e.g. physical Intel Mac hardware, physical iPhone first-install TCC prompt)
 
    ### 2. Changes & Risk Matrix
    | PR / OpenSpec | Surfaces Affected | Risk Level | Mitigation / Guard |
@@ -135,75 +108,28 @@ before running `helper/build.sh` or `scripts/package_release.sh`.
    | Relay Worker Suite | `make relay-test` | X passed, 0 failed | YYYY-MM-DD HH:MM |
    | TUI Regression Snapshots | `make test-system` | 16/16 scenarios, 48/48 asserts | YYYY-MM-DD HH:MM |
    | Protocol Sync (if changed) | `make sync-mobile-check` | 0 drifted files | YYYY-MM-DD HH:MM |
-   | CI Release Workflow | GitHub Actions Run `#<id>` | success | YYYY-MM-DD HH:MM |
-   | Post-Install Live Smoke | installed `diting --version`, `setup --json`, `status`, `scan`, `checkup`, `stream`+`analyze` (EN+ZH) | PASS (summary) | YYYY-MM-DD HH:MM |
+   | CI Release & Notarization | GitHub Actions Run `#<id>` | success (`Notarized Developer ID`) | YYYY-MM-DD HH:MM |
+   | Post-Install Live Smoke | installed `diting --version`, `spctl`, `setup --json`, `status`, `scan`, `checkup`, `report`, `daemon status` | PASS | YYYY-MM-DD HH:MM |
    ```
 
-## Manual / dry-run builds
+## Manual / dry-run packaging
 
-To verify the frozen-binary build without cutting a real tag,
-trigger the workflow manually via `workflow_dispatch`:
-
-- Actions tab → **release** → **Run workflow**
-- Set `version` to e.g. `v0.10.0-rc1`
-- Tarballs upload as workflow artefacts (NOT release assets) so
-  you can inspect them in isolation.
-
-Local arm64-only dry-run:
-
-```bash
-uv sync --group release
-bash scripts/package_release.sh 0.10.0-rc1
-# produces dist/diting-0.10.0-rc1-darwin-arm64.tar.gz
-```
+- **Cloud dry-run (`workflow_dispatch`)**: Trigger **Actions → release → Run workflow** with `version = v3.2.0-rc1`. Artifacts upload to the workflow run without creating a public release or touching `chenchaoyi/homebrew-tap`.
+- **Local arm64 dry-run**:
+  ```bash
+  uv sync --group release
+  bash scripts/package_release.sh 3.2.0-rc1
+  # outputs dist/diting-3.2.0-rc1-darwin-arm64.tar.gz
+  ```
 
 ## Troubleshooting
 
-- **PyInstaller misses a pyobjc framework.** Add another
-  `--collect-all pyobjc_framework_<Name>` line to
-  `scripts/build_frozen.py`. The frozen binary will fail to import
-  the missing framework at first run if a `--collect-all` is
-  absent.
-
-- **Helper bundle Gatekeeper warning persists** after install.sh.
-  Confirm `xattr -dr com.apple.quarantine` ran successfully (you
-  can re-run `xattr` manually on the installed bundle). Long-term
-  fix is Phase 3 of the install plan: Apple Developer signing +
-  notarization. Until then the warning fires only once per
-  cdhash — re-installing the same release doesn't re-trigger it.
-
-- **`macos-13` runner queue.** As of v1.0.8 (2026-05-13) the
-  workflow no longer uses `macos-13` at all. Both arches build on a
-  single `macos-14` (arm64) runner; the helper goes universal2 and
-  the frozen Python is built twice (native + Rosetta). If GitHub
-  ever retires the arm64 hosted runners too, point the workflow at
-  the current `macos-N` arm64 tier; the Rosetta 2 step keeps
-  working as long as Apple ships Rosetta.
-
-- **Upgrade users get re-prompted for Location and Bluetooth after a
-  release.** Expected when the helper bundle's cdhash changes —
-  macOS TCC keys grants by cdhash. The release notes should call this
-  out explicitly when the bundle gains a new file (e.g. v1.0.x
-  shipped `AppIcon.icns` for the first time, bumping the cdhash).
-  Future installs of the same release at the same path retain grants.
-
-- **`diting` (installed) hangs at "需要以下权限：定位服务" while
-  `uv run diting` works.** This is the macOS 26 TCC-vs-LaunchServices
-  asymmetry — pinned by the v1.0.7 fix. If you regress it (e.g. by
-  simplifying the helper's `scan` subcommand back to a single
-  direct-exec subprocess), the symptom returns. Recipe to verify the
-  fix is intact:
+- **PyInstaller misses a newly added PyObjC framework.** Add `--collect-all pyobjc_framework_<Name>` to `scripts/build_frozen.py` and re-test the frozen binary (`dist/diting-*/bin/diting status --json`).
+- **Apple `notarytool` rejects a build.** Fetch the detailed JSON log via `xcrun notarytool log <submission-id> --key ... --key-id ... --issuer ...`. Every Mach-O binary, `.dylib`, and `.so` inside both `diting.app` and `libexec/diting/_internal/` must carry Hardened Runtime (`--options runtime`) and a secure `--timestamp`.
+- **Local contributor build resets TCC permissions while official releases do not.** Expected if the contributor machine lacks a Developer ID certificate and falls back to ad-hoc signing (`codesign -s -`), which changes `cdhash` on every rebuild. Re-run `diting setup` once after local `make helper`.
+- **Installed `diting` sees redacted BSSIDs while `uv run diting` works (macOS 26 LaunchServices attribution).** Direct-exec child processes on macOS 26 do not inherit `diting.app`'s Location TCC grant unless re-launched via `/usr/bin/open` (`helper/Sources/diting-tianer/WiFiScan.swift`). Verify with:
   ```bash
-  rm -rf ~/Library/Application\ Support/diting/diting-tianer.app
-  cp -R helper/diting-tianer.app ~/Library/Application\ Support/diting/diting-tianer.app
-  pkill -f diting-tianer; sleep 10
-  ~/Library/Application\ Support/diting/diting-tianer.app/Contents/MacOS/diting-tianer scan \
-    | python3 -c "import sys,json;n=json.load(sys.stdin)['networks'];print(f'with_bssid={sum(1 for r in n if r.get(\"bssid\"))}')"
+  "$HOME/Library/Application Support/diting/diting.app/Contents/MacOS/diting-app" scan \
+    | python3 -c "import sys,json;n=json.load(sys.stdin)['networks'];print('with_bssid=',sum(1 for r in n if r.get('bssid')))"
   ```
-  Must print `with_bssid=>0`. If it prints `with_bssid=0`, the
-  LaunchServices outer/inner split in
-  `helper/Sources/diting-tianer/main.swift:runScanAndDumpJSON` has
-  been broken. See the function's leading comment for the full
-  background — direct-exec subprocesses don't inherit the bundle's
-  Location TCC grant on macOS 26, so the helper has to re-launch
-  itself via `/usr/bin/open` to be LaunchServices-attributed.
+  Must print `with_bssid= >0` when associated/in range of Wi-Fi APs.

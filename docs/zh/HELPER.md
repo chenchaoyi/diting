@@ -1,205 +1,114 @@
 <sub>[English](../../helper/README.md) · **中文**</sub>
 
-# diting.app（菜单栏与 macOS TCC 权限包）
+# diting.app（macOS 菜单栏与 TCC 传感器权限包）
 
-统一的原生 Cocoa `.app`（`CFBundleIdentifier = dev.ccy.diting.desktop`，
-可执行文件 `diting-app`），同时承担两类职责：
+统一的原生 Cocoa / SwiftUI 应用包（`CFBundleIdentifier = dev.ccy.diting.desktop`，可执行文件 `diting-app`），集两项核心职责于一体：
 
-1. 提供轻量级 **macOS 菜单栏**控制中心（`NSStatusItem`），可查看并启停
-   `diting daemon`、切换开机自启、控制手机协同远程摄像头、一键在终端打开
-   TUI / 网络与隐私体检，以及随时唤起权限引导窗口；
-2. 统一持有 macOS「定位服务」「蓝牙」「摄像头」与「通知」TCC 授权，供
-   `diting` CLI、TUI 与 `diting daemon` 读取未隐藏的 Wi-Fi SSID/BSSID 与
-   BLE 广播（`_helper.find_helper()` 优先解析 `diting.app`，并无缝向后兼容
-   旧版 `diting-tianer.app`）。
+1. **轻量级 macOS 菜单栏控制中心（`NSStatusItem`）** —— 五分区暗色仪器浮窗：实时展示 Wi-Fi / 网关 / 外网健康度、7 天网络稳定性评分与趋势线、零终端内联 `diting-mobile` 扫码配对、`diting daemon` 启停与开机自启开关、远程摄像头隐私开关，以及一键拉起终端（`TUI` / `房间隐私体检` / `7 天周报`）；
+2. **macOS TCC 权限宿主与无头传感器边车** —— 一次性持有 macOS **定位服务**、**蓝牙**、**摄像头**与**通知**四项 TCC 授权，使 `diting` CLI、TUI 与 `diting daemon` 均可读取未遮蔽的 Wi-Fi SSID/BSSID、流式采集原始 BLE 广播、发送带 `diting` 图标的系统通知，并在用户显式开启时提供加密远程摄像头画面。
 
-## 为什么需要它
+> **权威规范**：子进程调用协议、schema 版本与 TCC 退出码契约定义在 [`openspec/specs/macos-helper/spec.md`](../../openspec/specs/macos-helper/spec.md)。
 
-macOS 14.4+ 把 CoreWLAN 的 `bssid()` / `ssid()` 隐藏成 None，除非
-调用进程属于一个被授予「定位服务」权限的 `.app` 包。CoreBluetooth
-的 `CBCentralManager` 同样要求进程具备 `NSBluetoothAlwaysUsage
-Description` 入口，否则永远进不了 `.poweredOn`。从终端启动的 CLI
-工具两项都拿不到 —— `diting` 主进程通过 SCDynamicStore 旁路绕开了
-Wi-Fi *当前连接* 的限制，但邻居列表没有等价旁路，BLE 完全没有旁路。
-这个 `.app` 是规范的解法：用一个真实的 `.app` 注册到 TCC，一次性授予
-两项权限，bundle 的 CLI 子进程就会同时继承 CoreWLAN 与 CoreBluetooth
-的信任。
+## 为什么必须使用 `.app` 包
 
-## 构建
+在 macOS 14.4+ 上，除非调用进程归属于已获「定位服务」授权的 `.app` 包，否则 CoreWLAN 会将扫描结果中的 `ssid()` 与 `bssid()` 全部遮蔽为 `nil`；CoreBluetooth 也同样要求 `.app` 声明 `NSBluetoothAlwaysUsageDescription` 才能进入 `.poweredOn`。终端直接启动的纯命令行程序无法进入系统隐私授权列表。通过注册单一签名的 `diting.app` 并由 Python 调用其无头子命令，即可在一套用户授权下同时支撑 CLI、TUI、后台守护与菜单栏。
 
-需要 Swift 5.9+（Xcode 命令行工具或完整 Xcode）。
+## 编译与签名
+
+需要 Swift 5.9+（macOS 13+ 上的 Xcode 命令行工具或完整 Xcode）：
 
 ```bash
-cd helper
-./build.sh
+make helper
+# 或直接执行：
+cd helper && ./build.sh
 ```
 
-产出 `helper/diting.app`（可通过 `DITING_CODESIGN_IDENTITY` 指定签名身份，默认 `-`）。
+`build.sh` 在原地生成 `helper/diting.app`（设 `DITING_HELPER_UNIVERSAL=1` 时编译 `arm64 + x86_64` universal2 双架构包）。`scripts/resolve_sign_id.py` 会自动检测钥匙串中的 `"Developer ID Application: ..."` 证书并以 Hardened Runtime（`helper/diting.entitlements`）完成签名，保证重编与升级后 TCC 授权不丢失；无开发者证书的贡献者环境可传 `DITING_ALLOW_ADHOC=1` 或自动回退至 ad-hoc 签名。
 
-## 安装
-
-把 `build.sh` 产出的 `helper/diting.app` 留在原位，启动一次即可：
+## 启动与首次权限引导
 
 ```bash
 open helper/diting.app
+# 或通过 CLI 统一引导：
+uv run diting setup
 ```
 
-首次启动会在菜单栏驻留图标并弹出权限引导窗口（定位服务 → 蓝牙 → 通知），逐一点
-Allow 后窗口自动收起，菜单栏保持运行。
+启动后 `diting.app` 会在顶部菜单栏驻留图标，并按顺序逐一引导尚未授权的系统权限（定位服务 → 蓝牙 → 通知；摄像头权限默认绝不请求，仅在用户主动开启远程摄像头时按需触发）。
 
-> 早期文档建议把 `.app` 移到 `/Applications/`，**现在不再推荐**。
-> TCC 按 cdhash 记录授权，移动包到新路径会创建一个新的 TCC 主体
-> 让你重新授权一次。**就地构建、就地授权、就地运行**最省事。
+## 查找优先级（`src/diting/_helper.py:find_helper`）
 
-如果确实想装到别处，用环境变量
-`DITING_HELPER=/full/path/to/diting-tianer.app` 显式指定路径。
+在每一级搜索目录中，`diting` 均优先查找新版 `diting.app`（`Contents/MacOS/diting-app`），并无缝向后兼容旧版 `diting-tianer.app`：
 
-## diting 如何找到它
+1. `DITING_HELPER` 环境变量（显式指向 `.app` 包或内部可执行文件）
+2. `<仓库根目录>/helper/diting.app`（回退 `helper/diting-tianer.app`）—— 确保源码开发执行 `uv run diting` 时始终优先命中本地刚编译的包
+3. `/Applications/diting.app`（回退 `/Applications/diting-tianer.app`）—— Homebrew Cask 标准安装路径（`brew install --cask chenchaoyi/tap/diting`）
+4. `~/Applications/diting.app`（回退 `~/Applications/diting-tianer.app`）
+5. `~/Library/Application Support/diting/diting.app`（回退 `diting-tianer.app`）—— `curl` 一键脚本标准安装路径
 
-`MacOSWiFiBackend` 在构造时通过 `src/diting/_helper.py:find_helper`
-按以下顺序解析辅助进程位置：
-
-1. `DITING_HELPER` 环境变量（指向 `.app` 包或其二进制）
-2. `helper/diting-tianer.app`（本仓库内推荐位置 —— `build.sh`
-   就地产出，`open` 一下授权即可）
-3. `/Applications/diting-tianer.app`（兼容此指引变更前已经
-   移动过去的用户）
-4. `~/Applications/diting-tianer.app`（同上）
-
-找到之后，`scan()` 会执行 `<binary> scan` 并解析一份未隐藏的网络
-JSON 文档。如果找不到或子进程失败，backend 会回落到直接调用
-CoreWLAN —— 仍能拿到 RSSI / 信道 / 频段，但 macOS 26 在没有授权时
-SSID / BSSID 仍被隐藏。
-
-## 同一二进制的三种角色
+## 同一二进制的菜单栏模式与无头子命令
 
 ```bash
-diting-tianer            # GUI：同时请求「定位服务」与「蓝牙」并停留
-diting-tianer scan       # CLI：输出一份 CoreWLAN 扫描的 JSON 文档后退出
-diting-tianer ble-scan   # CLI：流式输出 CoreBluetooth 广告 JSONL，直到 SIGTERM
+diting-app                         # GUI：单实例菜单栏浮窗 + TCC 权限引导（持有 ~/.diting/menubar.lock 文件锁）
+diting-app scan                    # CLI：经 LaunchServices 归属输出一份 CoreWLAN 扫描 JSON（schema 3 + 802.11 IE）
+diting-app connection              # CLI：输出当前已关联网卡的 SSID / BSSID / 信道 / 国家码 JSON
+diting-app associate               # CLI：经 Touch ID / 钥匙串或系统原生密码框关联指定 SSID
+diting-app ble-scan                # CLI：流式输出 CoreBluetooth schema-4 原始广播与已连接快照 JSONL，直至收到 SIGTERM
+diting-app camsnap                 # CLI：按需抓取单帧 JPEG JSON（{fmt, w, h, b64}）
+diting-app camstream               # CLI：在活跃远程查看会话期间流式输出 JPEG 帧 JSONL
+diting-app notify --title T --body B   # CLI：以 diting 应用身份发送系统通知中心横幅
+diting-app location-status         # CLI：只读探测定位权限（退出码：0 已授权，3 已拒绝，4 未决定，5 受限）
+diting-app bluetooth-authorization # CLI：只读探测蓝牙授权状态（退出码约定同上）
+diting-app bluetooth-status        # CLI：校验蓝牙射频与权限均已就绪（.poweredOn 退出 0）
+diting-app notification-status     # CLI：只读探测系统通知授权状态
 ```
 
-第一种是用户在 Finder 里双击 `.app` 时执行的形态。第二种是
-`MacOSWiFiBackend` 在 Python 里 spawn 出来扫一次 Wi-Fi 列表的形态。
-第三种是 `diting.ble.BLEPoller` 长期挂着的子进程：每个广告事件
-就是 stdout 上的一行 JSON 对象，Python 侧逐行读取。
+无头子命令不会抢占菜单栏单实例文件锁，因此菜单栏常驻应用、`diting daemon`、交互式 TUI 与一次性 `diting scan` 可以完全并发运行。
 
-TCC 按 bundle 而不是按二进制路径鉴权，三种调用形态都会继承同一份
-权限授予。
+## `Info.plist` 声明的四项系统权限
 
-## Info.plist 里的权限
+- `NSLocationUsageDescription` / `NSLocationWhenInUseUsageDescription` —— 解锁 CoreWLAN 扫描列表中的真实 SSID 与 BSSID；
+- `NSBluetoothAlwaysUsageDescription` —— 启用 CoreBluetooth 广播扫描与已连接外设枚举；
+- `NSCameraUsageDescription` —— 供配对 `diting-mobile` 按需查看远程摄像头（默认关闭）；
+- `UNUserNotificationCenter` —— 发送带 `diting` 品牌图标的本地告警横幅（`notify` 子命令）。
 
-bundle 声明了两项 TCC 入口：
+## `ble-scan` JSONL 输出协议
 
-- `NSLocationUsageDescription` /
-  `NSLocationWhenInUseUsageDescription` —— 让 CoreWLAN 在扫描列表
-  里返回未隐藏的 SSID / BSSID。
-- `NSBluetoothAlwaysUsageDescription`（0.5.0 新增）—— 让
-  `CBCentralManager` 进入 `.poweredOn` 并开始触发
-  `centralManager(_:didDiscover:advertisementData:rssi:)` 回调。
+每行一个 JSON 对象，交替输出三类记录：
 
-两项都在 GUI 模式启动时一并请求；每个弹窗点一次 Allow，两个 CLI
-子命令都能用。
+1. **Schema-4 原始广播行** —— 原样透传 CoreBluetooth 广播载荷（`id`、`name`、`rssi_dbm`、`is_connectable`、`service_uuids`、`manufacturer_id`、`manufacturer_hex`、`service_data`、`tx_power_dbm`、`solicited_service_uuids`、`overflow_service_uuids`），由 Python 侧 `diting.ble.detect_advertisement()` 与 `diting.decoders` 作为唯一权威解码源完成协议与设备类型识别：
+   ```json
+   {
+     "ts": "2026-05-06T12:34:56.789Z",
+     "id": "550E8400-E29B-41D4-A716-446655440000",
+     "name": "AirPods Pro",
+     "rssi_dbm": -52,
+     "is_connectable": true,
+     "service_uuids": ["180D", "1812"],
+     "manufacturer_id": 76,
+     "manufacturer_hex": "4c0010051118a391",
+     "service_data": {"FEAA": "10aa00abcdef"},
+     "tx_power_dbm": -22
+   }
+   ```
+2. **已连接外设行**（每 ~5 秒通过 `retrieveConnectedPeripherals` 枚举一次，刻意不调用会干扰音频/键鼠链路的 `readRSSI()`）：
+   ```json
+   {"ts": "2026-05-06T12:34:56.789Z", "connected": true, "id": "AA000000-...", "name": "Magic Keyboard", "service_uuids": ["1812", "180F"]}
+   ```
+3. **已连接快照哨兵行**（标记单轮枚举结束，供 Python 侧精确移除刚断开连接的外设）：
+   ```json
+   {"ts": "2026-05-06T12:34:56.789Z", "connected_snapshot": true, "count": 1, "ids": ["AA000000-..."]}
+   ```
 
-## ble-scan 输出格式
+当蓝牙权限被拒绝时，`ble-scan` 输出单行 `{"error": "..."}` 并以退出码 `3` 结束。
 
-每行一个 JSON 对象（不外包数组、无尾随逗号），方便 Python 侧逐行
-读取。流里交替三种行：
+## Wi-Fi `scan` 802.11 Beacon IE 扩展字段
 
-**Schema-4 广告行（每个广告事件的原始透传）：**
+`diting-app scan`（schema `3`）在 AP 广播包含对应信息元素（IE）时，按需附带以下 5 个字段：
 
-```json
-{
-  "ts": "2026-05-06T12:34:56.789Z",
-  "id": "550E8400-E29B-41D4-A716-446655440000",
-  "name": "AirPods Pro",
-  "rssi_dbm": -52,
-  "is_connectable": true,
-  "service_uuids": ["180D", "1812"],
-  "manufacturer_id": 76,
-  "manufacturer_hex": "4c0010051118a391",
-  "service_data": {"FEAA": "10aa00abcdef"},
-  "tx_power_dbm": -22
-}
-```
-
-辅助进程只透传 CoreBluetooth 原始广播字段（`manufacturer_id`、
-`manufacturer_hex`、`service_uuids`、`service_data`、`tx_power_dbm`、
-`solicited_service_uuids`、`overflow_service_uuids`），不再在 Swift
-中维护重复的协议分类器。Python 侧 `diting.ble.detect_advertisement()`
-作为唯一权威分类源产出 `type`（`iBeacon`、`AirTag`、`Find My target`、
-`Eddystone*`、`Tile`、`SmartTag`、`Swift Pair`）与 `device_class`
-（`iPhone`、`iPad`、`Mac`、`Apple TV`、`HomePod`、`Apple Watch`），
-同时仍向后兼容旧版 schema-3 helper 附带的 `type` / `device_class`。
-
-**Schema-3 已连接外设行**（每 ~5s 一轮，对每个由
-`retrieveConnectedPeripherals` 返回的外设输出一行，跨服务去重）：
-
-```json
-{
-  "ts": "2026-05-06T12:34:56.789Z",
-  "connected": true,
-  "id": "AA000000-1111-2222-3333-444455556666",
-  "name": "Magic Keyboard",
-  "service_uuids": ["1812", "180F"]
-}
-```
-
-厂商 / `device_class` / `type` 刻意不填 ——
-`retrieveConnectedPeripherals` 给的元数据远比一次新鲜广告少。RSSI
-也不报告（我们刻意不对活动连接调用 `readRSSI()`）。
-
-**Schema-3 已连接快照哨兵**（每轮快照结束输出一次，紧跟在每外设行
-之后）：
-
-```json
-{
-  "ts": "2026-05-06T12:34:56.789Z",
-  "connected_snapshot": true,
-  "count": 2,
-  "ids": ["AA000000-...", "BB000000-..."]
-}
-```
-
-Python 侧用它来剪掉两轮快照之间断开的外设 —— 用户刚关掉的 Magic
-Keyboard 会出现在某一轮的 `ids` 里、在下一轮缺席，这正好是把它从
-「已连接」段移除的信号。
-
-权限被拒绝时，stdout 上会输出一行 `{"error": "..."}` 并以退出码 3
-结束，让 Python 侧能区分「没授权」、「还没收到设备」、「子进程崩了」
-三种情况。
-
-Wi-Fi `scan` 载荷的 `schema` 字段在 v0.6.0 从 `2` 升到 `3`，让
-Python 侧能在 spawn BLE 子进程之前就知道这个 bundle 是否支持 BLE。
-
-## Wi-Fi 扫描 IE 字段（v0.7.0+）
-
-schema-3 `scan` 载荷的每条网络行新增最多五个字段，从 AP 的 beacon
-information element 解析得到。每个字段只在对应 IE 出现时才输出，
-所以 v2 形态消费者 + 仅有部分 IE 的行（这条 AP 没广告该 IE）依然
-能解析。
-
-```json
-{
-  "ssid": "Office-WiFi",
-  "bssid": "aa:bb:cc:11:22:53",
-  ...
-  "bss_load_pct": 78,
-  "bss_station_count": 12,
-  "supports_802_11r": true,
-  "supports_802_11k": true,
-  "supports_802_11v": true
-}
-```
-
-| 字段 | IE | 含义 |
+| 字段 | 802.11 IE | 含义 |
 |---|---|---|
-| `bss_load_pct` | Element ID 11（BSS Load） | 信道利用率百分比。规范里那条「你的 AP 利用率 78%」诊断语就是这一字节归一化（0..255 → 0..100）来的。 |
-| `bss_station_count` | Element ID 11（BSS Load） | 已关联终端数（uint16，小端）。 |
-| `supports_802_11r` | Element ID 54（Mobility Domain） | 这个 IE 出现就代表支持 802.11r（Fast BSS Transition）。 |
-| `supports_802_11k` | Element ID 70（RM Enabled Capabilities） | 这个 IE 出现就代表支持 802.11k（Radio Measurement）。 |
-| `supports_802_11v` | Element ID 127（Extended Capabilities）第 19 位 | BSS Transition Management —— 「支持 v」最常指的就是这个。 |
-
-Python 侧的 `ScanResult` 数据类把它们加成 `int | None` /
-`bool | None` 的 slot，默认 `None`。所以哪怕将来某个 schema-3 的
-旧 helper *不* 输出这些 IE 字段，也仍然兼容 v0.7.0 的 Python TUI。
+| `bss_load_pct` | Element ID 11（BSS Load） | 归一化为 `0..100`% 的 AP 信道利用率 |
+| `bss_station_count` | Element ID 11（BSS Load） | 当前关联到该射频的终端数量（`uint16` 小端） |
+| `supports_802_11r` | Element ID 54（Mobility Domain） | 支持 802.11r 快速漫游（FT） |
+| `supports_802_11k` | Element ID 70（RM Enabled Capabilities） | 支持 802.11k 无线资源测量（RRM） |
+| `supports_802_11v` | Element ID 127 第 19 位（Extended Capabilities） | 支持 802.11v BSS 过渡管理（BTM） |
