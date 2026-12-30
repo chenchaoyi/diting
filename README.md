@@ -127,17 +127,19 @@ BSSID. Same path as menu-off-then-on, in one keystroke.
   airtime contention) — plus hour-of-day / heatmap / per-network /
   daily-trend / top-contributor charts.
 - **Drive it from an agent or a script.** `status`, `scan`, `analyze`,
-  `replay`, `troubleshoot`, `checkup`, `outages`, `companion`, `daemon`,
+  `replay`, `troubleshoot`, `checkup`, `outages`, `report`, `companion`, `daemon`,
   `capture`, `setup`, `update`, and `capabilities` accept `--json` for clean
   machine-readable output (keys stay stable English even under `--lang zh`),
   while `stream` emits canonical JSONL; the CLI never prints a traceback and
   has documented exit codes. See [Use from an agent](#use-from-an-agent-or-a-script).
 - **Run a 24x7 home sentinel + macOS Menu Bar.** `diting daemon install`
   registers a user-level `launchd` background service (`dev.ccy.diting.daemon`)
-  that continuously tracks LAN arrivals, link outages (`diting outages`), and
+  that continuously tracks LAN arrivals, link outages (`diting outages`), 7-day
+  network stability & newcomer dwell digests (`diting report`), and
   encrypted `diting-mobile` companion telemetry/commands even while your
-  terminal is closed — paired with `diting.app` in the macOS Menu Bar for
-  one-click daemon control, remote-camera toggling, and permission status.
+  terminal is closed — paired with `diting.app` in the macOS Menu Bar for a
+  live instrument popover, zero-terminal QR phone pairing, 7-day health
+  sparkline, one-click daemon control, and remote-camera toggling.
   Opening the interactive TUI automatically detects a running daemon
   (`daemon: active`) and avoids duplicate relay sync.
 - **Hand it to an AI chat for richer interpretation.**
@@ -635,8 +637,9 @@ uv run diting troubleshoot zoom --log cap.jsonl  # scenario-guided Wi-Fi diagnos
 uv run diting checkup                    # explicit room privacy, BLE tracker & router security audit
 uv run diting checkup --json             # structured JSON verdict + ONVIF/RTSP/HTTP/BLE/UPnP/NAT-PMP/DNS evidence
 uv run diting outages --days 7 --json    # recorded Wi-Fi / gateway / WAN outage history & uptime summary
+uv run diting report --days 7 --markdown # 7-day ISP stability score, fault attribution, jitter hours & newcomer dwell
 uv run diting calibrate                  # 5 min "empty room" RSSI baseline → ./diting-baseline.json
-uv run diting companion pair             # pair a phone — renders a QR for diting-mobile
+uv run diting companion pair             # pair a phone — renders a QR for diting-mobile (or pair directly in diting.app Menu Bar)
 uv run diting companion status           # show pairing + relay queue state
 uv run diting companion camera on        # opt in to remote camera (prompts for grant, off by default)
 uv run diting capabilities --json        # machine-readable CLI manifest

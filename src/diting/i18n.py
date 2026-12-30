@@ -2540,4 +2540,41 @@ _ZH: dict[str, str] = {
     "Helper not found — install diting.app first.": "未找到辅助应用 — 请先安装 diting.app。",
     "diting outages: --days must be a finite number in (0, 36500], got {val!r}":
         "diting outages：--days 必须为 (0, 36500] 范围内的有限数字，收到 {val!r}",
+    # Stage v3.1 — 7x24 weekly report & JSON pairing
+    "diting report: --json and --markdown cannot be combined":
+        "diting report：--json 与 --markdown 不能同时使用",
+    "diting report: --days requires a positive number":
+        "diting report：--days 需要一个正数",
+    "diting report: --days must be a finite number in (0, 36500], got {val!r}":
+        "diting report：--days 必须为 (0, 36500] 范围内的有限数字，收到 {val!r}",
+    "diting {days:g}d network report — score {score}/100 [{grade}] · uptime {up:.2f}%":
+        "diting 最近 {days:g} 天网络周报 — 稳定性评分 {score}/100 [{grade}] · 可用率 {up:.2f}%",
+    "stability trend: {spark} · outages {n} ({down:.1f}s) · spikes {spikes} · roams {roams}":
+        "稳定性趋势：{spark} · 断网 {n} 次（{down:.1f}s）· 延迟尖峰 {spikes} 次 · 漫游 {roams} 次",
+    "fault attribution: ISP/WAN {wan_n} ({wan_s:.1f}s) · router {rtr_n} ({rtr_s:.1f}s) · Wi-Fi {wifi_n} ({wifi_s:.1f}s)":
+        "故障归因：外网/运营商 {wan_n} 次（{wan_s:.1f}s）· 路由器网关 {rtr_n} 次（{rtr_s:.1f}s）· 本机 Wi-Fi {wifi_n} 次（{wifi_s:.1f}s）",
+    "peak jitter window: {window} (local time)":
+        "高频抖动时段：{window}（本地时间）",
+    "peak jitter window: (no recurring jitter window)":
+        "高频抖动时段：（未发现周期性抖动时段）",
+    "(no recurring jitter window)": "（未发现周期性抖动时段）",
+    "devices ({days:g}d): {new_lan} new LAN · {unconf} unconfirmed LAN · {new_ble} new BLE":
+        "设备动态（{days:g} 天）：新增局域网 {new_lan} 台 · 未确认局域网 {unconf} 台 · 新增蓝牙 {new_ble} 个",
+    "unconfirmed lingering devices:": "驻留的未确认设备：",
+    "[{kind}] {label}{vendor} — {days_seen}d seen · avg dwell {dwell} · {state}":
+        "[{kind}] {label}{vendor} — 出现 {days_seen} 天 · 平均驻留 {dwell} · {state}",
+    "(no unconfirmed lingering devices)": "（暂无驻留的未确认设备）",
+    "diting {days:g}d Network & Device Report": "diting 最近 {days:g} 天网络与设备洞察周报",
+    "Stability Score": "稳定性评分",
+    "Uptime": "网络可用率",
+    "outages": "次断网",
+    "Fault Attribution": "中断归因",
+    "Peak Jitter Window": "高频抖动时段",
+    "Device Activity": "设备动态",
+    "new LAN": "台新增局域网",
+    "unconfirmed LAN": "台未确认局域网",
+    "new BLE": "个新增蓝牙",
+    "Unconfirmed Lingering Devices": "驻留未确认设备排行",
+    "Weekly Report": "网络周报",
+    "w / Esc / q to close": "w / Esc / q 关闭",
 }

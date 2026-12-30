@@ -24,7 +24,7 @@ PyInstaller 冻结的 Python 是 arch-specific，所以分两次构建：arm64
 `.github/workflows/release.yml` 里的 `build` job。
 
 每个 tarball 含一个 PyInstaller 冻结后的 `diting` 二进制 + 一份
-universal2 的 Swift helper bundle（`diting-tianer.app`）。结构：
+universal2 的 Swift 菜单栏与辅助应用 bundle（`diting.app`）。结构：
 
 ```
 diting-X.Y.Z/
@@ -32,8 +32,27 @@ diting-X.Y.Z/
 ├── libexec/diting/        # PyInstaller --onedir 输出
 │   ├── diting
 │   └── _internal/
-└── share/diting-tianer.app/
+└── share/diting.app/
 ```
+
+## Developer ID 签名与 Apple 公证（Notarization）
+
+非 `CI` 环境下构建时，`scripts/resolve_sign_id.py` 会自动探测钥匙串中的
+`"Developer ID Application: ..."` 证书，并以 Hardened Runtime（`--options
+runtime --timestamp`）配合 `helper/diting.entitlements` 与
+`scripts/pyinstaller.entitlements` 完成由内向外的签名校验。使用固定
+Developer ID Team 签名后，macOS TCC 权限（定位、蓝牙、摄像头、通知）
+将绑定到稳定的开发者团队标识而非临时 `cdhash`，后续版本升级**永久保留既有授权、
+无需重复弹窗**。如需强制 ad-hoc 签名，可传入 `DITING_ALLOW_ADHOC=1` 或
+`DITING_CODESIGN_IDENTITY=-`。
+
+在 GitHub Actions 正式发版中，配置以下 5 个仓库 Secret 后将自动启用
+Developer ID 签名、`notarytool` 提交公证与 `stapler` 票据装订：
+`MACOS_CERT_P12`（base64 `.p12`）、`MACOS_CERT_PASSWORD`、
+`MACOS_NOTARY_KEY_P8`（base64 App Store Connect `.p8`）、
+`MACOS_NOTARY_KEY_ID`、`MACOS_NOTARY_ISSUER`。本地手动公证可设置
+`DITING_NOTARY_PROFILE`（或 `DITING_NOTARY_KEY` / `_KEY_ID` / `_ISSUER`）
+后执行 `helper/build.sh` 或 `scripts/package_release.sh`。
 
 ## 切一个发布
 

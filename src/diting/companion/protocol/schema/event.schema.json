@@ -809,6 +809,9 @@
         },
         "recent_outages": {
           "type": "integer"
+        },
+        "weekly_summary": {
+          "type": "object"
         }
       },
       "additionalProperties": false

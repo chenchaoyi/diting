@@ -300,6 +300,7 @@ class DitingApp(App):
         Binding("question_mark", "show_help", t("Help")),
         Binding("b", "show_basics", t("Basics")),
         Binding("k", "show_companion", t("Companion")),
+        Binding("w,W", "show_weekly_report", t("Weekly Report"), show=False),
         # Row-select / inspect bindings — shared by all three list views.
         # Hidden from the footer (show=False) so the grouped footer stays
         # single-line; the keys are listed in the help modal. ``priority=
@@ -766,6 +767,10 @@ class DitingApp(App):
 
     def action_show_companion(self) -> None:
         self.push_screen(CompanionScreen())
+
+    def action_show_weekly_report(self) -> None:
+        from .info_modals import WeeklyReportScreen
+        self.push_screen(WeeklyReportScreen())
 
     def _reload_companion(self) -> None:
         """Rebuild the companion sink from the current pairing state and
@@ -2608,6 +2613,11 @@ class DitingApp(App):
 
             if self._desktop_status_throttle is None:
                 self._desktop_status_throttle = DesktopStatusThrottle()
+            weekly_cache = getattr(self, "_weekly_summary_cache", None)
+            if weekly_cache is None:
+                from ..weekly_report import WeeklySummaryCache
+                weekly_cache = WeeklySummaryCache(ttl_s=60.0)
+                self._weekly_summary_cache = weekly_cache
             conn = self._latest_connection
             lan_hosts = (
                 getattr(self._latest_lan, "hosts", ())
@@ -2636,6 +2646,7 @@ class DitingApp(App):
                     if getattr(self, "_outage_tracker", None) is not None
                     else 0
                 ),
+                weekly_summary=weekly_cache.get(),
             )
             if self._desktop_status_throttle.should_emit(payload):
                 sink.offer_silent(payload)

@@ -615,7 +615,7 @@ def test_canonical_verbs_dispatch():
     # The canonical verb set is the contract; aliases resolve onto it.
     assert cli._CANONICAL_VERBS == [
         "status", "scan", "stream", "calibrate",
-        "analyze", "replay", "troubleshoot", "checkup", "outages",
+        "analyze", "replay", "troubleshoot", "checkup", "outages", "report",
         "companion", "daemon", "capture", "setup", "update", "capabilities",
     ]
     for v in cli._CANONICAL_VERBS:

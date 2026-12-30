@@ -108,16 +108,17 @@ Apple 的面板不会告诉你你连在哪台 AP；谛听会，而且按 `c` 一
   空口争用）—— 外加按小时 / 热力图 / 网络 / 每日趋势 / 主要贡献
   来源等图表。
 - **用 agent 或脚本驱动它。** `status`、`scan`、`analyze`、`replay`、
-  `troubleshoot`、`checkup`、`outages`、`companion`、`daemon`、`capture`、
+  `troubleshoot`、`checkup`、`outages`、`report`、`companion`、`daemon`、`capture`、
   `setup`、`update`、`capabilities` 都接受 `--json`，输出干净的机器可读结果
   （即使 `--lang zh`，键也保持稳定英文），`stream` 则输出规范 JSONL；CLI 绝不
   打印 traceback，且退出码有明确约定。见 [给 agent / 脚本调用](#给-agent--脚本调用)。
 - **7x24 后台哨兵与 macOS 菜单栏。** `diting daemon install` 可注册用户级
   `launchd` 后台常驻服务（`dev.ccy.diting.daemon`），在关闭终端后依然持续监测
-  局域网设备进出、断网记录（`diting outages`）并响应 `diting-mobile` 加密远程
-  指令；配合 `diting.app` 原生菜单栏一键启停守护进程、管理开机自启与远程摄像头
-  开关。启动交互式 TUI 时会自动识别运行中的守护进程（`守护进程：运行中`），避免
-  重复同步冲突。
+  局域网设备进出、断网记录（`diting outages`）、7 天网络稳定性与陌生设备驻留周报
+  （`diting report`）并响应 `diting-mobile` 加密远程指令；配合 `diting.app`
+  原生菜单栏浮窗，无需打开终端即可扫码配对手机、查看实时链路与 7 天健康度趋势、
+  一键启停守护进程及切换远程摄像头开关。启动交互式 TUI 时会自动识别运行中的守护进程
+  （`守护进程：运行中`），避免重复同步冲突。
 - **把数据交给 AI 聊天做更深的解读。**
   `diting analyze --for-llm` 写出**一个**自包含的 `.md`（分析师
   提示词 + 完整报告）并**复制到剪贴板** —— 打开任意 AI 聊天
@@ -559,8 +560,9 @@ uv run diting troubleshoot zoom --log cap.jsonl  # 场景化诊断（zoom / slow
 uv run diting checkup                    # 显式房间防偷拍、蓝牙追踪器与路由器网关安全体检（ONVIF / RTSP / HTTP / BLE / UPnP / NAT-PMP / DNS）
 uv run diting checkup --json             # 结构化 JSON 巡检结论、网关审计明细与物理边界提示
 uv run diting outages --days 7 --json    # 查看最近 7 天 Wi-Fi / 网关 / 外网断网记录与可用率汇总
+uv run diting report --days 7 --markdown # 生成 7 天网络稳定性评分、故障归因、抖动时段与未确认设备驻留周报
 uv run diting calibrate                  # 5 分钟「房间没人」基线 → ./diting-baseline.json
-uv run diting companion pair             # 配对手机 —— 渲染给 diting-mobile 扫的二维码
+uv run diting companion pair             # 配对手机 —— 渲染给 diting-mobile 扫的二维码（亦可直接在菜单栏点击扫码配对）
 uv run diting companion status           # 查看配对 + 中继队列状态
 uv run diting companion camera on        # 开启远程摄像头（会弹授权，默认关闭）
 uv run diting capabilities --json        # 机器可读的 CLI 清单

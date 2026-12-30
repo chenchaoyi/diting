@@ -229,6 +229,7 @@ EVENT_SPEC: dict[str, dict[str, dict]] = {
             "hostname": "str",
             "daemon_active": "bool",
             "recent_outages": "int",
+            "weekly_summary": "obj",
         },
         "enums": {"link_state": ["associated", "disassociated", "unknown"]},
     },

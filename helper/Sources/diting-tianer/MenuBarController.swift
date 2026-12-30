@@ -3,18 +3,19 @@
 // Hosts:
 // - Single-instance advisory lock (`~/.diting/menubar.lock`) isolated from
 //   short-lived CLI LaunchServices invocations (`scan`, `notify`, `associate`)
-// - `NSStatusItem` with template pixel-beast icon (from `assets/logo-mark.svg`)
-// - Zero-polling `NSMenu` refreshed on `menuWillOpen` from
-//   `~/.diting/daemon-status.json`, `~/.diting/daemon.lock`, and
-//   `~/.diting/companion.json`
-// - Daemon start/stop/restart/login-item actions, Remote Camera toggle,
-//   Terminal launchers (TUI / Checkup / Companion), and TCC setup window
+// - `NSStatusItem` (`autosaveName = "diting.statusItem"`) with Retina-aligned
+//   `25x18 pt` (`2.5 pt` per 8-unit cell) canonical pixel-beast mark + semantic
+//   live health indicator dot
+// - Non-animated SwiftUI `NSPopover` (`MenuBarPopoverView`) on left-click with
+//   native inline `CIQRCodeGenerator` phone pairing, 7-day network stability &
+//   newcomer dwell summary, daemon controls, and right-click context `NSMenu`
 
 import Cocoa
 import CoreBluetooth
 import CoreLocation
 import Darwin
 import Foundation
+import SwiftUI
 
 let kOpenSetupNotification = Notification.Name("dev.ccy.diting.openSetup")
 
@@ -93,21 +94,54 @@ func acquireMenuBarSingleInstanceLock() -> Int32? {
     return fd
 }
 
-/// Build an 18x18 pt monochrome template image matching `assets/logo-mark.svg`
-/// (`viewBox="0 0 72 56"` -> 2pt per 8-unit SVG cell = 18x14pt centered).
-private func makeDitingTemplateIcon() -> NSImage {
-    let size = NSSize(width: 18, height: 18)
-    let img = NSImage(size: size, flipped: true) { _ in
-        let ox: CGFloat = 0.0
-        let oy: CGFloat = 2.0
-        let scale: CGFloat = 18.0 / 72.0  // 0.25 pt per SVG unit
+enum StatusBarDotState {
+    case off
+    case healthy
+    case warning
+    case alert
+
+    var nsColor: NSColor? {
+        switch self {
+        case .off:
+            return nil
+        case .healthy:
+            return NSColor(srgbRed: 0x22 / 255.0, green: 0xC5 / 255.0, blue: 0x5E / 255.0, alpha: 1.0)
+        case .warning:
+            return NSColor(srgbRed: 0xFE / 255.0, green: 0xA6 / 255.0, blue: 0x2B / 255.0, alpha: 1.0)
+        case .alert:
+            return NSColor(srgbRed: 0xEF / 255.0, green: 0x44 / 255.0, blue: 0x44 / 255.0, alpha: 1.0)
+        }
+    }
+}
+
+/// Build a Retina-crisp `25x18 pt` menu-bar image matching canonical
+/// `assets/logo-mark.svg` (`viewBox="0 0 72 56"` -> `2.5 pt` per 8-unit cell =
+/// `22.5 x 16.25 pt` beast, exact `5 px` grid on 2x Retina) plus a `5.5 pt`
+/// semantic live health dot at top-right when `diting daemon` is running.
+func makeDitingStatusBarIcon(
+    darkMenuBar: Bool,
+    daemonRunning: Bool,
+    dotState: StatusBarDotState
+) -> NSImage {
+    let canvasSize = NSSize(width: 25.0, height: 18.0)
+    let img = NSImage(size: canvasSize, flipped: true) { _ in
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        defer { ctx.endTransparencyLayer() }
+
+        let ox: CGFloat = 0.5
+        let oy: CGFloat = 1.0
+        let scale: CGFloat = 22.5 / 72.0  // 0.3125 pt/unit = 2.5 pt per 8-unit pixel cell
 
         func svgRect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSRect {
             NSRect(x: ox + x * scale, y: oy + y * scale, width: w * scale, height: h * scale)
         }
 
-        NSColor.black.setFill()
-        // Horn + head + body + legs + baseline from canonical logo-mark.svg
+        let baseWhite: CGFloat = darkMenuBar ? 1.0 : 0.0
+        let alpha: CGFloat = daemonRunning ? 0.92 : (darkMenuBar ? 0.48 : 0.42)
+        NSColor(srgbRed: baseWhite, green: baseWhite, blue: baseWhite, alpha: alpha).setFill()
+
+        // Canonical geometry from `docs/design/diting-design/assets/logo-mark.svg`
         svgRect(16, 0, 8, 16).fill()
         svgRect(0, 16, 64, 8).fill()
         svgRect(0, 24, 72, 8).fill()
@@ -116,33 +150,42 @@ private func makeDitingTemplateIcon() -> NSImage {
         svgRect(48, 40, 16, 8).fill()
         svgRect(0, 50, 72, 2).fill()
 
-        // Eye cutout at (8, 24, 8, 8)
-        NSGraphicsContext.current?.cgContext.clear(svgRect(8, 24, 8, 8))
+        // Eye cutout at (8, 24, 8, 8) isolated inside the transparency layer
+        ctx.saveGState()
+        ctx.setBlendMode(.clear)
+        ctx.fill(svgRect(8, 24, 8, 8))
+        ctx.restoreGState()
+
+        // Semantic status dot at upper-right corner (flipped coordinates: y=1 is top)
+        if let dotColor = dotState.nsColor {
+            let d: CGFloat = 5.5
+            let dotRect = CGRect(x: canvasSize.width - d - 0.5, y: 1.0, width: d, height: d)
+            let haloColor = (darkMenuBar ? NSColor.black : NSColor.white).withAlphaComponent(0.78)
+            haloColor.setFill()
+            NSBezierPath(ovalIn: dotRect.insetBy(dx: -1.0, dy: -1.0)).fill()
+            dotColor.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+        }
         return true
     }
-    img.isTemplate = true
+    img.isTemplate = false
     return img
 }
 
-private struct MenuSnapshot {
-    var daemonRunning: Bool = false
-    var daemonPid: Int? = nil
-    var plistInstalled: Bool = false
-    var linkState: String? = nil
-    var ssid: String? = nil
-    var rssiDbm: Int? = nil
-    var gatewayRttMs: Double? = nil
-    var lanCount: Int = 0
-    var bleCount: Int = 0
-    var scene: String? = nil
-    var companionPaired: Bool = false
-    var cameraEnabled: Bool = false
+private func dotStateForSnapshot(_ snap: MenuSnapshot) -> StatusBarDotState {
+    guard snap.daemonRunning else { return .off }
+    if !snap.isAssociated { return .alert }
+    if let loss = snap.wanLossPct, loss >= 20.0 { return .alert }
+    if snap.isSSIDRedacted { return .warning }
+    if let unconf = snap.weekly?.unconfirmedLanCount, unconf > 0 { return .warning }
+    return .healthy
 }
 
-private func readLiveMenuSnapshot() -> MenuSnapshot {
+func readLiveMenuSnapshot() -> MenuSnapshot {
     var snap = MenuSnapshot()
     let dir = ditingStateDirURL()
     snap.plistInstalled = FileManager.default.fileExists(atPath: launchAgentPlistURL().path)
+    snap.version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
 
     // Verify live daemon PID against daemon.lock so crashed daemons never show running.
     // Do NOT accept `errno == EPERM`: `diting daemon` runs under the current UID, so
@@ -157,18 +200,35 @@ private func readLiveMenuSnapshot() -> MenuSnapshot {
         }
     }
 
+    let statusURL = dir.appendingPathComponent("daemon-status.json")
+    let statusObj: [String: Any]? = {
+        guard let data = try? Data(contentsOf: statusURL) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }()
+
+    if let statusObj {
+        if let ver = statusObj["version"] as? String, !ver.isEmpty, snap.version.isEmpty {
+            snap.version = ver
+        }
+        if let ro = statusObj["recent_outages"] as? Int {
+            snap.recentOutages = ro
+        }
+        snap.weekly = WeeklySummarySnapshot.parse(statusObj["weekly_summary"] as? [String: Any])
+    }
+
     // Only populate live radio/inventory telemetry when `diting daemon` is actively
     // running so stopping the daemon never leaves frozen Wi-Fi/LAN/BLE rows on screen.
     if snap.daemonRunning {
-        let statusURL = dir.appendingPathComponent("daemon-status.json")
-        if let data = try? Data(contentsOf: statusURL),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           (obj["running"] as? Bool) != false {
+        if let obj = statusObj, (obj["running"] as? Bool) != false {
             if let ls = obj["link_state"] as? String, !ls.isEmpty { snap.linkState = ls }
             if let s = obj["ssid"] as? String, !s.isEmpty { snap.ssid = s }
             if let r = obj["rssi_dbm"] as? Int { snap.rssiDbm = r }
             if let g = obj["gateway_rtt_ms"] as? Double { snap.gatewayRttMs = g }
             else if let gi = obj["gateway_rtt_ms"] as? Int { snap.gatewayRttMs = Double(gi) }
+            if let w = obj["wan_rtt_ms"] as? Double { snap.wanRttMs = w }
+            else if let wi = obj["wan_rtt_ms"] as? Int { snap.wanRttMs = Double(wi) }
+            if let wl = obj["wan_loss_pct"] as? Double { snap.wanLossPct = wl }
+            else if let wli = obj["wan_loss_pct"] as? Int { snap.wanLossPct = Double(wli) }
             if let lc = obj["lan_count"] as? Int { snap.lanCount = lc }
             if let bc = obj["ble_count"] as? Int { snap.bleCount = bc }
             if let sc = obj["scene"] as? String, !sc.isEmpty { snap.scene = sc }
@@ -187,6 +247,18 @@ private func readLiveMenuSnapshot() -> MenuSnapshot {
             if !relay.isEmpty && !chan.isEmpty {
                 snap.companionPaired = true
                 snap.cameraEnabled = (obj["camera_enabled"] as? Bool) ?? false
+                snap.companionChannel = chan
+                snap.companionRelayURL = relay
+                let ver = (obj["version"] as? Int) ?? 4
+                let keyB64 = (obj["key_b64"] as? String) ?? ""
+                let fp = obj["fingerprint"] as? String
+                snap.companionQRURI = buildDitingPairingURI(
+                    version: ver,
+                    channel: chan,
+                    keyB64: keyB64,
+                    relayURL: relay,
+                    fingerprint: fp
+                )
                 break
             }
         }
@@ -196,13 +268,13 @@ private func readLiveMenuSnapshot() -> MenuSnapshot {
 }
 
 /// Locate the `diting` CLI executable across dev checkouts and user installs.
-private func resolveDitingCLI() -> String? {
+func resolveDitingCLI() -> String? {
     let fm = FileManager.default
     if let override = ProcessInfo.processInfo.environment["DITING_CLI_BIN"],
        fm.isExecutableFile(atPath: override) {
         return override
     }
-    // Check sibling repo `.venv/bin/diting` or release prefix `bin/diting` / `libexec/diting/diting`.
+    let bundlePath = Bundle.main.bundleURL.path
     let bundleParent = Bundle.main.bundleURL
         .deletingLastPathComponent()
         .deletingLastPathComponent()
@@ -210,15 +282,18 @@ private func resolveDitingCLI() -> String? {
     let prefixBin = bundleParent.appendingPathComponent("bin/diting").path
     let prefixLibexec = bundleParent.appendingPathComponent("libexec/diting/diting").path
     let home = fm.homeDirectoryForCurrentUser.path
-    let candidates = [
-        repoVenv,
-        prefixBin,
-        prefixLibexec,
+    let isAppsInstall = bundlePath.hasPrefix("/Applications/")
+        || bundlePath.hasPrefix("\(home)/Applications/")
+    let localBins = [
         "\(home)/.local/bin/diting",
         "\(home)/.local/share/diting/libexec/diting/diting",
+    ]
+    let brewBins = [
         "/opt/homebrew/bin/diting",
         "/usr/local/bin/diting",
     ]
+    let candidates = [repoVenv, prefixBin, prefixLibexec]
+        + (isAppsInstall ? (brewBins + localBins) : (localBins + brewBins))
     for path in candidates where fm.isExecutableFile(atPath: path) {
         return path
     }
@@ -239,190 +314,264 @@ private func shellSingleQuote(_ s: String) -> String {
 
 final class MenuBarController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
-    private let menu = NSMenu()
+    private let popover = NSPopover()
+    private let contextMenu = NSMenu()
+    private let viewModel = MenuBarViewModel()
     private let onOpenSetup: () -> Void
-    private var latestSnapshot = MenuSnapshot()
+    private let bgQueue = DispatchQueue(label: "dev.ccy.diting.menubar.cli", qos: .userInitiated)
+    private var refreshTimer: Timer?
+    private var systemSleeping = false
 
     init(onOpenSetup: @escaping () -> Void) {
         self.onOpenSetup = onOpenSetup
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
+
+        installEditMenu()
+        statusItem.autosaveName = "diting.statusItem"
         if let btn = statusItem.button {
-            btn.image = makeDitingTemplateIcon()
-            btn.toolTip = detectHelperLang() == .zh ? "谛听 (diting)" : "diting"
+            btn.target = self
+            btn.action = #selector(handleStatusItemClick)
+            btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
-        menu.autoenablesItems = false
-        menu.delegate = self
-        statusItem.menu = menu
-        rebuildMenu()
+
+        contextMenu.autoenablesItems = false
+        contextMenu.delegate = self
+
+        // Non-animated SwiftUI NSPopover (`sizingOptions = [.preferredContentSize]`)
+        // avoids AppKit mid-transition clipping when the inline QR drawer expands.
+        popover.animates = false
+        popover.behavior = .transient
+        let host = NSHostingController(rootView: MenuBarPopoverView(vm: viewModel))
+        host.sizingOptions = [.preferredContentSize]
+        popover.contentViewController = host
+
+        wireViewModelCallbacks()
+        refreshState()
+        startRefreshTimer()
+        observeSystemSleep()
+    }
+
+    deinit {
+        refreshTimer?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     func popUpMenu() {
-        statusItem.button?.performClick(nil)
+        if !popover.isShown {
+            togglePopover()
+        }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        rebuildMenu()
+        rebuildContextMenu()
     }
 
-    private func rebuildMenu() {
+    // MARK: - Edit Menu (enables Cmd+C / Cmd+A inside LSUIElement popover)
+
+    private func installEditMenu() {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu(title: "diting")
+        appItem.submenu = appMenu
+        appMenu.addItem(NSMenuItem(
+            title: "Close Window",
+            action: #selector(NSWindow.performClose(_:)),
+            keyEquivalent: "w"
+        ))
+
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let edit = NSMenu(title: "Edit")
+        editItem.submenu = edit
+        let entries: [(String, String, String)] = [
+            ("Cut", "cut:", "x"),
+            ("Copy", "copy:", "c"),
+            ("Paste", "paste:", "v"),
+            ("Select All", "selectAll:", "a"),
+        ]
+        for (title, sel, key) in entries {
+            edit.addItem(NSMenuItem(title: title, action: NSSelectorFromString(sel), keyEquivalent: key))
+        }
+        NSApp.mainMenu = mainMenu
+    }
+
+    // MARK: - Status Item Click & Popover Presentation
+
+    @objc private func handleStatusItemClick() {
+        let ev = NSApp.currentEvent
+        let isRightClick = (ev?.type == .rightMouseUp)
+            || (ev?.type == .leftMouseUp && ev?.modifierFlags.contains(.control) == true)
+        if isRightClick {
+            showContextMenu()
+        } else {
+            togglePopover()
+        }
+    }
+
+    private func togglePopover() {
+        if popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        guard let button = statusItem.button else { return }
+        refreshState()
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    private func showContextMenu() {
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+        rebuildContextMenu()
+        statusItem.menu = contextMenu
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    private func rebuildContextMenu() {
         let zh = detectHelperLang() == .zh
         let snap = readLiveMenuSnapshot()
-        latestSnapshot = snap
-        menu.removeAllItems()
+        let cliOK = resolveDitingCLI() != nil
+        contextMenu.removeAllItems()
 
-        // 1. Header & live telemetry summary
-        let headerText: String
-        if snap.daemonRunning {
-            let pidSuffix = snap.daemonPid.map { " (pid \($0))" } ?? ""
-            headerText = zh
-                ? "diting · 守护进程运行中\(pidSuffix)"
-                : "diting · daemon running\(pidSuffix)"
-        } else {
-            headerText = zh
-                ? "diting · 守护进程未运行"
-                : "diting · daemon stopped"
-        }
-        menu.addItem(disabledItem(headerText, bold: true))
-
-        let isAssociated = snap.ssid != nil
-            || snap.linkState == "associated"
-            || snap.rssiDbm != nil
-        if isAssociated {
-            let ssidLabel = snap.ssid
-                ?? (zh ? "（名称受定位权限保护）" : "(SSID hidden)")
-            var parts = ["Wi-Fi: \(ssidLabel)"]
-            if let rssi = snap.rssiDbm { parts.append("\(rssi) dBm") }
-            if let rtt = snap.gatewayRttMs {
-                parts.append(String(format: "GW %.1f ms", rtt))
-            }
-            menu.addItem(disabledItem(parts.joined(separator: " · ")))
-        } else if snap.daemonRunning {
-            menu.addItem(disabledItem(zh ? "Wi-Fi：（未连接）" : "Wi-Fi: (not associated)"))
-        }
-
-        if snap.daemonRunning || snap.lanCount > 0 || snap.bleCount > 0 {
-            let invLine: String
-            if zh {
-                let sc = snap.scene.map { " · 场景 \($0)" } ?? ""
-                invLine = "局域网 \(snap.lanCount) 台 · 蓝牙 \(snap.bleCount) 个\(sc)"
-            } else {
-                let sc = snap.scene.map { " · scene \($0)" } ?? ""
-                invLine = "LAN \(snap.lanCount) · BLE \(snap.bleCount)\(sc)"
-            }
-            menu.addItem(disabledItem(invLine))
-        }
-
-        menu.addItem(.separator())
-
-        // 2. Daemon lifecycle controls
-        let cliAvailable = resolveDitingCLI() != nil
-        let toggleTitle = snap.daemonRunning
-            ? (zh ? "停止守护进程" : "Stop Daemon")
-            : (zh ? "启动守护进程" : "Start Daemon")
-        let toggleItem = actionItem(toggleTitle, action: #selector(handleToggleDaemon))
-        toggleItem.isEnabled = cliAvailable
-        menu.addItem(toggleItem)
-
-        let restartItem = actionItem(
-            zh ? "重启守护进程" : "Restart Daemon",
-            action: #selector(handleRestartDaemon)
-        )
-        restartItem.isEnabled = cliAvailable && snap.daemonRunning
-        menu.addItem(restartItem)
-
-        let loginItem = actionItem(
-            zh ? "开机自启守护进程" : "Start Daemon at Login",
-            action: #selector(handleToggleLoginAgent)
-        )
-        loginItem.state = snap.plistInstalled ? .on : .off
-        loginItem.isEnabled = cliAvailable
-        menu.addItem(loginItem)
-
-        menu.addItem(.separator())
-
-        // 3. Mobile Companion controls
-        let compStatus = snap.companionPaired
-            ? (zh ? "手机协同：已配对" : "Mobile Companion: paired")
-            : (zh ? "手机协同：未配对" : "Mobile Companion: not paired")
-        menu.addItem(disabledItem(compStatus))
-
-        let camItem = actionItem(
-            zh ? "允许远程摄像头" : "Allow Remote Camera",
-            action: #selector(handleToggleCamera)
-        )
-        camItem.state = (snap.companionPaired && snap.cameraEnabled) ? .on : .off
-        camItem.isEnabled = cliAvailable && snap.companionPaired
-        menu.addItem(camItem)
-
-        let compTermTitle = snap.companionPaired
-            ? (zh ? "查看手机协同状态…" : "Companion Status in Terminal…")
-            : (zh ? "配对手机端…" : "Pair Mobile Companion…")
-        let compTermItem = actionItem(compTermTitle, action: #selector(handleOpenCompanionTerminal))
-        compTermItem.isEnabled = cliAvailable
-        menu.addItem(compTermItem)
-
-        menu.addItem(.separator())
-
-        // 4. Interactive terminal tools
-        let tuiItem = actionItem(
-            zh ? "在终端打开 TUI 面板…" : "Open TUI in Terminal…",
+        let tuiItem = NSMenuItem(
+            title: zh ? "在终端打开 TUI 面板…" : "Open TUI in Terminal…",
             action: #selector(handleOpenTUI),
             keyEquivalent: "t"
         )
-        tuiItem.isEnabled = cliAvailable
-        menu.addItem(tuiItem)
+        tuiItem.target = self
+        tuiItem.isEnabled = cliOK
+        contextMenu.addItem(tuiItem)
 
-        let checkupItem = actionItem(
-            zh ? "运行网络与隐私体检…" : "Run Security & Network Checkup…",
-            action: #selector(handleRunCheckup)
+        let daemonItem = NSMenuItem(
+            title: snap.daemonRunning
+                ? (zh ? "停止后台守护进程" : "Stop Daemon")
+                : (zh ? "启动后台守护进程" : "Start Daemon"),
+            action: #selector(handleToggleDaemon),
+            keyEquivalent: ""
         )
-        checkupItem.isEnabled = cliAvailable
-        menu.addItem(checkupItem)
+        daemonItem.target = self
+        daemonItem.isEnabled = cliOK
+        contextMenu.addItem(daemonItem)
 
-        menu.addItem(.separator())
+        let permItem = NSMenuItem(
+            title: zh ? "权限设置…" : "Permissions Setup…",
+            action: #selector(handleOpenPermissions),
+            keyEquivalent: ""
+        )
+        permItem.target = self
+        contextMenu.addItem(permItem)
 
-        // 5. Permissions & Quit
-        menu.addItem(actionItem(
-            zh ? "权限设置…" : "Permissions Setup…",
-            action: #selector(handleOpenPermissions)
-        ))
-        menu.addItem(actionItem(
-            zh ? "退出菜单栏" : "Quit diting Menu Bar",
+        contextMenu.addItem(.separator())
+
+        let quitItem = NSMenuItem(
+            title: zh ? "退出 diting 菜单栏" : "Quit diting Menu Bar",
             action: #selector(handleQuit),
             keyEquivalent: "q"
-        ))
+        )
+        quitItem.target = self
+        contextMenu.addItem(quitItem)
     }
 
-    private func disabledItem(_ title: String, bold: Bool = false) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        if bold {
-            item.attributedTitle = NSAttributedString(
-                string: title,
-                attributes: [
-                    .font: NSFont.menuFont(ofSize: 0),
-                    .foregroundColor: NSColor.labelColor,
-                ]
-            )
+    // MARK: - Live Refresh & Sleep Hygiene
+
+    private func startRefreshTimer() {
+        refreshTimer?.invalidate()
+        guard !systemSleeping else { return }
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            self?.refreshState()
         }
-        return item
     }
 
-    private func actionItem(
-        _ title: String,
-        action: Selector,
-        keyEquivalent: String = ""
-    ) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
-        item.target = self
-        return item
+    private func observeSystemSleep() {
+        let nc = NSWorkspace.shared.notificationCenter
+        nc.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.systemSleeping = true
+            self?.refreshTimer?.invalidate()
+            self?.refreshTimer = nil
+        }
+        nc.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.systemSleeping = false
+            self?.refreshState()
+            self?.startRefreshTimer()
+        }
     }
 
-    private let bgQueue = DispatchQueue(label: "dev.ccy.diting.menubar.cli", qos: .userInitiated)
+    private func refreshState() {
+        let snap = readLiveMenuSnapshot()
+        let cliOK = resolveDitingCLI() != nil
+        viewModel.applySnapshot(snap, cliAvailable: cliOK)
+        updateStatusBarIcon(snap)
+    }
 
-    private func runDitingBackground(_ subargs: [String]) {
-        guard let cli = resolveDitingCLI() else { return }
+    private func updateStatusBarIcon(_ snap: MenuSnapshot) {
+        guard let btn = statusItem.button else { return }
+        let dark = btn.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let dot = dotStateForSnapshot(snap)
+        btn.image = makeDitingStatusBarIcon(
+            darkMenuBar: dark,
+            daemonRunning: snap.daemonRunning,
+            dotState: dot
+        )
+        let zh = detectHelperLang() == .zh
+        if snap.daemonRunning {
+            let ssid = snap.ssid ?? (zh ? "已连接" : "associated")
+            let rssiPart = snap.rssiDbm.map { " · \($0) dBm" } ?? ""
+            btn.toolTip = "diting · \(ssid)\(rssiPart)"
+        } else {
+            btn.toolTip = zh ? "谛听 (diting) · 守护进程未运行" : "diting · daemon stopped"
+        }
+    }
+
+    // MARK: - ViewModel Action Wiring
+
+    private func wireViewModelCallbacks() {
+        viewModel.onToggleDaemon = { [weak self] in self?.handleToggleDaemon() }
+        viewModel.onRestartDaemon = { [weak self] in self?.handleRestartDaemon() }
+        viewModel.onToggleLoginItem = { [weak self] in self?.handleToggleLoginAgent() }
+        viewModel.onMintOrRotatePairing = { [weak self] in self?.mintOrRotatePairing() }
+        viewModel.onUnpair = { [weak self] in self?.unpairCompanion() }
+        viewModel.onToggleCamera = { [weak self] in self?.handleToggleCamera() }
+        viewModel.onCopyWeeklyReport = { [weak self] in self?.copyWeeklyReportMarkdown() }
+        viewModel.onOpenTUI = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.handleOpenTUI()
+        }
+        viewModel.onRunCheckup = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.handleRunCheckup()
+        }
+        viewModel.onOpenPermissions = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.handleOpenPermissions()
+        }
+        viewModel.onQuit = { [weak self] in self?.handleQuit() }
+    }
+
+    // MARK: - CLI Invocations
+
+    private func runDitingCapture(
+        _ subargs: [String],
+        completion: @escaping (_ status: Int32, _ stdout: String, _ stderr: String) -> Void
+    ) {
+        guard let cli = resolveDitingCLI() else {
+            DispatchQueue.main.async {
+                completion(127, "", "diting CLI not found")
+            }
+            return
+        }
         let lang = detectHelperLang() == .zh ? "zh" : "en"
         bgQueue.async {
             let task = Process()
@@ -431,28 +580,94 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             var env = ProcessInfo.processInfo.environment
             env["DITING_LANG"] = lang
             task.environment = env
+            let outPipe = Pipe()
             let errPipe = Pipe()
-            task.standardOutput = FileHandle.nullDevice
+            task.standardOutput = outPipe
             task.standardError = errPipe
             do {
                 try task.run()
             } catch {
+                DispatchQueue.main.async {
+                    completion(1, "", error.localizedDescription)
+                }
                 return
             }
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
             let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             task.waitUntilExit()
-            if task.terminationStatus != 0 {
-                let msg = String(data: errData, encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                DispatchQueue.main.async {
-                    let alert = NSAlert()
-                    alert.alertStyle = .warning
-                    alert.messageText = lang == "zh" ? "diting 操作未完成" : "diting action failed"
-                    alert.informativeText = msg.isEmpty
-                        ? "diting \(subargs.joined(separator: " ")) (exit \(task.terminationStatus))"
-                        : msg
-                    alert.runModal()
-                }
+            let outStr = String(data: outData, encoding: .utf8) ?? ""
+            let errStr = String(data: errData, encoding: .utf8) ?? ""
+            DispatchQueue.main.async {
+                completion(task.terminationStatus, outStr, errStr)
+            }
+        }
+    }
+
+    private func parseCLIError(_ stderr: String, fallback: String) -> String {
+        let trimmed = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let err = obj["error"] as? String, !err.isEmpty {
+            return err
+        }
+        return trimmed.isEmpty ? fallback : trimmed
+    }
+
+    private func mintOrRotatePairing() {
+        guard !viewModel.pairingBusy else { return }
+        viewModel.pairingBusy = true
+        viewModel.inlineNotice = nil
+        runDitingCapture(["companion", "pair", "--json"]) { [weak self] code, out, err in
+            guard let self else { return }
+            self.viewModel.pairingBusy = false
+            guard code == 0,
+                  let data = out.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let qrURI = obj["qr_uri"] as? String,
+                  let chan = obj["channel"] as? String,
+                  let relay = obj["relay_url"] as? String else {
+                self.viewModel.inlineIsError = true
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "companion pair failed")
+                return
+            }
+            self.refreshState()
+            self.viewModel.handleMintedPairing(qrURI: qrURI, channel: chan, relayURL: relay)
+        }
+    }
+
+    private func unpairCompanion() {
+        guard !viewModel.pairingBusy else { return }
+        viewModel.pairingBusy = true
+        viewModel.inlineNotice = nil
+        runDitingCapture(["companion", "unpair", "--json"]) { [weak self] code, _, err in
+            guard let self else { return }
+            self.viewModel.pairingBusy = false
+            self.viewModel.confirmUnpair = false
+            self.viewModel.confirmRotate = false
+            if code != 0 {
+                self.viewModel.inlineIsError = true
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "companion unpair failed")
+                return
+            }
+            self.viewModel.pairingExpanded = false
+            self.refreshState()
+        }
+    }
+
+    private func copyWeeklyReportMarkdown() {
+        runDitingCapture(["report", "--markdown"]) { [weak self] code, out, err in
+            guard let self else { return }
+            let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard code == 0, !trimmed.isEmpty else {
+                self.viewModel.inlineIsError = true
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "report failed")
+                return
+            }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(trimmed, forType: .string)
+            self.viewModel.copiedReport = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+                self?.viewModel.copiedReport = false
             }
         }
     }
@@ -473,9 +688,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             ofItemAtPath: dir.path
         )
         let scriptURL = dir.appendingPathComponent("launch-\(UUID().uuidString).command")
-        let langPrefix = "DITING_LANG=\(zh ? "zh" : "en") "
-        let cmdLine = langPrefix + ([cli] + subargs).map(shellSingleQuote).joined(separator: " ")
-        var script = "#!/bin/sh\nrm -f \"$0\"\nclear\n"
+        let langVal = zh ? "zh" : "en"
+        let cmdLine = ([cli] + subargs).map(shellSingleQuote).joined(separator: " ")
+        var script = "#!/bin/sh\nrm -f \"$0\"\nclear\nexport DITING_LANG=\(langVal)\n"
         if holdOnExit {
             let prompt = zh ? "[按回车键关闭窗口]" : "[Press Return to close]"
             script += "\(cmdLine)\nprintf '\\n\(prompt)\\n'\nread -r _\n"
@@ -503,27 +718,74 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func handleToggleDaemon() {
-        runDitingBackground(["daemon", latestSnapshot.daemonRunning ? "stop" : "start"])
+        guard !viewModel.daemonBusy else { return }
+        viewModel.daemonBusy = true
+        viewModel.inlineNotice = nil
+        let action = viewModel.snapshot.daemonRunning ? "stop" : "start"
+        runDitingCapture(["daemon", action, "--json"]) { [weak self] code, _, err in
+            guard let self else { return }
+            self.viewModel.daemonBusy = false
+            if code != 0 {
+                self.viewModel.inlineIsError = true
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "daemon \(action) failed")
+            }
+            self.refreshState()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.refreshState()
+            }
+        }
     }
 
     @objc private func handleRestartDaemon() {
-        runDitingBackground(["daemon", "restart"])
+        guard !viewModel.daemonBusy else { return }
+        viewModel.daemonBusy = true
+        viewModel.inlineNotice = nil
+        runDitingCapture(["daemon", "restart", "--json"]) { [weak self] code, _, err in
+            guard let self else { return }
+            self.viewModel.daemonBusy = false
+            if code != 0 {
+                self.viewModel.inlineIsError = true
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "daemon restart failed")
+            }
+            self.refreshState()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.refreshState()
+            }
+        }
     }
 
     @objc private func handleToggleLoginAgent() {
-        runDitingBackground(["daemon", latestSnapshot.plistInstalled ? "uninstall" : "install"])
+        guard !viewModel.daemonBusy else { return }
+        viewModel.daemonBusy = true
+        viewModel.inlineNotice = nil
+        let action = viewModel.snapshot.plistInstalled ? "uninstall" : "install"
+        runDitingCapture(["daemon", action, "--json"]) { [weak self] code, _, err in
+            guard let self else { return }
+            self.viewModel.daemonBusy = false
+            if code != 0 {
+                self.viewModel.inlineIsError = true
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "daemon \(action) failed")
+            }
+            self.refreshState()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.refreshState()
+            }
+        }
     }
 
     @objc private func handleToggleCamera() {
-        let next = latestSnapshot.cameraEnabled ? "off" : "on"
-        runDitingBackground(["companion", "camera", next])
-    }
-
-    @objc private func handleOpenCompanionTerminal() {
-        if latestSnapshot.companionPaired {
-            launchInTerminal(["companion", "status"], holdOnExit: true)
-        } else {
-            launchInTerminal(["companion", "pair"], holdOnExit: true)
+        guard !viewModel.cameraBusy else { return }
+        viewModel.cameraBusy = true
+        viewModel.inlineNotice = nil
+        let next = viewModel.snapshot.cameraEnabled ? "off" : "on"
+        runDitingCapture(["companion", "camera", next, "--json"]) { [weak self] code, _, err in
+            guard let self else { return }
+            self.viewModel.cameraBusy = false
+            if code != 0 {
+                self.viewModel.inlineIsError = true
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "companion camera \(next) failed")
+            }
+            self.refreshState()
         }
     }
 
@@ -580,8 +842,6 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, CLLocationManag
         if forceSetup || CBManager.authorization == .notDetermined {
             showSetupWindow()
         } else if CLLocationManager.locationServicesEnabled() {
-            // Read settled Location TCC status without prompting; only auto-open
-            // onboarding if Location is genuinely still `.notDetermined`.
             let mgr = CLLocationManager()
             mgr.delegate = self
             quietLocationProbe = mgr

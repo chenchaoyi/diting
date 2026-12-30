@@ -274,6 +274,7 @@ def build_desktop_status_payload(
     hostname: str | None = None,
     daemon_active: bool | None = None,
     recent_outages: int | None = None,
+    weekly_summary: dict[str, Any] | None = None,
     now=None,
 ) -> dict[str, Any]:
     """Build a protocol-v4 silent ``desktop_status`` telemetry payload."""
@@ -309,6 +310,8 @@ def build_desktop_status_payload(
         payload["daemon_active"] = bool(daemon_active)
     if recent_outages is not None:
         payload["recent_outages"] = max(0, int(recent_outages))
+    if isinstance(weekly_summary, dict):
+        payload["weekly_summary"] = weekly_summary
     from .protocol.events_schema import validate_event
 
     validate_event(payload)

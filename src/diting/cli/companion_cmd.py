@@ -37,13 +37,16 @@ def _run_companion(argv: list[str]) -> None:
             sys.exit(2)
         _companion_status(json_mode=json_mode)
     elif action == "unpair":
-        if rest:
-            print(
-                t("companion: unknown option {opt!r}", opt=rest[0]) + "\n",
-                file=sys.stderr,
+        json_mode = "--json" in rest
+        unknown = [a for a in rest if a != "--json"]
+        if unknown:
+            _emit_cli_error(
+                t("companion: unknown option {opt!r}", opt=unknown[0]),
+                json_mode=json_mode,
+                code=2,
             )
             sys.exit(2)
-        _companion_unpair()
+        _companion_unpair(json_mode=json_mode)
     elif action == "camera":
         _companion_camera(rest)
     else:
@@ -56,16 +59,17 @@ def _run_companion(argv: list[str]) -> None:
         sys.exit(2)
 
 
-def _companion_relay_url(argv: list[str]) -> str:
+def _companion_relay_url(argv: list[str], *, json_mode: bool = False) -> str:
     relay: str | None = None
     i = 0
     while i < len(argv):
         a = argv[i]
         if a == "--relay":
             if i + 1 >= len(argv) or not argv[i + 1].strip():
-                print(
-                    t("companion pair: --relay requires a URL") + "\n",
-                    file=sys.stderr,
+                _emit_cli_error(
+                    t("companion pair: --relay requires a URL"),
+                    json_mode=json_mode,
+                    code=2,
                 )
                 sys.exit(2)
             relay = argv[i + 1].strip()
@@ -73,17 +77,19 @@ def _companion_relay_url(argv: list[str]) -> str:
         elif a.startswith("--relay="):
             val = a.split("=", 1)[1].strip()
             if not val:
-                print(
-                    t("companion pair: --relay requires a URL") + "\n",
-                    file=sys.stderr,
+                _emit_cli_error(
+                    t("companion pair: --relay requires a URL"),
+                    json_mode=json_mode,
+                    code=2,
                 )
                 sys.exit(2)
             relay = val
             i += 1
         else:
-            print(
-                t("companion: unknown option {opt!r}", opt=a) + "\n",
-                file=sys.stderr,
+            _emit_cli_error(
+                t("companion: unknown option {opt!r}", opt=a),
+                json_mode=json_mode,
+                code=2,
             )
             sys.exit(2)
     if relay is not None:
@@ -113,19 +119,41 @@ def _companion_pair(argv: list[str]) -> None:
     from ..companion import state as cstate
     from ..companion.protocol.errors import ProtocolError
 
-    relay = _companion_relay_url(argv)
+    json_mode = "--json" in argv
+    clean_argv = [a for a in argv if a != "--json"]
+    relay = _companion_relay_url(clean_argv, json_mode=json_mode)
     # Generate & validate the new pairing BEFORE deleting any live remote
     # channel so an invalid --relay URL never strands an existing pairing.
     try:
         st = cstate.PairingState.generate(relay)
         qr_uri = st.qr_uri()
     except ProtocolError as exc:
-        print(t("companion pair: {msg}", msg=str(exc)) + "\n", file=sys.stderr)
+        _emit_cli_error(
+            t("companion pair: {msg}", msg=str(exc)),
+            json_mode=json_mode,
+            code=2,
+        )
         sys.exit(2)
     existing = _load_existing_state_best_effort(cstate)
     if existing is not None:
         cruntime.delete_remote_channel(existing)
     path = st.save()
+    if json_mode:
+        print(
+            json.dumps(
+                {
+                    "paired": True,
+                    "replaced": existing is not None,
+                    "channel": st.channel,
+                    "relay_url": relay,
+                    "qr_uri": qr_uri,
+                    "camera_enabled": bool(st.camera_enabled),
+                    "state_path": str(path),
+                },
+                ensure_ascii=False,
+            )
+        )
+        return
     if existing is not None:
         print(t("Replaced the existing pairing."))
     print(t("Companion pairing — scan this in diting-mobile:"))
@@ -185,14 +213,18 @@ def _companion_status(*, json_mode: bool = False) -> None:
     print(t("Forwarding runs while `diting` or `diting stream` is active."))
 
 
-def _companion_unpair() -> None:
+def _companion_unpair(*, json_mode: bool = False) -> None:
     from ..companion import runtime as cruntime
     from ..companion import state as cstate
 
     existing = _load_existing_state_best_effort(cstate)
     if existing is not None:
         cruntime.delete_remote_channel(existing)
-    if cstate.clear_state():
+    removed = cstate.clear_state()
+    if json_mode:
+        print(json.dumps({"paired": False, "removed": bool(removed)}, ensure_ascii=False))
+        return
+    if removed:
         print(t("Unpaired."))
     else:
         print(t("Not paired; nothing to remove."))

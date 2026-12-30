@@ -102,9 +102,60 @@ jobs:
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: helper/.build
-          key: ${{ runner.os }}-swift-helper-univ-${{ hashFiles('helper/Package.swift', 'helper/Info.plist', 'helper/Sources/**') }}
+          key: ${{ runner.os }}-swift-helper-univ-${{ hashFiles('helper/Package.swift', 'helper/Info.plist', 'helper/diting.entitlements', 'helper/Sources/**') }}
           restore-keys: |
             ${{ runner.os }}-swift-helper-univ-
+
+      # ---- Optional Developer ID signing + Apple notarization (when secrets are set) ----
+      - name: Configure Developer ID signing & notarization (if configured)
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_NOTARY_KEY_P8: ${{ secrets.MACOS_NOTARY_KEY_P8 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MACOS_CERT_P12:-}" ] || [ -z "${MACOS_CERT_PASSWORD:-}" ]; then
+            echo "MACOS_CERT_P12 not configured — using ad-hoc signing fallback"
+            exit 0
+          fi
+          KEYCHAIN="$RUNNER_TEMP/diting-signing.keychain-db"
+          KPW="$(openssl rand -hex 20)"
+          security create-keychain -p "$KPW" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KPW" "$KEYCHAIN"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          existing_kcs=()
+          while IFS= read -r kc; do
+            kc="${kc//\"/}"
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            if [ -n "$kc" ]; then
+              existing_kcs+=("$kc")
+            fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN" "${existing_kcs[@]}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KPW" "$KEYCHAIN" >/dev/null
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | grep -o '"Developer ID Application:[^"]*"' | head -1 | tr -d '"')"
+          if [ -z "$IDENTITY" ]; then
+            echo "No 'Developer ID Application' identity found in MACOS_CERT_P12" >&2
+            exit 1
+          fi
+          echo "::add-mask::$IDENTITY"
+          echo "DITING_CODESIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "Configured Developer ID signing"
+          if [ -n "${MACOS_NOTARY_KEY_P8:-}" ] && [ -n "${MACOS_NOTARY_KEY_ID:-}" ] && [ -n "${MACOS_NOTARY_ISSUER:-}" ]; then
+            echo "$MACOS_NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+            {
+              echo "DITING_NOTARY_KEY=$RUNNER_TEMP/notary.p8"
+              echo "DITING_NOTARY_KEY_ID=$MACOS_NOTARY_KEY_ID"
+              echo "DITING_NOTARY_ISSUER=$MACOS_NOTARY_ISSUER"
+              echo "DITING_REQUIRE_NOTARIZE=1"
+            } >> "$GITHUB_ENV"
+            echo "Configured Apple notarization"
+          fi
 
       # ---- Swift helper: build ONCE as universal2, reused by both tarballs ----
       - name: Build Swift helper (universal2)

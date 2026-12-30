@@ -2,7 +2,7 @@
 import PackageDescription
 
 // `Info.plist` is embedded into the binary's `__TEXT,__info_plist` section
-// in addition to being copied to `diting-tianer.app/Contents/Info.plist`
+// in addition to being copied to `diting.app/Contents/Info.plist`
 // during build. The bundle copy is what Finder / launchd / Gatekeeper read
 // for GUI launches; the embedded copy is what TCC reads when the binary is
 // spawned directly as a subprocess (the path our Python TUI uses for both
@@ -13,7 +13,7 @@ import PackageDescription
 // Contents/Info.plist when bundle context was not set up by launchd.
 let package = Package(
     name: "diting-app",
-    platforms: [.macOS(.v11)],
+    platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
             name: "diting-app",

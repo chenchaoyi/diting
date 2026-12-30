@@ -41,6 +41,7 @@ _SUBMODULE_NAMES = (
     "troubleshoot_cmd",
     "checkup_cmd",
     "outages_cmd",
+    "report_cmd",
     "companion_cmd",
     "daemon_cmd",
     "capture_cmd",
@@ -77,6 +78,8 @@ _ATTR_TO_SUBMODULE: dict[str, str] = {
     "_run_checkup": "checkup_cmd",
     # outages_cmd
     "_run_outages": "outages_cmd",
+    # report_cmd
+    "_run_report": "report_cmd",
     # companion_cmd
     "_companion_camera": "companion_cmd",
     "_companion_pair": "companion_cmd",
@@ -277,6 +280,7 @@ __all__ = [
     "_run_checkup",
     "_run_companion",
     "_run_replay",
+    "_run_report",
     "_run_scan",
     "_run_setup",
     "_run_status",
