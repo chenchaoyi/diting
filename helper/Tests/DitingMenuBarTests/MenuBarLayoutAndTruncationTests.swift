@@ -63,23 +63,31 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
         }
 
         let bounds = hosting.bounds
-        window.close()
-
-        // Render pixels via SwiftUI ImageRenderer at true 3x scale so headless CI VMs
-        // without an attached Retina screen never drop to 1x 72-DPI CoreText rasterization.
-        let renderer = ImageRenderer(
-            content: MenuBarPopoverView(vm: vm)
-                .environment(\.colorScheme, .dark)
-        )
-        renderer.scale = 3.0
-        guard let cgImage = renderer.cgImage else {
+        // Render via AppKit CoreGraphics `cacheDisplay` (zero Metal / MTLLoader dependency
+        // on paravirtualized CI VMs where SwiftUI `ImageRenderer` triggers MTLLoader).
+        let pxW = max(1, Int((bounds.width * 2.0).rounded()))
+        let pxH = max(1, Int((bounds.height * 2.0).rounded()))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxW,
+            pixelsHigh: pxH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            throw NSError(domain: "DitingMenuBarTests", code: 1)
+        }
+        rep.size = bounds.size
+        hosting.cacheDisplay(in: bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]),
+              let cgImage = rep.cgImage else {
             throw NSError(domain: "DitingMenuBarTests", code: 2)
         }
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        rep.size = bounds.size
-        guard let png = rep.representation(using: .png, properties: [:]) else {
-            throw NSError(domain: "DitingMenuBarTests", code: 3)
-        }
+        window.close()
 
         if let name = artifactName,
            let dir = ProcessInfo.processInfo.environment["DITING_MENUBAR_RENDER_DIR"],
@@ -305,7 +313,7 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
                 assertWidthAndNoVisualTruncation(r, scenario: name)
                 assertVisibleOCR(r, "pid 88475", scenario: name)
                 assertVisibleOCR(r, zh ? "相机已开" : "Cam On", scenario: name)
-                assertVisibleOCR(r, zh ? "配对码" : "Show QR", scenario: name)
+                assertVisibleOCR(r, zh ? "手机端协同" : "Show QR", scenario: name)
             }
 
             // 4. Daemon running + TCC-redacted SSID + Auto-start On
@@ -501,11 +509,18 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
             let afterVersionTail = try renderPopover(vm, runOCR: false)
             XCTAssertNotEqual(afterPidTail.pngData, afterVersionTail.pngData)
 
+            s.companionPaired = true
+            s.companionChannel = "ebYm1234567890abcdef"
+            s.companionRelayURL = "https://diting-relay.ccy.dev"
+            vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
+            let afterPairedButton = try renderPopover(vm, runOCR: false)
+            XCTAssertNotEqual(afterVersionTail.pngData, afterPairedButton.pngData)
+
             vm.checkupExpanded = true
             vm.checkupReport = sampleCheckup(withFindings: false)
             let afterCheckup = try renderPopover(vm, runOCR: false)
-            XCTAssertNotEqual(afterVersionTail.pngData, afterCheckup.pngData)
-            XCTAssertGreaterThan(afterCheckup.size.height, afterVersionTail.size.height)
+            XCTAssertNotEqual(afterPairedButton.pngData, afterCheckup.pngData)
+            XCTAssertGreaterThan(afterCheckup.size.height, afterPairedButton.size.height)
         }
     }
 }
