@@ -817,6 +817,7 @@ class LANInventoryPoller:
         self._oui_layers: tuple[
             dict[str, str], dict[str, str], dict[str, str]
         ] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     def _resolve_bonjour_poller(self) -> BonjourPoller | None:
         if self._bonjour_poller_provider is not None:
@@ -837,6 +838,7 @@ class LANInventoryPoller:
 
     async def events(self) -> AsyncIterator[LANInventoryUpdate]:
         loop = asyncio.get_running_loop()
+        self._loop = loop
         task = loop.create_task(self._sweep_loop(), name="lan-inventory")
         try:
             while not self._stopped:
@@ -846,13 +848,28 @@ class LANInventoryPoller:
                 yield item
         finally:
             self._stopped = True
+            self._loop = None
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
     def force_now(self) -> None:
-        """Wake the sweep loop to run an immediate sweep."""
-        if self._sweep_wakeup is not None:
-            self._sweep_wakeup.set()
+        """Wake the sweep loop to run an immediate sweep (thread-safe)."""
+        ev = self._sweep_wakeup
+        if ev is None:
+            return
+        loop = getattr(self, "_loop", None)
+        if loop is not None and not loop.is_closed():
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is not loop:
+                try:
+                    loop.call_soon_threadsafe(ev.set)
+                    return
+                except RuntimeError:
+                    pass
+        ev.set()
 
     def stop(self) -> None:
         self._stopped = True

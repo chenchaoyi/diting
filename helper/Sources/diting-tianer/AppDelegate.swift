@@ -40,13 +40,14 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var window: NSWindow?
     private var rows: [PermRow] = []
     private var footnote: NSTextField!
-    private let locationManager = CLLocationManager()
+    private var locationManager = CLLocationManager()
     private var bluetoothManager: CBCentralManager?
     private var locationSettled = false
     private var bluetoothSettled = false
     private var notificationsSettled = false
     private var notificationsGranted = false
     private var autoCloseScheduled = false
+    private var windowGeneration: UInt64 = 0
     private var step: InstallStep = .requestingLocation
     private var strings = HelperStrings(lang: detectHelperLang())
 
@@ -66,6 +67,7 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             NSApp.activate(ignoringOtherApps: true)
             return
         }
+        windowGeneration &+= 1
         rows = []
         locationSettled = false
         bluetoothSettled = false
@@ -73,6 +75,10 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         notificationsGranted = false
         autoCloseScheduled = false
         step = .requestingLocation
+        locationManager.delegate = nil
+        locationManager = CLLocationManager()
+        bluetoothManager?.delegate = nil
+        bluetoothManager = nil
         let pad: CGFloat = 24
         let contentWidth: CGFloat = 480
         let textWidth = contentWidth - pad * 2
@@ -165,6 +171,12 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         if CLLocationManager.locationServicesEnabled() {
             locationManager.requestWhenInUseAuthorization()
             locationManager.startUpdatingLocation()
+            let initialStatus = locationManager.authorizationStatus
+            if initialStatus != .notDetermined {
+                DispatchQueue.main.async { [weak self] in
+                    self?.handleLocationCallback(initialStatus)
+                }
+            }
         } else {
             // Globally disabled Location Services never fires a settled
             // callback; advance to Bluetooth/Notifications so setup can finish.
@@ -303,8 +315,9 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             // outcome before the window vanishes. TCC grants are
             // persistent — diting's Python launcher will pick them
             // up on its next poll cycle regardless.
+            let scheduledGeneration = windowGeneration
             DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
-                guard let self = self else { return }
+                guard let self = self, self.windowGeneration == scheduledGeneration else { return }
                 if self.terminateOnComplete {
                     NSApp.terminate(nil)
                 } else {
@@ -315,7 +328,11 @@ final class HelperAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     func windowWillClose(_ notification: Notification) {
+        windowGeneration &+= 1
         locationManager.stopUpdatingLocation()
+        locationManager.delegate = nil
+        bluetoothManager?.delegate = nil
+        bluetoothManager = nil
         window = nil
         if !terminateOnComplete {
             NSApp.setActivationPolicy(.accessory)

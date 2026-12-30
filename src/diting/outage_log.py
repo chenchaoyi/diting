@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -190,6 +191,8 @@ class OutageTracker:
         self._first_loss_ts: dict[str, datetime] = {}
         self._active: dict[str, _ActiveOutage] = {}
         self._history: list[OutageRecord] = []
+        self._cached_recent_count: int = 0
+        self._cached_recent_mono: float = 0.0
 
     @property
     def active_targets(self) -> tuple[str, ...]:
@@ -223,9 +226,28 @@ class OutageTracker:
             target_ip=act.target_ip,
         )
         self._history.append(rec)
+        if len(self._history) > MAX_OUTAGE_RECORDS:
+            del self._history[:-MAX_OUTAGE_RECORDS]
+        self._cached_recent_mono = 0.0
         if self._store is not None:
             self._store.append(rec)
         return rec
+
+    def recent_count(self, *, days: float = 7.0) -> int:
+        """Return recent outage count backed by persistent :class:`OutageStore`
+        (cached for 15s so 5s daemon status snapshots stay lightweight)."""
+        if self._store is None:
+            return len(self._history)
+        now_mono = time.monotonic()
+        if (
+            self._cached_recent_mono > 0.0
+            and (now_mono - self._cached_recent_mono) < 15.0
+        ):
+            return self._cached_recent_count
+        count = len(self._store.read_recent(days=days))
+        self._cached_recent_count = count
+        self._cached_recent_mono = now_mono
+        return count
 
     def observe_sample(
         self,
@@ -280,6 +302,13 @@ class OutageTracker:
     ) -> OutageRecord | None:
         """Feed a Wi-Fi ``associated`` / ``disassociated`` transition."""
         if state == "disassociated":
+            # Clear in-flight router/wan loss streaks so a multi-hour Wi-Fi
+            # disconnect or sleep is recorded once as a `wifi` disassociation
+            # rather than triple-counted across router + wan on reconnect.
+            for sub in ("router", "wan"):
+                self._active.pop(sub, None)
+                self._consec_losses.pop(sub, None)
+                self._first_loss_ts.pop(sub, None)
             if "wifi" not in self._active:
                 self._active["wifi"] = _ActiveOutage(
                     started_at=ts,
@@ -300,10 +329,53 @@ def summarize_outages(
     records: list[OutageRecord],
     *,
     days: float = 7.0,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Compute machine-readable uptime/outage summary over ``days``."""
+    """Compute machine-readable uptime/outage summary over ``days``.
+
+    Total downtime merges overlapping ``[started_at, ended_at]`` intervals
+    (clamped to the ``days`` window when ``now`` or record timestamps resolve)
+    so simultaneous ``wifi`` + ``router`` + ``wan`` failures never double- or
+    triple-count elapsed wall-clock downtime.
+    """
     window_s = max(1.0, float(days) * 86400.0)
-    total_down_s = sum(max(0.0, r.duration_s) for r in records)
+    ref_utc = (now.astimezone(timezone.utc) if now is not None else None)
+    cutoff_utc = (
+        ref_utc - timedelta(seconds=window_s)
+        if ref_utc is not None
+        else None
+    )
+    intervals: list[tuple[float, float]] = []
+    fallback_down_s = 0.0
+    for r in records:
+        try:
+            s_dt = datetime.fromisoformat(r.started_at).astimezone(timezone.utc)
+            e_dt = datetime.fromisoformat(r.ended_at).astimezone(timezone.utc)
+            if cutoff_utc is not None and s_dt < cutoff_utc:
+                s_dt = cutoff_utc
+            if ref_utc is not None and e_dt > ref_utc:
+                e_dt = ref_utc
+            s_epoch = s_dt.timestamp()
+            e_epoch = e_dt.timestamp()
+            if e_epoch > s_epoch:
+                intervals.append((s_epoch, e_epoch))
+        except (ValueError, OSError, OverflowError):
+            fallback_down_s += max(0.0, r.duration_s)
+
+    merged_s = 0.0
+    if intervals:
+        intervals.sort(key=lambda pair: pair[0])
+        cur_s, cur_e = intervals[0]
+        for nxt_s, nxt_e in intervals[1:]:
+            if nxt_s <= cur_e:
+                if nxt_e > cur_e:
+                    cur_e = nxt_e
+            else:
+                merged_s += cur_e - cur_s
+                cur_s, cur_e = nxt_s, nxt_e
+        merged_s += cur_e - cur_s
+
+    total_down_s = min(window_s, merged_s + fallback_down_s)
     uptime_pct = max(0.0, min(100.0, (1.0 - (total_down_s / window_s)) * 100.0))
     return {
         "days": days,

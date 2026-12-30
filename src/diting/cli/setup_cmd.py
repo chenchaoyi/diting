@@ -534,9 +534,10 @@ def _ensure_helper_ready() -> str | None:
         bundle_tag = "zh-Hans" if i18n.get_lang() == i18n.ZH else "en"
         open_argv = [
             "/usr/bin/open",
+            "-n",
             "--env", f"DITING_LANG={i18n.get_lang()}",
             bundle,
-            "--args", "-AppleLanguages", f"({bundle_tag})",
+            "--args", "-AppleLanguages", f"({bundle_tag})", "--setup",
         ]
         proc = subprocess.Popen(
             open_argv,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 
 from ..i18n import t
@@ -32,9 +33,12 @@ def _run_outages(args: list[str]) -> None:
             days = float(days_raw)
         except ValueError:
             days = -1.0
-        if days <= 0:
+        if not math.isfinite(days) or days <= 0 or days > 36500:
             _registry._emit_cli_error(
-                t("diting outages: --days must be > 0, got {val!r}", val=days_raw),
+                t(
+                    "diting outages: --days must be a finite number in (0, 36500], got {val!r}",
+                    val=days_raw,
+                ),
                 json_mode=json_mode,
                 code=2,
             )
@@ -70,7 +74,9 @@ def _run_outages(args: list[str]) -> None:
         return
     for r in records:
         ssid_part = f" · {r.ssid}" if r.ssid else ""
+        target_label = t(r.target)
+        cause_label = t(r.cause)
         print(
-            f"  {r.started_at}  {r.target:<6}  {r.duration_s:>6.1f}s  "
-            f"{r.cause:<13}  {r.peak_loss_pct:.0f}%{ssid_part}"
+            f"  {r.started_at}  {target_label:<6}  {r.duration_s:>6.1f}s  "
+            f"{cause_label:<13}  {r.peak_loss_pct:.0f}%{ssid_part}"
         )

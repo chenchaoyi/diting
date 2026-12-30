@@ -25,9 +25,11 @@ import threading
 from datetime import datetime
 from typing import Any, Callable, Protocol
 
-from .protocol.messages import FEEDBACK_COMMANDS
+from .protocol.messages import CONTROL_COMMANDS, FEEDBACK_COMMANDS
 
 log = logging.getLogger(__name__)
+
+_DISPATCHABLE_COMMANDS = FEEDBACK_COMMANDS | CONTROL_COMMANDS
 
 # The desktop stops an unattended session after this long without a
 # keepalive/stop; the phone beats well inside it.
@@ -142,18 +144,35 @@ class CameraSessionDriver:
 
     def tick(self) -> None:
         """One driver step: apply pending commands and honour the liveness
-        timeout. Frame forwarding happens on the pump thread, not here."""
+        timeout. Frame forwarding happens on the pump thread, not here.
+
+        Feedback and v4 control callbacks execute AFTER releasing ``self._lock``
+        so slow probes (``lan.port_scan``, ``checkup.run``) never stall live
+        camera frame pumping or ``camera.stop``.
+        """
         now = self._now()
         cmds = self._sink.drain_commands()
+        pending_callbacks: list[dict[str, Any]] = []
         with self._lock:
             for cmd in cmds:
-                self._handle(cmd, now)
+                if self._handle_locked(cmd, now):
+                    pending_callbacks.append(cmd)
             if (
                 self._active
                 and self._last_seen is not None
                 and (now - self._last_seen).total_seconds() > self._liveness_timeout
             ):
                 self._stop("liveness timeout")
+        if pending_callbacks and self._on_command is not None:
+            for cmd in pending_callbacks:
+                try:
+                    self._on_command(cmd)
+                except Exception:  # noqa: BLE001 — command handler failure must not break poll loop
+                    log.warning(
+                        "companion command handler failed for %s",
+                        cmd.get("cmd"),
+                        exc_info=True,
+                    )
 
     def stop(self, reason: str = "shutdown") -> None:
         """Idempotently stop any active camera session and reap its pump."""
@@ -188,6 +207,20 @@ class CameraSessionDriver:
             log.warning("remote-camera: failed to emit audit event", exc_info=True)
 
     def _handle(self, cmd: dict[str, Any], now: datetime) -> None:
+        dispatch = False
+        with self._lock:
+            dispatch = self._handle_locked(cmd, now)
+        if dispatch and self._on_command is not None:
+            try:
+                self._on_command(cmd)
+            except Exception:  # noqa: BLE001 — command handler failure must not break poll loop
+                log.warning(
+                    "companion command handler failed for %s",
+                    cmd.get("cmd"),
+                    exc_info=True,
+                )
+
+    def _handle_locked(self, cmd: dict[str, Any], now: datetime) -> bool:
         # Evict expired command IDs so long-running daemons stay bounded.
         if self._seen_ids:
             expired = [cid for cid, seen_exp in self._seen_ids.items() if seen_exp < now]
@@ -196,21 +229,16 @@ class CameraSessionDriver:
         cmd_id = cmd.get("cmd_id")
         name = cmd.get("cmd")
         if not isinstance(cmd_id, str) or cmd_id in self._seen_ids:
-            return  # malformed / replayed — ignore
+            return False  # malformed / replayed — ignore
         exp = _parse_exp(cmd.get("exp"))
         if exp is None or exp < now:
-            return  # stale / unparseable — ignore
+            return False  # stale / unparseable — ignore
         self._seen_ids[cmd_id] = exp
-        if name in FEEDBACK_COMMANDS:
-            if self._on_command is not None:
-                try:
-                    self._on_command(cmd)
-                except Exception:  # noqa: BLE001 — feedback failure must not break poll loop
-                    log.warning("companion feedback handler failed for %s", name, exc_info=True)
-            return
+        if name in _DISPATCHABLE_COMMANDS:
+            return True
         if name == "camera.start":
             if self._camera_allowed is not None and not self._camera_allowed():
-                return
+                return False
             start_args = _clamp_start_args(cmd.get("args"))
             pump_alive = self._pump is not None and self._pump.is_alive()
             if self._active and pump_alive and start_args == self._active_args:
@@ -227,6 +255,7 @@ class CameraSessionDriver:
         elif name == "camera.stop":
             if self._active:
                 self._stop("stop command")
+        return False
 
     def _start(self, now: datetime, start_args: dict[str, Any]) -> None:
         if start_args and _accepts_kwargs(self._open_stream):

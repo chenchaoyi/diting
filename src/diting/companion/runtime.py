@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -308,7 +309,71 @@ def build_desktop_status_payload(
         payload["daemon_active"] = bool(daemon_active)
     if recent_outages is not None:
         payload["recent_outages"] = max(0, int(recent_outages))
+    from .protocol.events_schema import validate_event
+
+    validate_event(payload)
     return payload
+
+
+class DesktopStatusThrottle:
+    """Emit ``desktop_status`` immediately on structural changes, and at most
+    every ``steady_interval_s`` (default 300s) when steady."""
+
+    def __init__(
+        self,
+        *,
+        steady_interval_s: float = 300.0,
+        min_change_gap_s: float = 5.0,
+        ble_delta_threshold: int = 5,
+        monotonic=time.monotonic,
+    ) -> None:
+        self._steady_interval = float(steady_interval_s)
+        self._min_change_gap = float(min_change_gap_s)
+        self._ble_delta_threshold = max(1, int(ble_delta_threshold))
+        self._monotonic = monotonic
+        self._last_sent_at: float | None = None
+        self._last_sig: tuple[Any, ...] | None = None
+        self._last_ble_count: int = 0
+
+    def reset(self) -> None:
+        self._last_sent_at = None
+        self._last_sig = None
+
+    def should_emit(self, payload: dict[str, Any]) -> bool:
+        now = self._monotonic()
+        sig = (
+            payload.get("online"),
+            payload.get("link_state"),
+            payload.get("scene"),
+            payload.get("ssid"),
+            payload.get("bssid"),
+            payload.get("camera_enabled"),
+            payload.get("lan_count"),
+            payload.get("daemon_active"),
+            payload.get("recent_outages"),
+        )
+        ble_count = int(payload.get("ble_count") or 0)
+        if self._last_sent_at is None or self._last_sig is None:
+            self._last_sent_at = now
+            self._last_sig = sig
+            self._last_ble_count = ble_count
+            return True
+        elapsed = now - self._last_sent_at
+        critical_changed = sig[:6] != self._last_sig[:6]
+        other_changed = (
+            sig != self._last_sig
+            or abs(ble_count - self._last_ble_count) >= self._ble_delta_threshold
+        )
+        if (
+            critical_changed
+            or (other_changed and elapsed >= self._min_change_gap)
+            or elapsed >= self._steady_interval
+        ):
+            self._last_sent_at = now
+            self._last_sig = sig
+            self._last_ble_count = ble_count
+            return True
+        return False
 
 
 def build_command_ack_payload(
@@ -335,6 +400,9 @@ def build_command_ack_payload(
         payload["message"] = str(message)
     if isinstance(detail, dict):
         payload["detail"] = detail
+    from .protocol.events_schema import validate_event
+
+    validate_event(payload)
     return payload
 
 
@@ -373,7 +441,160 @@ def build_checkup_result_payload(
         ]
     if cmd_id:
         payload["cmd_id"] = str(cmd_id)
+    from .protocol.events_schema import validate_event
+
+    validate_event(payload)
     return payload
+
+
+def run_remote_checkup_sync(
+    cmd_id: str,
+    *,
+    ssid: str | None = None,
+    scene: str | None = None,
+    lan_hosts: list[Any] | None = None,
+    wifi_aps: list[Any] | None = None,
+    ble_devices: list[Any] | None = None,
+) -> dict[str, Any]:
+    """Execute a bounded room & router security checkup on a worker thread and
+    return a schema-validated ``checkup_result`` payload."""
+    from ..camera_checkup import run_room_checkup
+
+    report = asyncio.run(
+        run_room_checkup(
+            include_wifi=True,
+            include_ports=True,
+            include_ble=True,
+            include_gateway=True,
+            lan_duration_s=4.0,
+            ble_duration_s=2.5,
+            lan_hosts=lan_hosts if lan_hosts else None,
+            wifi_aps=wifi_aps if wifi_aps else None,
+            ble_devices=ble_devices if ble_devices else None,
+        )
+    )
+    gw = report.gateway_audit
+    gw_findings = bool(gw is not None and gw.verdict == "findings")
+    gw_detail = "gateway audit unavailable"
+    if gw is not None:
+        if gw.verdict == "clear":
+            gw_detail = "no risky gateway ports, UPnP port forwards, or DNS hijack"
+        elif gw.verdict == "findings":
+            parts: list[str] = []
+            if gw.risky_open_ports:
+                parts.append(f"ports {','.join(str(p) for p in gw.risky_open_ports)}")
+            if gw.upnp_mappings:
+                parts.append(f"{len(gw.upnp_mappings)} UPnP rule(s)")
+            if gw.dns_hijacked:
+                parts.append("DNS NXDOMAIN redirect")
+            gw_detail = "; ".join(parts) or "gateway findings detected"
+
+    checks = [
+        {
+            "id": "lan_cameras",
+            "label": "LAN surveillance check",
+            "status": "warn" if report.lan_findings else ("ok" if report.ports_probed else "info"),
+            "detail": f"{len(report.lan_findings)} camera finding(s) across {report.lan_hosts_scanned} LAN host(s)",
+        },
+        {
+            "id": "wifi_spycams",
+            "label": "Wi-Fi direct-AP check",
+            "status": "warn" if report.wifi_findings else ("ok" if report.wifi_probed else "info"),
+            "detail": f"{len(report.wifi_findings)} suspicious AP(s) across {report.wifi_aps_scanned} BSSID(s)",
+        },
+        {
+            "id": "ble_trackers",
+            "label": "BLE tracker & camera check",
+            "status": "warn" if report.ble_findings else ("ok" if report.ble_probed else "info"),
+            "detail": f"{len(report.ble_findings)} BLE finding(s) across {report.ble_devices_scanned} device(s)",
+        },
+        {
+            "id": "gateway_audit",
+            "label": "Router & DNS security audit",
+            "status": "warn" if gw_findings else ("ok" if (gw is not None and gw.verdict == "clear") else "info"),
+            "detail": gw_detail,
+        },
+    ]
+
+    findings: list[dict[str, Any]] = []
+    penalty = 0
+    for lf in report.lan_findings:
+        penalty += 25 if lf.confidence == "high" else 12
+        findings.append({
+            "kind": "lan",
+            "target": lf.label or lf.vendor or lf.ip,
+            "ip": lf.ip,
+            "confidence": lf.confidence,
+            "reasons": list(lf.reasons),
+        })
+    for wf in report.wifi_findings:
+        penalty += 25 if wf.confidence == "high" else 12
+        findings.append({
+            "kind": "wifi",
+            "target": wf.ssid or wf.bssid or "(hidden SSID)",
+            "confidence": wf.confidence,
+            "reasons": list(wf.reasons),
+        })
+    for bf in report.ble_findings:
+        penalty += 20 if bf.confidence == "high" else 10
+        findings.append({
+            "kind": "ble",
+            "target": bf.label or bf.vendor or bf.identifier,
+            "confidence": bf.confidence,
+            "reasons": list(bf.reasons),
+        })
+    if gw_findings and gw is not None:
+        penalty += 15 * (
+            (1 if gw.risky_open_ports else 0)
+            + (1 if gw.upnp_mappings else 0)
+            + (1 if gw.dns_hijacked else 0)
+        )
+
+    score = max(0, min(100, 100 - penalty))
+    ok = report.verdict == "clear"
+    total_findings = len(findings) + (1 if gw_findings else 0)
+    summary = (
+        f"All clear across {report.lan_hosts_scanned} LAN host(s), "
+        f"{report.wifi_aps_scanned} AP(s), and {report.ble_devices_scanned} BLE device(s)."
+        if ok and report.verdict != "unavailable"
+        else (
+            f"{total_findings} finding(s) detected during remote checkup."
+            if total_findings > 0
+            else "Checkup sensors unavailable on desktop."
+        )
+    )
+    return build_checkup_result_payload(
+        ok=ok,
+        score=score,
+        checks=checks,
+        ssid=ssid,
+        scene=scene,
+        summary=summary,
+        camera_findings=findings,
+        cmd_id=cmd_id,
+    )
+
+
+def _nudge_flush(sink: Any) -> None:
+    if sink is None:
+        return
+    flush = getattr(sink, "flush", None)
+    if not callable(flush):
+        return
+    try:
+        flush(16, deadline_s=2.0)
+    except TypeError:
+        try:
+            flush(16)
+        except TypeError:
+            try:
+                flush()
+            except Exception:
+                pass
+        except Exception:
+            pass
+    except Exception:
+        pass
 
 
 def _emit_ack(
@@ -398,6 +619,7 @@ def _emit_ack(
         offer_silent = getattr(sink, "offer_silent", None)
         if callable(offer_silent):
             offer_silent(ack)
+        _nudge_flush(sink)
     return ack
 
 
@@ -408,6 +630,7 @@ def apply_control_command(
     sink: Any = None,
     active_subnet_provider: Any = None,
     on_lan_refresh: Any = None,
+    on_lan_dirty: Any = None,
     on_checkup_run: Any = None,
     wol_sender: Any = None,
     port_scanner: Any = None,
@@ -422,8 +645,56 @@ def apply_control_command(
     cmd_id = str(cmd.get("cmd_id") or "unknown")
     args = cmd.get("args") if isinstance(cmd.get("args"), dict) else {}
 
+    try:
+        return _apply_control_command_inner(
+            cmd,
+            name=name,
+            cmd_id=cmd_id,
+            args=args,
+            familiarity=familiarity,
+            sink=sink,
+            active_subnet_provider=active_subnet_provider,
+            on_lan_refresh=on_lan_refresh,
+            on_lan_dirty=on_lan_dirty,
+            on_checkup_run=on_checkup_run,
+            wol_sender=wol_sender,
+            port_scanner=port_scanner,
+            now=now,
+        )
+    except Exception as exc:  # noqa: BLE001 — always return a structured fail-closed ack
+        return _emit_ack(
+            sink,
+            cmd_id=cmd_id,
+            cmd=name,
+            ok=False,
+            message=str(exc),
+            now=now,
+        )
+
+
+def _apply_control_command_inner(
+    cmd: dict[str, Any],
+    *,
+    name: str,
+    cmd_id: str,
+    args: dict[str, Any],
+    familiarity: Any,
+    sink: Any,
+    active_subnet_provider: Any,
+    on_lan_refresh: Any,
+    on_lan_dirty: Any,
+    on_checkup_run: Any,
+    wol_sender: Any,
+    port_scanner: Any,
+    now=None,
+) -> dict[str, Any]:
     if name in ("familiarity.trust", "alert.mute"):
         changed = apply_feedback_command(cmd, familiarity=familiarity, now=now)
+        if changed and name == "familiarity.trust" and callable(on_lan_dirty):
+            try:
+                on_lan_dirty()
+            except Exception:
+                pass
         return _emit_ack(
             sink,
             cmd_id=cmd_id,
@@ -463,6 +734,11 @@ def apply_control_command(
                     message=str(exc), now=now,
                 )
         familiarity.flush(now)
+        if callable(on_lan_dirty):
+            try:
+                on_lan_dirty()
+            except Exception:
+                pass
         return _emit_ack(
             sink, cmd_id=cmd_id, cmd=name, ok=True,
             message="device metadata updated",
@@ -561,10 +837,14 @@ def apply_control_command(
         if callable(on_checkup_run):
             try:
                 result = on_checkup_run(cmd_id)
-                if isinstance(result, dict) and sink is not None:
-                    offer_silent = getattr(sink, "offer_silent", None)
-                    if callable(offer_silent):
-                        offer_silent(result)
+                if isinstance(result, dict):
+                    from .protocol.events_schema import validate_event
+
+                    validate_event(result)
+                    if sink is not None:
+                        offer_silent = getattr(sink, "offer_silent", None)
+                        if callable(offer_silent):
+                            offer_silent(result)
             except Exception as exc:
                 return _emit_ack(
                     sink, cmd_id=cmd_id, cmd=name, ok=False,
@@ -591,6 +871,7 @@ def make_feedback_handler(
     sink: Any = None,
     active_subnet_provider: Any = None,
     on_lan_refresh: Any = None,
+    on_lan_dirty: Any = None,
     on_checkup_run: Any = None,
 ):
     """Build an ``on_command`` callback that applies feedback & v4 remote
@@ -599,6 +880,7 @@ def make_feedback_handler(
         familiarity is None
         and sink is None
         and on_lan_refresh is None
+        and on_lan_dirty is None
         and on_checkup_run is None
     ):
         return None
@@ -610,6 +892,7 @@ def make_feedback_handler(
             sink=sink,
             active_subnet_provider=active_subnet_provider,
             on_lan_refresh=on_lan_refresh,
+            on_lan_dirty=on_lan_dirty,
             on_checkup_run=on_checkup_run,
         )
 

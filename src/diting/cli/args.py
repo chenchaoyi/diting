@@ -231,11 +231,12 @@ def _resolve_scene_at_startup(
     except Exception:
         # CoreWLAN unavailable (rare on a Mac) — fall to default.
         return scene_name, source, None
-    if connection is None or not connection.ssid:
+    if connection is None:
         # Step 5: no connection → home (default), no banner.
         return scene_name, source, None
 
-    # Step 3: scenes.yaml lookup.
+    # Step 3: scenes.yaml lookup (gateway_mac still matches even when macOS
+    # Location Services redacts connection.ssid to None).
     from .. import scenes_config
     registry = scenes_config.load_scenes_registry()
     gateway_mac = _gateway_mac_for_router_ip(
@@ -253,7 +254,8 @@ def _resolve_scene_at_startup(
         )
         return hit.scene, _scene_mod.SOURCE_YAML, banner
 
-    # Step 4: heuristic.
+    # Step 4: heuristic (WPA2/WPA3 Enterprise auth and BSSID count remain
+    # available on Connection even when SSID is TCC-redacted).
     bssid_count = 0
     try:
         # get_scan_results returns the most recent scan from the
@@ -265,6 +267,10 @@ def _resolve_scene_at_startup(
     inferred, reason = _scene_mod.classify_environment(
         connection.security, bssid_count, connection.ssid,
     )
+    if not connection.ssid and inferred == _scene_mod.HOME:
+        # Under TCC SSID redaction without positive enterprise/dense-AP
+        # signals, fall cleanly to default `home` without a misleading banner.
+        return scene_name, source, None
     banner = t(
         "auto-detected scene: {scene} ({reason})",
         scene=t(inferred), reason=reason,

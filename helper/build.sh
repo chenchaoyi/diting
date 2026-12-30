@@ -13,6 +13,12 @@ cd "$(dirname "$0")"
 
 readonly BUNDLE="diting.app"
 readonly BIN_NAME="diting-app"
+readonly PLIST_HASH_FILE=".build/info_plist.sha256"
+readonly CUR_PLIST_HASH="$(shasum -a 256 Info.plist | awk '{print $1}')"
+OLD_PLIST_HASH=""
+if [ -f "$PLIST_HASH_FILE" ]; then
+    OLD_PLIST_HASH="$(cat "$PLIST_HASH_FILE" 2>/dev/null || true)"
+fi
 
 echo "==> swift build -c release"
 # DITING_HELPER_UNIVERSAL=1 builds a universal2 binary (arm64 +
@@ -22,8 +28,9 @@ echo "==> swift build -c release"
 if [ "${DITING_HELPER_UNIVERSAL:-}" = "1" ]; then
     readonly BIN_PATH=".build/apple/Products/Release/$BIN_NAME"
     # SwiftPM does not track `-sectcreate __TEXT __info_plist Info.plist`;
-    # remove the linked binary when Info.plist is newer so it always relinks.
-    if [ -f "$BIN_PATH" ] && [ Info.plist -nt "$BIN_PATH" ]; then
+    # remove the linked binary when Info.plist changed or is newer so it
+    # always relinks (even across GitHub Actions cache restores).
+    if [ -f "$BIN_PATH" ] && { [ Info.plist -nt "$BIN_PATH" ] || [ "$CUR_PLIST_HASH" != "$OLD_PLIST_HASH" ]; }; then
         rm -f "$BIN_PATH" \
             ".build/arm64-apple-macosx/release/$BIN_NAME" \
             ".build/x86_64-apple-macosx/release/$BIN_NAME"
@@ -32,13 +39,15 @@ if [ "${DITING_HELPER_UNIVERSAL:-}" = "1" ]; then
     swift build -c release --arch arm64 --arch x86_64 --product "$BIN_NAME"
 else
     readonly BIN_PATH=".build/release/$BIN_NAME"
-    if [ -f "$BIN_PATH" ] && [ Info.plist -nt "$BIN_PATH" ]; then
+    if [ -f "$BIN_PATH" ] && { [ Info.plist -nt "$BIN_PATH" ] || [ "$CUR_PLIST_HASH" != "$OLD_PLIST_HASH" ]; }; then
         rm -f "$BIN_PATH" \
             ".build/arm64-apple-macosx/release/$BIN_NAME" \
             ".build/x86_64-apple-macosx/release/$BIN_NAME"
     fi
     swift build -c release --product "$BIN_NAME"
 fi
+mkdir -p .build
+printf '%s\n' "$CUR_PLIST_HASH" > "$PLIST_HASH_FILE"
 if [ ! -f "$BIN_PATH" ]; then
     echo "build failed: $BIN_PATH does not exist" >&2
     exit 1

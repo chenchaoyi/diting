@@ -28,7 +28,8 @@ def _mute_companion_in_tests(tmp_path_factory: pytest.TempPathFactory):
     # 24x7 `diting daemon` never sees the host lockfile or pollutes host logs.
     isolated_state = tmp_path_factory.mktemp("diting-test-state")
     os.environ["DITING_STATE_DIR"] = str(isolated_state)
-    os.environ["DITING_OUTAGES_FILE"] = str(isolated_state / "test-outages.jsonl")
+    os.environ["DITING_OUTAGE_LOG"] = str(isolated_state / "test-outages.jsonl")
+    os.environ["DITING_FAMILIARITY_STORE"] = str(isolated_state / "test-familiarity.json")
     yield
 
 
