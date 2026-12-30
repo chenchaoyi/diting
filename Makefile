@@ -1,7 +1,7 @@
 # diting dev tasks. Plain GNU make; no Python build steps live here
 # (uv handles those). `make check` runs the full local CI gate.
 
-.PHONY: help lint test test-all relay-test design-check test-system check preview preview-en preview-zh preview-ble preview-ble-en preview-ble-zh preview-events preview-events-en preview-events-zh helper monitor snapshot update-vendors
+.PHONY: help lint test test-all relay-test design-check test-system check sync-mobile sync-mobile-check preview preview-en preview-zh preview-ble preview-ble-en preview-ble-zh preview-events preview-events-en preview-events-zh helper monitor snapshot update-vendors
 
 help:  ## Show this help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -26,6 +26,12 @@ test-system: test-all  ## Pytest + the TUI scenario regression (scripts/tui_snap
 	uv run python scripts/tui_snapshot.py --mode regression --out-dir snapshot-output --check
 
 check: lint design-check relay-test test-system  ## Run the full local CI gate
+
+sync-mobile:  ## Regenerate & sync companion-protocol + shared BLE/OUI assets to ../diting-mobile and run Dart conformance tests
+	uv run python scripts/sync_protocol.py
+
+sync-mobile-check:  ## Read-only drift check between wifiscope protocol/assets and ../diting-mobile
+	uv run python scripts/sync_protocol.py --check
 
 preview: preview-en preview-zh preview-ble-en preview-ble-zh preview-events-en preview-events-zh  ## Regenerate ALL preview SVGs (Wi-Fi + BLE + Events modal, EN + ZH)
 

@@ -1,8 +1,9 @@
 # diting Workflow
 
 How a change to diting gets from idea to merged. Short version:
-new branch → propose change → implement → self-test → CI → review →
-archive. Skip any step and the PR doesn't get merged.
+new branch → propose change (with `## Surfaces`) → implement + tests +
+regression guards → `make check` → archive in the same PR → CI → squash-merge.
+Skip any step and the PR doesn't get merged.
 
 > **EN ↔ ZH parity**: this guide has a Chinese translation at
 > [`docs/zh/workflow.md`](zh/workflow.md). Any edit to one MUST land
@@ -29,99 +30,58 @@ Hot fixes to a broken `main` use `fix/`, not direct push. The
 shorter the branch's life, the better — long-lived feature branches
 mean painful rebases.
 
-## Per-change spec workflow (OpenSpec)
+## Per-change spec workflow (OpenSpec 2.x)
 
-Every behaviour-affecting branch carries an OpenSpec change. The
-process is wired up to:
-
-- `openspec` CLI (npm `@fission-ai/openspec`, install once via
-  `npm install -g @fission-ai/openspec`)
-- Claude Code slash commands `/opsx:propose`, `/opsx:apply`,
-  `/opsx:sync`, `/opsx:archive`, `/opsx:explore` under
-  `.claude/commands/opsx/`
-
-You can run the workflow either via the CLI directly, via the slash
-commands inside Claude Code, or by hand-authoring the markdown files
-(the format is plain enough that the tooling is convenience, not
-required).
+Every behaviour-affecting branch carries an OpenSpec change validated
+against pinned `@fission-ai/openspec@2.2.0` (`python3 scripts/openspec_check.py`).
+Cross-harness skills live under `.agents/skills/openspec*` and
+`.claude/skills/openspec*`.
 
 ### 1. Propose
 
-Easiest path inside Claude Code:
-
-```
-/opsx:propose <kebab-name-or-description>
-```
-
-This scaffolds `openspec/changes/<name>/` with `.openspec.yaml` plus
-`proposal.md` / `design.md` / `tasks.md` / `specs/<capability>/spec.md`.
-
-CLI alternative:
+Use the `openspec-propose` skill or run:
 
 ```bash
-openspec new change <kebab-name>
-# then write the four files manually
+npx --yes @fission-ai/openspec@2.2.0 new change <kebab-name>
 ```
 
 Each change has four files:
 
 | File | Content |
 |---|---|
-| `proposal.md` | **Why** + **What Changes** + **Capabilities** (New / Modified / Removed) + **Impact** (affected files, deps) |
+| `proposal.md` | **Why** + **What Changes** + **`## Surfaces`** (explicit status for `CLI`, `TUI`, `Daemon`, `Menu Bar`, `Relay`, `Mobile` — enforced by `./scripts/check-design.sh`) + **Impact** |
 | `design.md` | Decisions, rejected alternatives, risks |
-| `tasks.md` | Implementation checklist (PR commits tick boxes) |
+| `tasks.md` | Implementation checklist (never include PR/CI/merge/manual-QA checkboxes) |
 | `specs/<capability>/spec.md` | Spec **delta** — `### ADDED Requirement: ...`, `### MODIFIED Requirement: ...`, `### REMOVED Requirement: ...` |
 
-If the change touches multiple capabilities, add one folder per
-capability under `specs/`.
+### 2. Implement & verify
 
-If the change is documentation-only (writing a spec for behaviour
-that already exists in code), name the change `document-<capability>`
-and cite source files in `proposal.md`.
+Tick `tasks.md` items as implementation lands. Update `tests/TESTING.md`
+and `docs/zh/TESTING.md` before writing tests, run mutation sanity on
+new guards, and run `make check` locally before pushing. If the change
+touches `src/diting/companion/protocol/` or shared BLE/OUI tables, run
+`make sync-mobile` to sync `../diting-mobile` and run Dart conformance tests.
 
-### 2. Implement
+### 3. Archive (in the same PR)
 
-Tick `tasks.md` items as commits land. Code under `src/`, tests
-under `tests/`. Run `uv run pytest` locally before pushing.
-
-### 3. Merge
-
-PR merges to `main`. Tests must be green; the spec delta must read
-cleanly against the canonical `openspec/specs/` (delta diff is part
-of the PR review).
-
-### 4. Archive
-
-After merge, apply the spec delta into `openspec/specs/<capability>/spec.md`
-and move the change directory.
-
-Easiest path inside Claude Code:
-
-```
-/opsx:archive <change-name>
-```
-
-Or via CLI:
+Once all `tasks.md` items are checked and validated, archive the change
+**inside the same PR** before merge (`./scripts/check-design.sh` blocks
+PRs that leave a fully-checked change unarchived):
 
 ```bash
-openspec archive <change-name>
+npx --yes @fission-ai/openspec@2.2.0 archive <change-name> --yes
 ```
 
-Both:
-- Apply `ADDED Requirement: …` → append (drop the prefix)
-- Apply `MODIFIED Requirement: …` → replace the matching requirement
-- Apply `REMOVED Requirement: …` → remove the matching requirement
-- Move `openspec/changes/<change-name>` → `openspec/changes/archive/<YYYY-MM-DD>-<change-name>/`
+This applies `ADDED` / `MODIFIED` / `REMOVED` deltas into canonical
+`openspec/specs/<capability>/spec.md` and moves the change directory to
+`openspec/changes/archive/<YYYY-MM-DD>-<change-name>/`.
 
-The canonical specs become the new source of truth; the archive
-holds the historical reasoning. A change directory never lives in
-both places at once.
+### 4. PR, CI & Merge
 
-To validate before archiving:
-
-```bash
-openspec validate <change-name> --strict
-```
+Open the PR with `gh pr create --body-file <path>`, fill out `## Surfaces`,
+`## Regression Guard & Class-Wide Sweep` (for bugfixes), and `## Acceptance`.
+Once all required CI checks pass, squash-merge (`gh pr merge --squash --delete-branch`)
+and fast-forward local `main`.
 
 ## Capability vs change
 
@@ -148,6 +108,25 @@ The `live_*` snapshot scenarios (`--mode explore`) are real-Mac only
 and not part of CI.
 
 ### Test design discipline
+
+### Bug-to-Guard & Class-Wide Sweep (required on every bug fix)
+
+Fixing a single symptom is not done. Whenever an existing defect is
+found during iteration, audit, or live testing:
+
+1. **Targeted regression guard + mutation sanity**: Write a minimal test
+   that reproduces the bug and deliberately break the fix once to verify
+   the test actually fails on regression.
+2. **Class-wide pattern sweep**: Name the underlying defect pattern (e.g.
+   missing TCC state branch, naive ISO timestamp comparison, unescaped
+   XML attribute, untranslated human CLI error) and grep/audit the
+   codebase — plus sibling surfaces in `diting-mobile` where applicable —
+   for every analogous call site. Fix all matching instances together.
+3. **Parameterized / invariant guard**: Upgrade the test from a one-off
+   example into a parameterized matrix or structural invariant so the
+   entire defect class is permanently blocked.
+4. **Record in the PR**: Fill out `## Regression Guard & Class-Wide Sweep`
+   in the PR body; release test reports aggregate these guards.
 
 `tests/TESTING.md` is the **canonical test plan** — every automated
 test corresponds to a row in that document. When you touch a test

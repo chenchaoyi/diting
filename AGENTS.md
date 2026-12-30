@@ -39,10 +39,12 @@ This repo runs on **OpenSpec-style SDD** (pinned `@fission-ai/openspec@2.2.0`).
 Behaviour-affecting changes carry a proposal under `openspec/changes/<id>/`
 and are archived **in the same PR** once implementation is complete.
 
+- Architecture & 6-surface blueprint: `docs/architecture.md` (中文：`docs/zh/architecture.md`)
 - OpenSpec config & rules: `openspec/config.yaml` and `openspec/AGENTS.md`
 - Capability index: `openspec/README.md`
 - Contributor guide: `DEVELOPMENT.md` (中文：`docs/zh/DEVELOPMENT.md`)
 - SDD detail: `docs/workflow.md` (中文：`docs/zh/workflow.md`)
+- Release & test report guide: `docs/RELEASE.md` (中文：`docs/zh/RELEASE.md`)
 - Canonical test plan: `tests/TESTING.md` (中文：`docs/zh/TESTING.md`)
 - Security & secrets: `SECURITY.md`
 - Common pitfalls: `docs/TROUBLESHOOTING.md`
@@ -52,12 +54,15 @@ and are archived **in the same PR** once implementation is complete.
 1. **New branch only.** Cut from latest `main` with `feature/`, `fix/`,
    `refactor/`, or `chore/` prefix. Never commit or push directly to `main`
    (enable local guard once per clone: `git config core.hooksPath .githooks`).
-2. **OpenSpec change + same-PR archive.** Behaviour-affecting work starts with
-   `openspec/changes/<id>/` (`openspec-propose`), validates via
-   `python3 scripts/openspec_check.py --changes`, and archives **in the same
-   PR** (`openspec archive <id> --yes`) before merge. Never put "open a PR",
-   "wait for CI", "merge", or "real-device manual QA" as `tasks.md` checkboxes;
-   record manual/device acceptance limits under PR `## Acceptance`.
+2. **OpenSpec change + `## Surfaces` + same-PR archive.** Behaviour-affecting
+   work starts with `openspec/changes/<id>/` (`openspec-propose`), includes a
+   `## Surfaces` section covering all six surfaces (`CLI`, `TUI`, `Daemon`,
+   `Menu Bar`, `Relay`, `Mobile`), validates via
+   `python3 scripts/openspec_check.py --changes` and `./scripts/check-design.sh`,
+   and archives **in the same PR** (`openspec archive <id> --yes`) before merge.
+   Never put "open a PR", "wait for CI", "merge", or "real-device manual QA" as
+   `tasks.md` checkboxes; record manual/device acceptance limits under PR
+   `## Acceptance`.
 3. **Run full local gate before push (`make check`).** Covers:
    ```bash
    uv run ruff check src tests scripts
@@ -67,21 +72,39 @@ and are archived **in the same PR** once implementation is complete.
    uv run python scripts/tui_snapshot.py --mode regression --check
    ./scripts/check-design.sh
    ```
-4. **Test-first & mutation sanity.** Update `tests/TESTING.md` and
-   `docs/zh/TESTING.md` before writing tests. Before shipping a new guard or
-   regression test, deliberately break the guarded behaviour once (or verify
-   why it would fail) to ensure the test actually goes red on regressions.
-5. **EN ↔ ZH parity.** Every `i18n.py` EN-key edit MUST update the ZH catalog
+   When touching `src/diting/companion/protocol/` or shared BLE/OUI data tables,
+   also run `make sync-mobile` (or `make sync-mobile-check`).
+4. **Test-first, mutation sanity & class-wide regression guards.**
+   - Update `tests/TESTING.md` and `docs/zh/TESTING.md` before writing tests.
+   - Before shipping a new guard or regression test, deliberately break the
+     guarded behaviour once (or verify why it would fail) to ensure the test
+     actually goes red on regressions.
+   - **Bug-to-Guard + Class-Wide Sweep (`举一反三同类防控`)**: Whenever fixing
+     an existing defect discovered in iteration or live testing, you MUST:
+     (a) add a targeted regression test that reproduces the defect and passes
+     mutation sanity, (b) extract the underlying failure pattern and sweep the
+     codebase (and sibling surfaces) for analogous sites, fixing any matching
+     gaps, and (c) add a parameterized or invariant-level guard test so the
+     whole defect class cannot regress. Document this in the PR under
+     `## Regression Guard & Class-Wide Sweep`.
+5. **Structured Release Test Report.** Every release (Desktop `vX.Y.Z`, Relay
+   deploy, or cross-repo cut) MUST deliver a structured Release Test Report
+   following `docs/RELEASE.md` (中文：`docs/zh/RELEASE.md`), covering:
+   (a) Executive Verdict (`GO / NO-GO`, artifacts, scope, untested boundaries),
+   (b) Changes & Risk Matrix, (c) Test Cases & Class-Wide Regression Guards
+   (mapping discovered bugs to added guards & sweeps), and (d) Reproducible
+   Execution Evidence (commands, exit codes, counts, CI runs, live smoke checks).
+6. **EN ↔ ZH parity.** Every `i18n.py` EN-key edit MUST update the ZH catalog
    (no duplicate keys, no untranslated UI strings). Every `docs/<file>.md`
    edit MUST land with a matching `docs/zh/<file>.md` edit in the same PR
    (except explicitly single-language engineering logs like
    `docs/TROUBLESHOOTING.md` and `docs/design/`).
-6. **README stays current.** User-facing surface changes update both
+7. **README stays current.** User-facing surface changes update both
    `README.md` and `docs/zh/README.md` in the same PR.
-7. **Shell-safe PRs & commits.** Never use `gh pr create --body "$(cat <<'EOF'...)"`
+8. **Shell-safe PRs & commits.** Never use `gh pr create --body "$(cat <<'EOF'...)"`
    with double quotes (backticks execute in subshells). Use `--body-file <path>`
    and `git commit -F <path>` for multi-line markdown.
-8. **Auto-merge on green CI.** Once a PR opened for an authorized task passes all
+9. **Auto-merge on green CI.** Once a PR opened for an authorized task passes all
    required CI checks, squash-merge it immediately (`gh pr merge --squash
    --delete-branch`) and fast-forward local `main` — do not pause to ask for
    merge confirmation on routine PRs. Still pause for maintainer confirmation
