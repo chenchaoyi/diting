@@ -2577,4 +2577,8 @@ _ZH: dict[str, str] = {
     "Unconfirmed Lingering Devices": "驻留未确认设备排行",
     "Weekly Report": "网络周报",
     "w / Esc / q to close": "w / Esc / q 关闭",
+    "Run `brew upgrade --cask diting` to install it.":
+        "运行 `brew upgrade --cask diting` 进行升级。",
+    "updating diting via Homebrew (`brew upgrade --cask diting`) …":
+        "正在通过 Homebrew（`brew upgrade --cask diting`）升级 diting …",
 }

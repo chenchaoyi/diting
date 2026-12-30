@@ -15,8 +15,11 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
 import urllib.request
 
 # Same repo + install URL the README documents. `DITING_REPO` mirrors the
@@ -25,6 +28,10 @@ REPO = os.environ.get("DITING_REPO", "chenchaoyi/diting")
 LATEST_API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 LATEST_PAGE_URL = f"https://github.com/{REPO}/releases/latest"
 INSTALL_SH_URL = f"https://raw.githubusercontent.com/{REPO}/main/install.sh"
+SHORT_INSTALL_URLS: tuple[str, ...] = (
+    "https://ccy.dev/diting/install",
+    "https://ccy.pub/diting/install",
+)
 
 # Mirror proxy ladder — mirrors `install.sh`'s `_MIRROR_PROXY_CHAIN`.
 _MIRROR_PROXIES: tuple[str, ...] = (
@@ -132,15 +139,51 @@ def fetch_latest_tag(*, timeout: float = 10.0) -> str:
 from ._helper import _is_rosetta_on_arm64
 
 
+def is_homebrew_install(executable: str | Path | None = None) -> bool:
+    """True when the running frozen `diting` binary belongs to a Homebrew Cask
+    installation (`.../Caskroom/diting/<version>/...`)."""
+    target = Path(executable) if executable is not None else Path(sys.executable)
+    try:
+        resolved = target.resolve().as_posix()
+    except OSError:
+        resolved = target.as_posix()
+    return "/Caskroom/diting/" in resolved
+
+
+def run_homebrew_upgrade(*, brew_bin: str | None = None) -> int:
+    """Delegate an upgrade to `brew upgrade --cask diting`."""
+    brew = brew_bin or shutil.which("brew")
+    if not brew:
+        for candidate in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew"):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                brew = candidate
+                break
+    if not brew:
+        raise FileNotFoundError("Homebrew (`brew`) not found on PATH")
+    cmd = (
+        ["/usr/bin/arch", "-arm64", brew, "upgrade", "--cask", "diting"]
+        if _is_rosetta_on_arm64()
+        else [brew, "upgrade", "--cask", "diting"]
+    )
+    proc = subprocess.run(cmd)
+    return proc.returncode
+
+
 def run_installer(tag: str, *, lang: str | None = None,
                   timeout: float = 30.0) -> int:
-    """Fetch tag-pinned `install.sh` (with CN mirror fallback) and run it
-    via `bash -s`, pinning `DITING_VERSION` to `tag` so the install resolves
-    to exactly the version we reported (no re-resolution race). Returns the
-    installer's exit code."""
+    """Fetch tag-pinned `install.sh` (with CN mirror + first-party `ccy.dev` /
+    `ccy.pub` short-URL fallbacks) and run it via `bash -s`, pinning
+    `DITING_VERSION` to `tag` so the install resolves to the exact version we
+    reported (no re-resolution race). Returns the installer's exit code."""
     script: bytes | None = None
     last_exc: Exception | None = None
-    for url in _candidate_urls(install_sh_url(tag)):
+    mirror = os.environ.get("DITING_INSTALL_MIRROR", "auto").strip()
+    urls = list(_candidate_urls(install_sh_url(tag), mirror=mirror))
+    if REPO == "chenchaoyi/diting" and mirror != "github":
+        for short_url in SHORT_INSTALL_URLS:
+            if short_url not in urls:
+                urls.append(short_url)
+    for url in urls:
         req = urllib.request.Request(url, headers={"User-Agent": _UA})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310

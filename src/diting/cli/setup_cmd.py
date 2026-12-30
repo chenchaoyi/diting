@@ -163,9 +163,22 @@ def _run_update(args: list[str]) -> None:
         sys.exit(0)
 
     print(t("update available: {current} → {latest}", current=current, latest=latest))
+    brew_managed = _update.is_homebrew_install()
     if check_only:
-        print(t("Run `diting update` (without --check) to install it."))
+        if brew_managed:
+            print(t("Run `brew upgrade --cask diting` to install it."))
+        else:
+            print(t("Run `diting update` (without --check) to install it."))
         sys.exit(0)
+
+    if brew_managed:
+        print(t("updating diting via Homebrew (`brew upgrade --cask diting`) …"))
+        try:
+            rc = _update.run_homebrew_upgrade()
+        except Exception as exc:  # noqa: BLE001
+            print(t("diting update: {msg}", msg=str(exc)), file=sys.stderr)
+            sys.exit(1)
+        sys.exit(rc)
 
     if not getattr(sys, "frozen", False):
         print(t("note: this looks like a source checkout; update installs the "

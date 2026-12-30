@@ -340,15 +340,22 @@ listener, but 天耳 is the ear it listens through.
 ## Quick start
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/chenchaoyi/diting/main/install.sh | bash
+curl -fsSL https://ccy.dev/diting/install | bash
 diting
 ```
 
+Or install via Homebrew (`chenchaoyi/tap` installs both the `diting` CLI and `diting.app` into `/Applications`):
+
+```bash
+brew install --cask chenchaoyi/tap/diting
+```
+
 One command. No Python, no `uv`, no Xcode Command Line Tools on
-your machine — the installer downloads a self-contained binary
+your machine — the curl installer downloads a self-contained binary
 plus the helper bundle and drops them in
-`~/.local/share/diting/` and `~/Library/Application Support/diting/`.
-On first run the helper opens a small status window and walks you
+`~/.local/share/diting/` and `~/Library/Application Support/diting/`
+(or you can use the raw GitHub URL `https://raw.githubusercontent.com/chenchaoyi/diting/main/install.sh`).
+On first run `diting.app` opens a small status window and walks you
 through three macOS permission prompts in order — Location → Bluetooth
 → Notifications — one at a time. Click Allow on each and the TUI
 launches with full SSID, BSSID, and BLE data, plus diting-branded
@@ -363,7 +370,7 @@ notifications when the watchdog detects an anomaly.
 Pin a specific release:
 
 ```bash
-DITING_VERSION=v0.10.0 curl -fsSL https://raw.githubusercontent.com/chenchaoyi/diting/main/install.sh | bash
+DITING_VERSION=v3.0.0 curl -fsSL https://ccy.dev/diting/install | bash
 ```
 
 From inside China? If the direct GitHub download stalls or times out
@@ -378,7 +385,7 @@ tarball. To skip the 20-second GitHub-first wait once you know GitHub
 is unreachable from your network:
 
 ```bash
-DITING_INSTALL_MIRROR=ghproxy curl -fsSL https://raw.githubusercontent.com/chenchaoyi/diting/main/install.sh | bash
+DITING_INSTALL_MIRROR=ghproxy curl -fsSL https://ccy.dev/diting/install | bash
 ```
 
 Other `DITING_INSTALL_MIRROR` values:

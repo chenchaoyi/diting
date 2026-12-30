@@ -59,6 +59,14 @@ and `stapler` ticket stapling:
 `DITING_NOTARY_PROFILE` (or `DITING_NOTARY_KEY` / `_KEY_ID` / `_ISSUER`)
 before running `helper/build.sh` or `scripts/package_release.sh`.
 
+## Homebrew Tap & Short Installer URLs
+
+- **Homebrew Tap (`chenchaoyi/homebrew-tap` → `brew install --cask chenchaoyi/tap/diting`)**:
+  - `scripts/render_homebrew_cask.py` renders `Casks/diting.rb` from the release `SHASUMS256.txt`, installing both `diting.app` (`/Applications/diting.app`) and the `diting` CLI binary.
+  - Set the `HOMEBREW_TAP_TOKEN` repository secret (PAT with write access to `chenchaoyi/homebrew-tap`) so `.github/workflows/release.yml` automatically commits and pushes `Casks/diting.rb` on every stable `v*` tag push.
+- **Short `curl` endpoints (`https://ccy.dev/diting/install` & `https://ccy.pub/diting/install`)**:
+  - Whenever `install.sh` itself changes on `main`, re-sync the provenance-pinned static copy in `chenchaoyi/ccy.dev` via `node scripts/sync-diting-installer.mjs /path/to/diting <40-char-commit>` and deploy `ccy.dev` / `ccy.pub`. Routine `vX.Y.Z` tags that do not alter `install.sh` require no website sync.
+
 ## Cutting a release
 
 1. **Bump the version.** Edit `pyproject.toml` `version = "X.Y.Z"`
