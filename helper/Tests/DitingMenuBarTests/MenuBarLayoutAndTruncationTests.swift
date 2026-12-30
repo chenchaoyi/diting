@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Metal
 import SwiftUI
 import Vision
 import XCTest
@@ -96,7 +97,8 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
         }
 
         var lines: [String] = []
-        if runOCR {
+        let hasMetal = MTLCreateSystemDefaultDevice() != nil
+        if runOCR && hasMetal {
             let req = VNRecognizeTextRequest()
             req.recognitionLevel = .accurate
             req.usesLanguageCorrection = false
@@ -110,6 +112,11 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
     }
 
     private func assertVisibleOCR(_ rendered: RenderedPopover, _ needle: String, scenario: String) {
+        if rendered.ocrLines.isEmpty && MTLCreateSystemDefaultDevice() == nil {
+            // Headless CI VM without Metal GPU: width, height, PNG rasterization, and
+            // tail-pixel-diff truncation assertions still run; Vision ML requires Metal.
+            return
+        }
         let joined = rendered.ocrLines.joined(separator: " | ")
         let normalizedJoined = joined
             .replacingOccurrences(of: "：", with: ":")

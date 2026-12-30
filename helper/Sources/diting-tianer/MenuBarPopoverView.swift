@@ -11,6 +11,7 @@ import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
+import Metal
 import SwiftUI
 
 // MARK: - Design Tokens
@@ -413,7 +414,8 @@ func makePairingQRImage(_ payload: String, size: CGFloat = 140) -> NSImage? {
     guard extent.width > 0, extent.height > 0 else { return nil }
     let scale = size / extent.width
     let transformed = ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-    let context = CIContext(options: [.useSoftwareRenderer: false])
+    let useSoftware = MTLCreateSystemDefaultDevice() == nil
+    let context = CIContext(options: [.useSoftwareRenderer: useSoftware])
     guard let cgImage = context.createCGImage(transformed, from: transformed.extent) else {
         return nil
     }
@@ -586,31 +588,41 @@ final class MenuBarViewModel: ObservableObject {
 
 // MARK: - Canonical Pixel-Art Beast Mark (`assets/logo-mark.svg`)
 
+private struct DitingBeastMarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 72.0
+        let sy = rect.height / 52.0
+        func r(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
+            CGRect(
+                x: rect.minX + x * sx,
+                y: rect.minY + y * sy,
+                width: w * sx,
+                height: h * sy
+            )
+        }
+        var body = Path()
+        body.addRect(r(16, 0, 8, 16))
+        body.addRect(r(0, 16, 64, 8))
+        // Row y=24..32 excluding the eye cutout at x=8..16
+        body.addRect(r(0, 24, 8, 8))
+        body.addRect(r(16, 24, 56, 8))
+        body.addRect(r(0, 32, 72, 8))
+        body.addRect(r(8, 40, 16, 8))
+        body.addRect(r(48, 40, 16, 8))
+        body.addRect(r(0, 50, 72, 2))
+        return body
+    }
+}
+
 struct DitingBeastMarkView: View {
     var width: CGFloat = 21
     var color: Color = DitingPopoverTheme.brandOrange
 
     var body: some View {
         let height = width * (52.0 / 72.0)
-        Canvas { ctx, size in
-            let sx = size.width / 72.0
-            let sy = size.height / 52.0
-            func r(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
-                CGRect(x: x * sx, y: y * sy, width: w * sx, height: h * sy)
-            }
-            var body = Path()
-            body.addRect(r(16, 0, 8, 16))
-            body.addRect(r(0, 16, 64, 8))
-            // Row y=24..32 excluding the eye cutout at x=8..16
-            body.addRect(r(0, 24, 8, 8))
-            body.addRect(r(16, 24, 56, 8))
-            body.addRect(r(0, 32, 72, 8))
-            body.addRect(r(8, 40, 16, 8))
-            body.addRect(r(48, 40, 16, 8))
-            body.addRect(r(0, 50, 72, 2))
-            ctx.fill(body, with: .color(color))
-        }
-        .frame(width: width, height: height)
+        DitingBeastMarkShape()
+            .fill(color)
+            .frame(width: width, height: height)
     }
 }
 
