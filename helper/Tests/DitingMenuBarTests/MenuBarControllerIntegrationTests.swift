@@ -291,4 +291,115 @@ final class MenuBarControllerIntegrationTests: XCTestCase {
         XCTAssertTrue(logLines.contains("daemon install --json"))
         XCTAssertTrue(logLines.contains("companion unpair --json"))
     }
+
+    func testDirectoryFileWatcherEnforces0700OnNewlyCreatedPrivateDirectories() throws {
+        let freshPrivateDir = tempDir.appendingPathComponent(".diting", isDirectory: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: freshPrivateDir.path))
+
+        let watcher = DirectoryFileWatcher(directoryURL: freshPrivateDir, debounceInterval: 0.05) {}
+        defer { watcher.stop() }
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: freshPrivateDir.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(perms & 0o777, 0o700, "Private state/config directory must be created 0700")
+    }
+
+    func testCheckupDrainsOver64KiBStderrWithoutDeadlockAndSupportsConcurrentCLIAndCancel() throws {
+        let slowCheckupCLI = tempDir.appendingPathComponent("mock-diting-concurrency")
+        let pidMarker = tempDir.appendingPathComponent("checkup-child.pid")
+        let script = """
+        #!/bin/sh
+        set -eu
+        cmd="${1:-}"
+        sub="${2:-}"
+        mode="${MOCK_CHECKUP_MODE:-large_pipes}"
+        if [ "$cmd" = "checkup" ]; then
+          if [ "$mode" = "hang" ]; then
+            echo "$$" > "\(pidMarker.path)"
+            sleep 30
+            exit 0
+          fi
+          # Emit >96 KiB on stderr AND valid JSON on stdout simultaneously to guard against >64 KiB pipe deadlock.
+          python3 -c 'import json, sys; sys.stderr.write("W" * 100000 + "\\n"); sys.stderr.flush(); doc={"timestamp":"2026-12-30T12:00:00Z","verdict":"clear","lan_hosts_scanned":8,"wifi_aps_scanned":12,"ble_devices_scanned":19,"ports_probed":True,"wifi_probed":True,"ble_probed":True,"gateway_probed":True,"lan_findings":[],"wifi_findings":[],"ble_findings":[],"gateway_audit":{"gateway_ip":"192.168.1.1","verdict":"clear","upnp_mappings":[],"nat_pmp_enabled":False,"risky_ports":[],"dns_nxdomain_hijacked":False,"findings":[]},"errors":[],"limitations":[]}; sys.stdout.write(json.dumps(doc) + "\\n"); sys.stdout.flush()'
+          exit 0
+        fi
+        if [ "$cmd" = "report" ]; then
+          printf '# 7-Day Report\\n'
+          exit 0
+        fi
+        exit 0
+        """
+        FileManager.default.createFile(
+            atPath: slowCheckupCLI.path,
+            contents: Data(script.utf8),
+            attributes: [.posixPermissions: NSNumber(value: 0o755)]
+        )
+        setenv("DITING_CLI_BIN", slowCheckupCLI.path, 1)
+
+        let controller = MenuBarController(
+            onOpenSetup: {},
+            radioProvider: { LiveRadioSnapshot(isAssociated: true, ssid: "Studio-5G", rssiDbm: -50) },
+            enableSystemObservers: false
+        )
+
+        // 1. >96 KiB stderr + JSON stdout completes cleanly without pipe deadlock.
+        setenv("MOCK_CHECKUP_MODE", "large_pipes", 1)
+        defer { unsetenv("MOCK_CHECKUP_MODE") }
+        controller.runInlineCheckup()
+        XCTAssertTrue(
+            waitUntil(timeout: 3.0) {
+                !controller.viewModel.checkupRunning && controller.viewModel.checkupReport?.verdict == "clear"
+            },
+            "Large dual-pipe checkup deadlocked or failed to parse"
+        )
+        XCTAssertEqual(controller.currentPopoverBehavior, .transient)
+
+        // 2. While checkup is running ("hang" mode), concurrent CLI actions (copyWeeklyReportMarkdown)
+        //    execute without blocking behind a serial queue, and cancelInlineCheckup kills the child.
+        controller.viewModel.checkupReport = nil
+        setenv("MOCK_CHECKUP_MODE", "hang", 1)
+        controller.runInlineCheckup()
+        XCTAssertEqual(controller.currentPopoverBehavior, .semitransient)
+        XCTAssertTrue(
+            waitUntil(timeout: 2.0) { FileManager.default.fileExists(atPath: pidMarker.path) },
+            "Checkup child did not start"
+        )
+
+        controller.copyWeeklyReportMarkdown()
+        XCTAssertTrue(
+            waitUntil(timeout: 1.5) { controller.viewModel.copiedReport },
+            "Concurrent report CLI blocked behind running checkup"
+        )
+
+        let childPidText = (try? String(contentsOf: pidMarker, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let childPid = Int32(childPidText) ?? 0
+        XCTAssertGreaterThan(childPid, 0)
+
+        controller.cancelInlineCheckup(hideDrawer: false)
+        XCTAssertFalse(controller.viewModel.checkupRunning)
+        XCTAssertTrue(controller.viewModel.checkupCancelled)
+        XCTAssertEqual(controller.currentPopoverBehavior, .transient)
+        XCTAssertTrue(
+            waitUntil(timeout: 1.5) { kill(childPid, 0) != 0 },
+            "Cancelled checkup child PID \(childPid) remained alive"
+        )
+
+        // 3. Watchdog timeout terminates a hung CLI and surfaces localized timeout copy.
+        try? FileManager.default.removeItem(at: pidMarker)
+        controller.cliTimeoutSeconds = 0.35
+        controller.viewModel.zh = true
+        controller.runInlineCheckup()
+        XCTAssertTrue(
+            waitUntil(timeout: 2.5) {
+                !controller.viewModel.checkupRunning && controller.viewModel.checkupError != nil
+            },
+            "Watchdog timeout did not terminate hung checkup"
+        )
+        XCTAssertEqual(controller.currentPopoverBehavior, .transient)
+        XCTAssertTrue(
+            controller.viewModel.checkupError?.contains("超时") == true,
+            "Expected Chinese timeout error, got: \(String(describing: controller.viewModel.checkupError))"
+        )
+    }
 }

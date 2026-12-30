@@ -130,6 +130,7 @@ def _help_content() -> tuple[Text, Text]:
     body.append(" " * 8 + t("baseline, last-hour σ sparkline)\n"))
     line("?", t("toggle this help"))
     line("b", t("open Wi-Fi / BLE basics glossary"))
+    line("w", t("open 7-day network health, outage attribution & newcomer report"))
     line("k", t("open the companion pairing screen (forward events to a phone)"))
     # Cross-view list-row navigation. The bindings fire in Wi-Fi, BLE,
     # and Bonjour views — each action no-ops outside its panel, so the
@@ -230,7 +231,7 @@ def _help_content() -> tuple[Text, Text]:
         "  and from then on shells out to the bundle for unredacted\n"
         "  scan data plus the BLE feed.\n\n"
         "  Build / grant: ./helper/build.sh, then\n"
-        "    open helper/diting-tianer.app  (one-time, click Allow).\n"
+        "    open helper/diting.app  (one-time, click Allow).\n"
         "  Leave the bundle in place; do NOT move it to /Applications/\n"
         "  (TCC keys grants by cdhash so a copy forces a re-grant).\n"
     ))
@@ -240,6 +241,9 @@ def _help_content() -> tuple[Text, Text]:
     line("status",       t("print current connection details and exit"))
     line("scan",         t("one-shot Wi-Fi / BLE / Bonjour / LAN scan"))
     line("stream",       t("headless JSONL events for long-runs / Home Assistant"))
+    line("daemon",       t("manage the 24x7 background launchd sentinel"))
+    line("report",       t("7-day network stability, fault attribution & newcomer report"))
+    line("outages",      t("list recorded connectivity outages and merged uptime"))
     line("checkup",      t("room privacy, hidden-camera & gateway security checkup"))
     line("troubleshoot", t("guided Wi-Fi diagnostics (zoom / slow / roam)"))
     line("calibrate",    t("record an empty-room σ baseline (default 300 s)"))
@@ -1150,11 +1154,17 @@ class WeeklyReportScreen(ModalScreen):
 
     DEFAULT_CSS = scrollable_modal_css("WeeklyReportScreen", "weekly", width=92)
 
-    def compose(self) -> ComposeResult:
-        from ..weekly_report import build_weekly_report, render_weekly_report_text
+    def __init__(self, report: dict[str, Any] | None = None) -> None:
+        super().__init__()
+        self._initial_report = report
 
-        report = build_weekly_report(days=7.0)
-        body = Text(render_weekly_report_text(report), no_wrap=False)
+    def compose(self) -> ComposeResult:
+        if self._initial_report is not None:
+            from ..weekly_report import render_weekly_report_text
+
+            body = Text(render_weekly_report_text(self._initial_report), no_wrap=False)
+        else:
+            body = Text(t("(loading 7-day network report)"), style="dim italic")
         footer = Text(t("w / Esc / q to close"), style="dim")
         yield Vertical(
             VerticalScroll(
@@ -1164,5 +1174,26 @@ class WeeklyReportScreen(ModalScreen):
             Static(footer, id="weekly-footer"),
             id="weekly-box",
         )
+
+    def on_mount(self) -> None:
+        if self._initial_report is None:
+            self.call_after_refresh(self._load_report_async)
+
+    async def _load_report_async(self) -> None:
+        from ..weekly_report import build_weekly_report, render_weekly_report_text
+
+        if not self.is_mounted:
+            return
+        try:
+            report = await run_daemon(build_weekly_report, days=7.0)
+            rendered = Text(render_weekly_report_text(report), no_wrap=False)
+        except Exception as exc:  # noqa: BLE001
+            rendered = Text(f"({exc})", style="dim italic")
+        if not self.is_mounted:
+            return
+        try:
+            self.query_one("#weekly-content", Static).update(rendered)
+        except NoMatches:
+            pass
 
 

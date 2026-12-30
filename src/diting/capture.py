@@ -204,7 +204,9 @@ class CaptureEngine:
             ssid=conn.ssid if conn else None,
             scene=_scene_mod.get_scene(),
             lan_hosts=list(self._latest_lan_hosts) if self._latest_lan_hosts else None,
-            ble_devices=list(self._latest_ble) if self._latest_ble else None,
+            ble_devices=(
+                list(self._latest_ble) if self._active.get("ble") else None
+            ),
         )
 
     def snapshot_status(self) -> dict[str, object]:
@@ -841,7 +843,11 @@ class CaptureEngine:
                     history = list(poller._history.get(sample.target, ()))
                     if not history:
                         continue
-                    spike = detect_latency_spike(history)
+                    in_wake_grace = (
+                        self._outage_tracker is not None
+                        and self._outage_tracker.is_in_wake_grace()
+                    )
+                    spike = None if in_wake_grace else detect_latency_spike(history)
                     if spike is not None and spike == sample and self._should_fire(
                         "latency_spike", sample.target,
                     ):
@@ -859,8 +865,16 @@ class CaptureEngine:
                              "rtt_ms": rtt_ms},
                             target=sample.target,
                         )
-                    if sample.lost and detect_loss_burst(history) and self._should_fire(
-                        "loss_burst", sample.target,
+                    suppress_loss_burst = in_wake_grace or (
+                        sample.target == "router"
+                        and self._outage_tracker is not None
+                        and self._outage_tracker.should_suppress_router_loss(ts=sample.ts)
+                    )
+                    if (
+                        not suppress_loss_burst
+                        and sample.lost
+                        and detect_loss_burst(history)
+                        and self._should_fire("loss_burst", sample.target)
                     ):
                         agg = poller.aggregate(sample.target)
                         loss_pct = round(agg.loss_pct or 0.0, 1)

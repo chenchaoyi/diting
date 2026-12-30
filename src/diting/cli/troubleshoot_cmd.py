@@ -490,7 +490,20 @@ def _run_troubleshoot(args: list[str]) -> None:
         sys.exit(2)
 
     if log_path is not None:
-        p = Path(log_path).expanduser()
+        if log_path == "auto":
+            candidates = sorted(
+                Path(".").glob("diting-*.jsonl"),
+                key=lambda x: x.stat().st_mtime if x.exists() else 0,
+                reverse=True,
+            )
+            if candidates:
+                p = candidates[0]
+            else:
+                from .. import daemon as _daemon
+
+                p = _daemon.daemon_logs_dir() / "daemon-events.jsonl"
+        else:
+            p = Path(log_path).expanduser()
         if not p.is_file():
             _emit_cli_error(
                 t("troubleshoot: log file not found: {path}", path=log_path),
@@ -502,9 +515,20 @@ def _run_troubleshoot(args: list[str]) -> None:
         report = analyze(events, source_path=str(p))
         result = diagnose_from_report(scenario, report)
     else:
-        backend = _backend.get_wifi_backend()()
-        conn = backend.get_connection()
-        result = diagnose_from_connection(scenario, conn)
+        from .. import daemon as _daemon
+
+        daemon_log = _daemon.daemon_logs_dir() / "daemon-events.jsonl"
+        result = None
+        if daemon_log.is_file() and daemon_log.stat().st_size > 0:
+            events = sort_events_by_epoch(parse_jsonl(daemon_log))
+            if events:
+                report = analyze(events, source_path=str(daemon_log))
+                if report.total_events > 0:
+                    result = diagnose_from_report(scenario, report)
+        if result is None:
+            backend = _backend.get_wifi_backend()()
+            conn = backend.get_connection()
+            result = diagnose_from_connection(scenario, conn)
 
     if json_mode:
         print(json.dumps(result, ensure_ascii=False))

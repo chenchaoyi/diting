@@ -700,7 +700,7 @@ else
   # Record pre-update Menu Bar & daemon liveness so upgrades seamlessly restore
   # active background services instead of leaving `diting-app` / BLE dead.
   WAS_MENUBAR_RUNNING=0
-  if /usr/bin/pgrep -qx diting-app 2>/dev/null; then
+  if /usr/bin/pgrep -f '/diting-app([[:space:]]+--menubar)?$' >/dev/null 2>&1; then
     WAS_MENUBAR_RUNNING=1
   fi
   WAS_DAEMON_RUNNING=0

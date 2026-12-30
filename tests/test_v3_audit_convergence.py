@@ -677,7 +677,7 @@ def test_swift_onboarding_reentry_and_menubar_stopped_daemon_contracts() -> None
     assert "self.windowGeneration == scheduledGeneration" in app_del
 
     assert "|| errno == EPERM" not in menubar
-    assert "if kill(pid_t(pid), 0) == 0 {" in menubar
+    assert 'dir.appendingPathComponent("daemon.flock")' in menubar
     assert "if snap.daemonRunning {" in menubar
     assert "snap.companionPaired = false" in menubar
     assert "libexec/diting/diting" in menubar

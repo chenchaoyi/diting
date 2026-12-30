@@ -1358,7 +1358,8 @@ class DitingApp(App):
                     history = list(poller._history.get(sample.target, ()))
                     if not history:
                         continue
-                    spike = detect_latency_spike(history)
+                    in_wake_grace = self._outage_tracker.is_in_wake_grace()
+                    spike = None if in_wake_grace else detect_latency_spike(history)
                     if spike is not None and spike == sample:
                         if self._should_fire_throttled(
                             "latency_spike", sample.target,
@@ -1385,7 +1386,15 @@ class DitingApp(App):
                                 },
                                 target=ev.target,
                             )
-                    if sample.lost and detect_loss_burst(history):
+                    suppress_loss_burst = in_wake_grace or (
+                        sample.target == "router"
+                        and self._outage_tracker.should_suppress_router_loss(ts=sample.ts)
+                    )
+                    if (
+                        not suppress_loss_burst
+                        and sample.lost
+                        and detect_loss_burst(history)
+                    ):
                         if self._should_fire_throttled(
                             "loss_burst", sample.target,
                         ):
@@ -2608,13 +2617,23 @@ class DitingApp(App):
             if latest_lan is not None and getattr(latest_lan, "hosts", None)
             else None
         )
+        ble_active = bool(
+            getattr(self, "_ble_poller", None) is not None
+            or getattr(self, "_ble_helper_path", None)
+        )
+        ble_snapshot = (
+            list(self._latest_ble)
+            + list(getattr(self, "_latest_ble_connected", ()) or ())
+            if ble_active
+            else (list(self._latest_ble) if self._latest_ble else None)
+        )
         return run_remote_checkup_sync(
             cmd_id,
             ssid=conn.ssid if conn else None,
             scene=self._scene,
             lan_hosts=lan_hosts,
             wifi_aps=list(self._cached_scan) if self._cached_scan else None,
-            ble_devices=list(self._latest_ble) if self._latest_ble else None,
+            ble_devices=ble_snapshot,
         )
 
     def _maybe_offer_tui_desktop_status(self, sink) -> None:

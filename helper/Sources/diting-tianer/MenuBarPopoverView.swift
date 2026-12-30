@@ -47,6 +47,105 @@ private extension Color {
     }
 }
 
+/// Translate structured English `diting checkup --json` finding reasons into Chinese
+/// when `zh == true` while preserving stable English JSON contracts on the wire.
+func localizeCheckupReason(_ raw: String, zh: Bool) -> String {
+    guard zh else { return raw }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return raw }
+
+    let exact: [String: String] = [
+        "ONVIF WS-Discovery (NetworkVideoTransmitter)": "ONVIF 设备发现（网络视频发射器）",
+        "Bonjour camera/stream service": "Bonjour 摄像头 / 视频流服务",
+        "Apple Find My / AirTag offline beacon (0x004C type 0x12)": "Apple Find My / AirTag 离线追踪信标（0x004C 类型 0x12）",
+        "Samsung SmartTag tracker service (FD5A)": "Samsung SmartTag 追踪器服务（FD5A）",
+        "Tile tracker service (FEED)": "Tile 追踪器服务（FEED）",
+        "Tile tracker service (FEEC)": "Tile 追踪器服务（FEEC）",
+        "Chipolo tracker service (FE33)": "Chipolo 追踪器服务（FE33）",
+        "Chipolo tracker service (FE65)": "Chipolo 追踪器服务（FE65）",
+        "Google Find My Device tracker (FEAA)": "Google Find My Device 追踪器信标（FEAA）",
+        "Apple Find My service (FD44)": "Apple Find My 追踪器服务（FD44）",
+        "UPnP IGD enabled on router (0 active port mappings)": "路由器已开启 UPnP IGD（当前 0 条活跃端口映射）",
+        "NAT-PMP enabled on gateway (UDP 5351)": "网关已开启 NAT-PMP 自动端口映射（UDP 5351）",
+        "Gateway security exposure detected": "检测到路由器网关安全暴露风险",
+        "Direct spy-camera AP SSID prefix": "命中偷拍摄像头直连热点前缀",
+        "Separated Apple Find My 0x12 tracker": "分离状态的 Apple Find My 0x12 追踪信标",
+        "Separated Apple Find My 0x12 beacon": "分离状态的 Apple Find My 0x12 追踪信标",
+        "Open RTSP port 554 and ONVIF responder": "开放 RTSP 554 端口且响应 ONVIF 协议",
+    ]
+    if let hit = exact[trimmed] {
+        return hit
+    }
+
+    func extractParen(_ prefix: String) -> String? {
+        guard trimmed.hasPrefix(prefix), trimmed.hasSuffix(")") else { return nil }
+        return String(trimmed.dropFirst(prefix.count).dropLast())
+    }
+
+    if let d = extractParen("ONVIF WS-Discovery (") { return "ONVIF 设备发现（\(d)）" }
+    if let d = extractParen("RTSP OPTIONS confirmed (") { return "RTSP OPTIONS 协议确认（\(d)）" }
+    if let d = extractParen("HTTP camera banner (") { return "HTTP 摄像头特征页（\(d)）" }
+    if let d = extractParen("camera vendor OUI (") { return "摄像头厂商 OUI（\(d)）" }
+    if let d = extractParen("UPnP camera signature (") { return "UPnP 摄像头特征（\(d)）" }
+    if let d = extractParen("camera hostname/Bonjour clue (") { return "摄像头主机名 / Bonjour 线索（\(d)）" }
+    if let d = extractParen("matches spy-camera AP pattern (") { return "命中可疑直连摄像头热点特征（\(d)）" }
+    if let d = extractParen("BLE tracker signature (") { return "蓝牙追踪器特征（\(d)）" }
+    if let d = extractParen("BLE name matches spy-camera pattern (") { return "蓝牙名称命中偷拍摄像头特征（\(d)）" }
+    if let d = extractParen("DNS NXDOMAIN hijacking detected (") { return "检测到 DNS NXDOMAIN 劫持（\(d)）" }
+    if let d = extractParen("hidden SSID at very close range (") { return "极近距离隐藏 SSID 热点（\(d)）" }
+
+    if trimmed.hasPrefix("camera ports open: ") {
+        let ports = String(trimmed.dropFirst("camera ports open: ".count))
+        return "开放摄像头端口：\(ports)"
+    }
+    if trimmed.hasPrefix("risky gateway ports open: ") {
+        let ports = String(trimmed.dropFirst("risky gateway ports open: ".count))
+        return "网关开放高危端口：\(ports)"
+    }
+    if trimmed.hasPrefix("UPnP IGD has "), trimmed.hasSuffix(" active port-forwarding rule(s)") {
+        let mid = trimmed
+            .dropFirst("UPnP IGD has ".count)
+            .dropLast(" active port-forwarding rule(s)".count)
+        return "UPnP IGD 存在 \(mid) 条生效的端口映射规则"
+    }
+    if trimmed.hasPrefix("Open RTSP ") {
+        let rest = String(trimmed.dropFirst("Open ".count))
+        return "开放 \(rest) 端口"
+    }
+    if trimmed.hasPrefix("Direct spy-camera SSID prefix ") {
+        let pfx = String(trimmed.dropFirst("Direct spy-camera SSID prefix ".count))
+        return "命中可疑摄像头热点前缀 \(pfx)"
+    }
+    if trimmed.hasSuffix(" OUI") {
+        let vendor = String(trimmed.dropLast(" OUI".count))
+        return "摄像头厂商 OUI（\(vendor)）"
+    }
+    if trimmed.hasPrefix("Telnet "), trimmed.hasSuffix(" open") {
+        let mid = trimmed.dropFirst("Telnet ".count).dropLast(" open".count)
+        return "网关开放高危 Telnet 端口（\(mid)）"
+    }
+    if trimmed.hasPrefix("Router Telnet "), trimmed.hasSuffix(" exposed") {
+        let mid = trimmed.dropFirst("Router ".count).dropLast(" exposed".count)
+        return "路由器暴露高危管理端口（\(mid)）"
+    }
+    if trimmed.hasPrefix("UPnP port "), trimmed.hasSuffix(" forwarded") {
+        let mid = trimmed.dropFirst("UPnP port ".count).dropLast(" forwarded".count)
+        return "UPnP 已转发端口 \(mid)"
+    }
+    return trimmed
+}
+
+func formatWeeklyDwellShort(_ seconds: Double) -> String {
+    let s = max(0.0, seconds)
+    if s >= 3600.0 {
+        return String(format: "%.1fh", s / 3600.0)
+    }
+    if s >= 60.0 {
+        return String(format: "%.0fm", s / 60.0)
+    }
+    return String(format: "%.0fs", s)
+}
+
 // MARK: - Snapshot, Weekly Summary & Inline Checkup Models
 
 struct WeeklyDeviceDwellItem: Equatable, Identifiable {
@@ -332,8 +431,13 @@ struct CheckupReportSnapshot: Equatable {
             lines.append(zh ? "## 风险详情" : "## Findings")
             for item in items {
                 let sub = item.subtitle.map { " (\($0))" } ?? ""
-                let reason = item.reasons.joined(separator: "; ")
-                lines.append("- **[\(item.confidence.uppercased())] \(item.title)\(sub)**\(reason.isEmpty ? "" : " — \(reason)")")
+                let localizedReasons = item.reasons.map { localizeCheckupReason($0, zh: zh) }
+                let reason = localizedReasons.joined(separator: zh ? "；" : "; ")
+                let confLabel: String = {
+                    guard zh else { return item.confidence.uppercased() }
+                    return item.confidence.lowercased() == "high" ? "高危" : "中危"
+                }()
+                lines.append("- **[\(confLabel)] \(item.title)\(sub)**\(reason.isEmpty ? "" : " — \(reason)")")
             }
         }
         lines.append("")
@@ -450,6 +554,7 @@ final class MenuBarViewModel: ObservableObject {
 
     @Published var checkupExpanded: Bool = false
     @Published var checkupRunning: Bool = false
+    @Published var checkupCancelled: Bool = false
     @Published var checkupReport: CheckupReportSnapshot? = nil
     @Published var checkupError: String? = nil
 
@@ -468,6 +573,7 @@ final class MenuBarViewModel: ObservableObject {
     var onCopyWeeklyReport: (() -> Void)?
     var onOpenTUI: (() -> Void)?
     var onRunCheckup: (() -> Void)?
+    var onCancelCheckup: ((Bool) -> Void)?
     var onCopyCheckupReport: (() -> Void)?
     var onOpenPermissions: (() -> Void)?
     var onQuit: (() -> Void)?
@@ -534,7 +640,23 @@ final class MenuBarViewModel: ObservableObject {
         probeTask?.cancel()
         checkupExpanded = true
         if !checkupRunning && checkupReport == nil {
+            checkupCancelled = false
             onRunCheckup?()
+        }
+    }
+
+    func cancelCheckup(hideDrawer: Bool = false) {
+        if let onCancelCheckup {
+            onCancelCheckup(hideDrawer)
+        } else {
+            checkupRunning = false
+            checkupError = nil
+            if hideDrawer {
+                checkupExpanded = false
+                checkupCancelled = false
+            } else {
+                checkupCancelled = (checkupReport == nil)
+            }
         }
     }
 
@@ -815,10 +937,12 @@ struct MenuBarPopoverView: View {
     private var statusCapsule: some View {
         let running = vm.snapshot.daemonRunning
         let dotColor: Color = {
-            if !running { return DitingPopoverTheme.fgTertiary }
-            if !vm.snapshot.isAssociated { return DitingPopoverTheme.alertRed }
-            if vm.snapshot.isSSIDRedacted { return DitingPopoverTheme.brandOrange }
-            return DitingPopoverTheme.okGreen
+            switch dotStateForSnapshot(vm.snapshot) {
+            case .off: return DitingPopoverTheme.fgTertiary
+            case .healthy: return DitingPopoverTheme.okGreen
+            case .warning: return DitingPopoverTheme.brandOrange
+            case .alert: return DitingPopoverTheme.alertRed
+            }
         }()
         let scenePart: String = {
             guard running, let sc = vm.snapshot.scene, !sc.isEmpty else { return "" }
@@ -1053,109 +1177,185 @@ struct MenuBarPopoverView: View {
 
     // MARK: Zone 3 — 7-Day Stability & Newcomer Insights (Direction B)
 
+    @ViewBuilder
     private var weeklyHealthSection: some View {
-        let w = vm.snapshot.weekly ?? WeeklySummarySnapshot(outageCount: vm.snapshot.recentOutages)
-        let gradeTint = gradeColor(w.grade)
+        if let w = vm.snapshot.weekly {
+            let gradeTint = gradeColor(w.grade)
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(tr("7-Day Network Health", "7天网络与设备洞察"))
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(DitingPopoverTheme.fgSecondary)
-                    .lineLimit(1)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(tr("7-Day Network Health", "7天网络与设备洞察"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                        .lineLimit(1)
 
-                if !w.dailyScores.isEmpty {
-                    dailyStabilityBars(w.dailyScores)
+                    if !w.dailyScores.isEmpty {
+                        dailyStabilityBars(w.dailyScores)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 5) {
+                        Text("\(w.score)/100")
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .foregroundStyle(DitingPopoverTheme.fgPrimary)
+                        Text(w.grade)
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Color.black)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(gradeTint)
+                            )
+                    }
                 }
 
-                Spacer(minLength: 4)
+                // Uptime + Fault Attribution line
+                HStack(spacing: 6) {
+                    Text(String(
+                        format: tr("Uptime %.2f%%", "可用率 %.2f%%"),
+                        w.uptimePct
+                    ))
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(w.uptimePct >= 99.5 ? DitingPopoverTheme.okGreen : DitingPopoverTheme.brandOrange)
+                    .fixedSize(horizontal: true, vertical: false)
 
-                HStack(spacing: 5) {
-                    Text("\(w.score)/100")
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundStyle(DitingPopoverTheme.fgPrimary)
-                    Text(w.grade)
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color.black)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(gradeTint)
-                        )
-                }
-            }
+                    Text("·")
+                        .foregroundStyle(DitingPopoverTheme.fgTertiary)
 
-            // Uptime + Fault Attribution line
-            HStack(spacing: 6) {
-                Text(String(
-                    format: tr("Uptime %.2f%%", "可用率 %.2f%%"),
-                    w.uptimePct
-                ))
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(w.uptimePct >= 99.5 ? DitingPopoverTheme.okGreen : DitingPopoverTheme.brandOrange)
-                .fixedSize(horizontal: true, vertical: false)
-
-                Text("·")
-                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
-
-                if w.outageCount == 0 {
-                    Text(tr("0 outages", "0 次持续断网"))
+                    if w.outageCount == 0 {
+                        Text(tr("0 outages", "0 次持续断网"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                            .lineLimit(1)
+                    } else {
+                        Text(tr(
+                            "Outages \(w.outageCount) (ISP \(w.wanOutages) · GW \(w.routerOutages) · Wi-Fi \(w.wifiOutages))",
+                            "断网 \(w.outageCount) 次（外网 \(w.wanOutages) · 网关 \(w.routerOutages) · Wi-Fi \(w.wifiOutages)）"
+                        ))
                         .font(.system(size: 11))
                         .foregroundStyle(DitingPopoverTheme.fgSecondary)
                         .lineLimit(1)
-                } else {
-                    Text(tr(
-                        "Outages \(w.outageCount) (ISP \(w.wanOutages) · GW \(w.routerOutages) · Wi-Fi \(w.wifiOutages))",
-                        "断网 \(w.outageCount) 次（外网 \(w.wanOutages) · 网关 \(w.routerOutages) · Wi-Fi \(w.wifiOutages)）"
-                    ))
-                    .font(.system(size: 11))
-                    .foregroundStyle(DitingPopoverTheme.fgSecondary)
-                    .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
-            }
 
-            // Jitter pattern + newcomer summary + Copy digest button
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if let peak = w.peakIssueWindow {
-                        Text(tr("Peak jitter: \(peak)", "高频抖动时段：\(peak)"))
-                            .font(.system(size: 11))
-                            .foregroundStyle(DitingPopoverTheme.brandOrange)
-                            .lineLimit(1)
-                    } else {
-                        Text(tr("Jitter: no recurring peak window", "抖动规律：未见周期性异常时段"))
-                            .font(.system(size: 11))
-                            .foregroundStyle(DitingPopoverTheme.fgTertiary)
-                            .lineLimit(1)
+                // Jitter pattern + newcomer summary + Copy digest button
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let peak = w.peakIssueWindow {
+                            Text(tr("Peak jitter: \(peak)", "高频抖动时段：\(peak)"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(DitingPopoverTheme.brandOrange)
+                                .lineLimit(1)
+                        } else {
+                            Text(tr("Jitter: no recurring peak window", "抖动规律：未见周期性异常时段"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                                .lineLimit(1)
+                        }
+
+                        Text(tr(
+                            "7d newcomers: +\(w.newLanCount) LAN · +\(w.newBleCount) BLE",
+                            "7天新出现：局域网 +\(w.newLanCount) · 蓝牙 +\(w.newBleCount)"
+                        ))
+                        .font(.system(size: 11))
+                        .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                        .lineLimit(1)
                     }
 
-                    Text(tr(
-                        "7d newcomers: +\(w.newLanCount) LAN · +\(w.newBleCount) BLE",
-                        "7天新出现：局域网 +\(w.newLanCount) · 蓝牙 +\(w.newBleCount)"
-                    ))
-                    .font(.system(size: 11))
-                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
-                    .lineLimit(1)
+                    Spacer(minLength: 4)
+
+                    PopoverPillButton(
+                        title: vm.copiedReport
+                            ? tr("Copied", "已复制")
+                            : tr("Copy 7d", "复制周报"),
+                        symbol: vm.copiedReport ? "checkmark" : "doc.on.doc",
+                        tint: vm.copiedReport ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgSecondary,
+                        disabled: !vm.cliAvailable
+                    ) {
+                        vm.onCopyWeeklyReport?()
+                    }
                 }
 
-                Spacer(minLength: 4)
-
-                PopoverPillButton(
-                    title: vm.copiedReport
-                        ? tr("Copied", "已复制")
-                        : tr("Copy 7d", "复制周报"),
-                    symbol: vm.copiedReport ? "checkmark" : "doc.on.doc",
-                    tint: vm.copiedReport ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgSecondary,
-                    disabled: !vm.cliAvailable
-                ) {
-                    vm.onCopyWeeklyReport?()
+                if !w.topUnconfirmed.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(w.topUnconfirmed.prefix(2))) { dev in
+                            weeklyUnconfirmedRow(dev)
+                        }
+                    }
+                    .padding(.top, 2)
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(tr("7-Day Network Health", "7天网络与设备洞察"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                }
+
+                Text(
+                    vm.snapshot.daemonRunning
+                        ? tr(
+                            "(collecting initial 7-day link health and device baseline)",
+                            "（正在采集首批 7 天网络稳定性与设备基线）"
+                        )
+                        : tr(
+                            "(no 7-day history yet — start daemon to record link health and newcomers)",
+                            "（暂无 7 天历史数据 — 启动守护进程即可持续记录）"
+                        )
+                )
+                .font(.system(size: 11))
+                .italic()
+                .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+    }
+
+    private func weeklyUnconfirmedRow(_ dev: WeeklyDeviceDwellItem) -> some View {
+        let isSuspicious = dev.trustState == "suspicious"
+        let tagColor = isSuspicious ? DitingPopoverTheme.alertRed : DitingPopoverTheme.brandOrange
+        let label: String = {
+            if let alias = dev.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
+                return alias
+            }
+            if let vendor = dev.vendor?.trimmingCharacters(in: .whitespacesAndNewlines), !vendor.isEmpty {
+                return "\(vendor) (\(dev.id))"
+            }
+            return dev.id
+        }()
+        let dwell = formatWeeklyDwellShort(dev.dwellEwmaS)
+        let meta = tr("\(dev.daysSeen)d · \(dwell)", "\(dev.daysSeen)天 · \(dwell)")
+
+        return HStack(spacing: 6) {
+            Text("[\(dev.kind.uppercased())]")
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(tagColor)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Text(label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 4)
+
+            Text(meta)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
     }
 
     private func dailyStabilityBars(_ scores: [Int]) -> some View {
@@ -1422,22 +1622,35 @@ struct MenuBarPopoverView: View {
                     }
                 }
 
-                PopoverPillButton(
-                    title: vm.checkupRunning
-                        ? tr("Scanning…", "排查中…")
-                        : tr("Re-run", "重跑"),
-                    symbol: "arrow.clockwise",
-                    disabled: !vm.cliAvailable || vm.checkupRunning
-                ) {
-                    vm.onRunCheckup?()
+                if vm.checkupRunning {
+                    PopoverPillButton(
+                        title: tr("Cancel", "取消"),
+                        symbol: "stop.fill",
+                        tint: DitingPopoverTheme.brandOrange
+                    ) {
+                        vm.cancelCheckup(hideDrawer: false)
+                    }
+                } else {
+                    PopoverPillButton(
+                        title: tr("Re-run", "重跑"),
+                        symbol: "arrow.clockwise",
+                        disabled: !vm.cliAvailable
+                    ) {
+                        vm.onRunCheckup?()
+                    }
                 }
 
                 PopoverIconButton(
                     symbol: "xmark",
-                    help: tr("Hide checkup", "收起体检结果"),
-                    disabled: vm.checkupRunning
+                    help: vm.checkupRunning
+                        ? tr("Cancel checkup", "取消并收起体检")
+                        : tr("Hide checkup", "收起体检结果")
                 ) {
-                    vm.checkupExpanded = false
+                    if vm.checkupRunning {
+                        vm.cancelCheckup(hideDrawer: true)
+                    } else {
+                        vm.checkupExpanded = false
+                    }
                 }
             }
 
@@ -1508,17 +1721,15 @@ struct MenuBarPopoverView: View {
                             .frame(height: 1)
                             .padding(.vertical, 2)
 
-                        ForEach(Array(items.prefix(4))) { item in
-                            checkupFindingCard(item)
+                        ViewThatFits(in: .vertical) {
+                            checkupFindingsList(items)
+                            ScrollView(.vertical, showsIndicators: true) {
+                                checkupFindingsList(items)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(height: 220)
                         }
-                        if items.count > 4 {
-                            Text(tr(
-                                "+\(items.count - 4) more finding(s) — click Copy for full report.",
-                                "另有 \(items.count - 4) 项风险 — 点击「复制」查看完整报告。"
-                            ))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(DitingPopoverTheme.brandOrange)
-                        }
+                        .frame(maxHeight: 220)
                     }
 
                     Text(tr(
@@ -1544,6 +1755,21 @@ struct MenuBarPopoverView: View {
                                 : Color.white.opacity(0.08),
                             lineWidth: 1
                         )
+                )
+            } else if vm.checkupCancelled {
+                Text(tr(
+                    "(checkup cancelled — click Re-run to scan again)",
+                    "（已取消体检 — 点击「重跑」可再次排查）"
+                ))
+                .font(.system(size: 11))
+                .italic()
+                .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(DitingPopoverTheme.bgPanel)
                 )
             }
         }
@@ -1613,6 +1839,14 @@ struct MenuBarPopoverView: View {
         }
     }
 
+    private func checkupFindingsList(_ items: [CheckupFindingItem]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(items) { item in
+                checkupFindingCard(item)
+            }
+        }
+    }
+
     private func checkupFindingCard(_ item: CheckupFindingItem) -> some View {
         let isHigh = item.confidence.lowercased() == "high"
         let badgeColor = isHigh ? DitingPopoverTheme.alertRed : DitingPopoverTheme.brandOrange
@@ -1643,7 +1877,7 @@ struct MenuBarPopoverView: View {
                 }
             }
             if let reason = item.reasons.first, !reason.isEmpty {
-                Text(reason)
+                Text(localizeCheckupReason(reason, zh: vm.zh))
                     .font(.system(size: 10.5))
                     .foregroundStyle(DitingPopoverTheme.fgSecondary)
                     .fixedSize(horizontal: false, vertical: true)

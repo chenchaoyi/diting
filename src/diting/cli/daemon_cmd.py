@@ -9,9 +9,7 @@ import re
 import sys
 
 from .. import daemon as _daemon
-from .. import scene as _scene
 from ..i18n import t
-from . import args as _args
 from . import registry as _registry
 
 _ACTIONS = (
@@ -198,23 +196,12 @@ def _run_daemon_cmd(args: list[str], *, scene: str | None = None) -> None:
         sys.exit(1)
 
     if action == "run":
-        from .. import lan_probes as _lan_probes
-
-        resolved_scene, scene_source, _banner = _args._resolve_scene_at_startup(scene)
-        defaults = _scene.scene_defaults(resolved_scene)
-        gate_default = defaults.get("ble_presence_gate_s", 5.0)
-        lan_probe = _args._resolve_lan_active_probe_with_warning(
-            scene_default=defaults.get("lan_active_probe", True),
-        )
-        lan_upnp = _lan_probes.resolve_upnp_fetch_enabled()
         try:
             asyncio.run(
                 _daemon.run_daemon_async(
-                    scene=resolved_scene,
-                    scene_source=scene_source,
-                    ble_presence_gate_s=gate_default,
-                    lan_active_probe=lan_probe,
-                    lan_upnp_fetch=lan_upnp,
+                    scene=scene or "home",
+                    cli_scene=scene,
+                    resolve_startup_scene=True,
                     duration_s=duration_s,
                 )
             )

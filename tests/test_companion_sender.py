@@ -549,6 +549,8 @@ def test_sink_seals_pushable_event_and_advances_seq(tmp_path):
     env, _cat, _summary = client._queue[0]
     assert open_envelope(st.key_bytes(), env) == payload
     assert env["seq"] == 1
+    assert st.last_seq == 1
+    assert sink.flush().sent == 1
     assert load_state(path).last_seq == 1
 
 

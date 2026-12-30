@@ -142,14 +142,23 @@ def acquire_daemon_lock(
             os.fchmod(flock_fd, 0o600)
         except OSError:
             pass
-        try:
-            fcntl.flock(flock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
+        locked = False
+        last_exc: BlockingIOError | None = None
+        for attempt in range(4):
+            try:
+                fcntl.flock(flock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except BlockingIOError as exc:
+                last_exc = exc
+                if attempt < 3:
+                    time.sleep(0.005)
+        if not locked:
             os.close(flock_fd)
             existing = read_daemon_lock(base)
             pid_hint = existing.get("pid") if isinstance(existing, dict) else None
             suffix = f" (pid {pid_hint})" if pid_hint else ""
-            raise DaemonError(f"diting daemon is already running{suffix}") from exc
+            raise DaemonError(f"diting daemon is already running{suffix}") from last_exc
 
     running, existing = is_daemon_running(base, exclude_self=True)
     if running and existing is not None:
@@ -330,7 +339,8 @@ def render_launchd_plist(
         "ProgramArguments": build_daemon_argv(scene=scene),
         "RunAtLoad": True,
         "KeepAlive": True,
-        "ProcessType": "Background",
+        "ProcessType": "Standard",
+        "AssociatedBundleIdentifiers": ["dev.ccy.diting.desktop"],
         "WorkingDirectory": str(Path.home()),
         "StandardOutPath": str(logs / "daemon.out.log"),
         "StandardErrorPath": str(logs / "daemon.err.log"),
@@ -358,11 +368,15 @@ def _run_launchctl(args: list[str]) -> tuple[int, str]:
         return 1, str(exc)
 
 
+_DEFAULT_RUN_LAUNCHCTL = _run_launchctl
+
+
 def install_launch_agent(
     *,
     scene: str | None = None,
     root: Path | None = None,
     load_with_launchctl: bool = True,
+    wait_s: float | None = None,
 ) -> dict[str, Any]:
     """Write ``dev.ccy.diting.daemon.plist`` and bootstrap it in ``launchd``."""
     base = Path(root) if root is not None else state_dir()
@@ -377,6 +391,8 @@ def install_launch_agent(
     )
     loaded = False
     detail = ""
+    running = False
+    pid: int | None = None
     if load_with_launchctl and sys.platform == "darwin":
         domain = _launchctl_domain()
         _run_launchctl(["bootout", f"{domain}/{DAEMON_LABEL}"])
@@ -386,9 +402,27 @@ def install_launch_agent(
         stop_daemon(root=base, use_launchctl=False)
         rc, detail = _run_launchctl(["bootstrap", domain, str(plist_path)])
         loaded = rc == 0
+        if loaded:
+            effective_wait = (
+                float(wait_s)
+                if wait_s is not None
+                else (12.0 if _run_launchctl is _DEFAULT_RUN_LAUNCHCTL else 0.05)
+            )
+            deadline = time.monotonic() + max(0.0, effective_wait)
+            while time.monotonic() < deadline:
+                running, lock = is_daemon_running(base, exclude_self=False)
+                if running and lock is not None:
+                    pid = lock.get("pid")
+                    break
+                time.sleep(0.05)
+            if not running:
+                running, lock = is_daemon_running(base, exclude_self=False)
+                pid = lock.get("pid") if (running and lock) else None
     return {
         "installed": True,
         "loaded": loaded,
+        "running": running,
+        "pid": pid,
         "plist_path": str(plist_path),
         "detail": detail,
     }
@@ -423,7 +457,7 @@ def start_daemon(
     scene: str | None = None,
     root: Path | None = None,
     use_launchctl: bool = True,
-    wait_s: float = 12.0,
+    wait_s: float = 20.0,
 ) -> dict[str, Any]:
     """Start ``diting daemon`` via ``launchctl`` (if installed) or detached spawn."""
     base = Path(root) if root is not None else state_dir()
@@ -437,6 +471,7 @@ def start_daemon(
     _rotate_log_if_needed(logs / "daemon.out.log")
     _rotate_log_if_needed(logs / "daemon.err.log")
 
+    proc: subprocess.Popen[bytes] | None = None
     plist_path = launch_agent_plist_path()
     if use_launchctl and sys.platform == "darwin" and plist_path.is_file():
         domain = _launchctl_domain()
@@ -451,7 +486,7 @@ def start_daemon(
         out_f = _open_private_append(logs / "daemon.out.log")
         err_f = _open_private_append(logs / "daemon.err.log")
         try:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 argv,
                 stdin=subprocess.DEVNULL,
                 stdout=out_f,
@@ -468,7 +503,10 @@ def start_daemon(
         running, lock = is_daemon_running(base, exclude_self=False)
         if running and lock is not None:
             return {"started": True, "already_running": False, "pid": lock.get("pid")}
-        time.sleep(0.1)
+        if proc is not None and proc.poll() is not None:
+            # Detached child exited early — fail fast (<0.5s) instead of waiting 20s.
+            break
+        time.sleep(0.05)
     running, lock = is_daemon_running(base, exclude_self=False)
     return {
         "started": running,
@@ -557,61 +595,123 @@ async def run_daemon_async(
     duration_s: float | None = None,
     root: Path | None = None,
     backend: Any = None,
+    cli_scene: str | None = None,
+    resolve_startup_scene: bool = False,
 ) -> None:
     """Run the foreground ``diting daemon`` loop (invoked by ``launchd`` or
-    ``diting daemon run``)."""
-    from . import _helper
-    from . import scene as _scene_mod
-    from .capture import ALL_SENSORS, CaptureEngine
-    from .companion.runtime import (
-        DesktopStatusThrottle,
-        _nudge_flush,
-        build_desktop_status_payload,
-    )
-    from .event_log import EventLogger
-    from .macos_backend import MacOSWiFiBackend
-    from .network import load_inventory
-    from .weekly_report import WeeklySummaryCache
+    ``diting daemon run``).
 
+    Acquires ``daemon.lock`` / ``daemon.flock`` and publishes an initial
+    ``"warming_up": True`` ``daemon-status.json`` BEFORE importing heavy
+    PyObjC/CoreWLAN/NaCl/OUI modules or probing helper subcommands so
+    ``start_daemon``, ``install_launch_agent``, and Menu Bar ``kqueue``
+    watchers observe daemon liveness immediately even on XProtect cold-starts.
+    """
     base = Path(root) if root is not None else state_dir()
-    lock_rec = acquire_daemon_lock(scene=scene, root=base)
-    logger: EventLogger | None = None
-    engine: CaptureEngine | None = None
-    pub_task: asyncio.Task[None] | None = None
+    active_scene = scene or "home"
+    active_scene_source = scene_source
+    active_ble_gate = ble_presence_gate_s
+    active_lan_probe = lan_active_probe
+    active_lan_upnp = lan_upnp_fetch
+    lock_rec = acquire_daemon_lock(scene=active_scene, root=base)
     hostname = socket.gethostname()
-    status_throttle = DesktopStatusThrottle(steady_interval_s=TELEMETRY_INTERVAL_S)
-    weekly_cache = WeeklySummaryCache(ttl_s=60.0)
-
-    def _write_live_status(*, running_flag: bool) -> dict[str, Any]:
-        snap = engine.snapshot_status() if engine is not None else {}
-        weekly_summary: dict[str, Any] | None = None
-        try:
-            weekly_summary = weekly_cache.get(
-                logs_dirs=[daemon_logs_dir(base)],
-            )
-        except Exception:  # noqa: BLE001 — fail-soft
-            weekly_summary = None
-        doc: dict[str, Any] = {
-            "running": running_flag,
-            "pid": lock_rec["pid"] if running_flag else None,
+    write_daemon_status(
+        {
+            "running": True,
+            "warming_up": True,
+            "link_state": "warming_up",
+            "pid": lock_rec["pid"],
             "started_at": lock_rec["started_at"],
             "updated_at": datetime.now(timezone.utc).astimezone().isoformat(),
             "version": __version__,
             "hostname": hostname,
-            "scene": scene,
-            **snap,
-        }
-        if weekly_summary is not None:
-            doc["weekly_summary"] = weekly_summary
-        write_daemon_status(doc, root=base)
-        return doc
+            "scene": active_scene,
+        },
+        root=base,
+    )
+
+    logger: Any = None
+    engine: Any = None
+    pub_task: asyncio.Task[None] | None = None
 
     try:
+        from . import _helper
+        from . import lan_probes as _lan_probes
+        from . import scene as _scene_mod
+        from .capture import ALL_SENSORS, CaptureEngine
+        from .cli import _backend as _cli_backend
+        from .cli import args as _cli_args
+        from .companion.runtime import (
+            DesktopStatusThrottle,
+            _nudge_flush,
+            build_desktop_status_payload,
+        )
+        from .event_log import EventLogger
+        from .network import load_inventory
+        from .weekly_report import WeeklySummaryCache
+
+        status_throttle = DesktopStatusThrottle(steady_interval_s=TELEMETRY_INTERVAL_S)
+        weekly_cache = WeeklySummaryCache(ttl_s=60.0)
+
+        def _write_live_status(*, running_flag: bool) -> dict[str, Any]:
+            snap = engine.snapshot_status() if engine is not None else {}
+            weekly_summary: dict[str, Any] | None = None
+            try:
+                weekly_summary = weekly_cache.get(
+                    logs_dirs=[daemon_logs_dir(base)],
+                )
+            except Exception:  # noqa: BLE001 — fail-soft
+                weekly_summary = None
+            doc: dict[str, Any] = {
+                "running": running_flag,
+                "warming_up": False,
+                "pid": lock_rec["pid"] if running_flag else None,
+                "started_at": lock_rec["started_at"],
+                "updated_at": datetime.now(timezone.utc).astimezone().isoformat(),
+                "version": __version__,
+                "hostname": hostname,
+                "scene": active_scene,
+                **snap,
+            }
+            if weekly_summary is not None:
+                doc["weekly_summary"] = weekly_summary
+            write_daemon_status(doc, root=base)
+            return doc
+
         logs = daemon_logs_dir(base)
         ensure_private_dir(logs, mode=0o700)
         _rotate_log_if_needed(logs / "daemon.out.log")
         _rotate_log_if_needed(logs / "daemon.err.log")
-        _scene_mod.set_scene(scene)
+
+        # Reuse ONE Wi-Fi backend instance across startup scene resolution and
+        # CaptureEngine so `diting.app --args connection` is never spawned twice.
+        wifi_backend = (
+            backend if backend is not None else _cli_backend.get_wifi_backend()()
+        )
+        if resolve_startup_scene:
+            (
+                active_scene,
+                active_scene_source,
+                _banner,
+            ) = _cli_args._resolve_scene_at_startup(
+                cli_scene,
+                backend=wifi_backend,
+            )
+            defaults = _scene_mod.scene_defaults(active_scene)
+            active_ble_gate = defaults.get("ble_presence_gate_s", 5.0)
+            active_lan_probe = _cli_args._resolve_lan_active_probe_with_warning(
+                scene_default=defaults.get("lan_active_probe", True),
+            )
+            active_lan_upnp = _lan_probes.resolve_upnp_fetch_enabled()
+            if active_scene != lock_rec.get("scene"):
+                lock_rec["scene"] = active_scene
+                atomic_write_text(
+                    daemon_lock_path(base),
+                    json.dumps(lock_rec, ensure_ascii=False, indent=2) + "\n",
+                    mode=0o600,
+                )
+
+        _scene_mod.set_scene(active_scene)
 
         helper_bin = _helper.find_helper()
         ble_bin = (
@@ -619,7 +719,6 @@ async def run_daemon_async(
             if helper_bin and _helper.has_ble_scan_subcommand(helper_bin)
             else None
         )
-        wifi_backend = backend if backend is not None else MacOSWiFiBackend()
         inv = load_inventory()
         logger = EventLogger.to_path(
             logs / "daemon-events.jsonl",
@@ -631,17 +730,17 @@ async def run_daemon_async(
             inv,
             logger=logger,
             sensors=ALL_SENSORS,
-            scene_source=scene_source,
+            scene_source=active_scene_source,
             ble_helper_path=ble_bin,
-            ble_presence_gate_s=ble_presence_gate_s,
-            lan_active_probe=lan_active_probe,
-            lan_upnp_fetch=lan_upnp_fetch,
+            ble_presence_gate_s=active_ble_gate,
+            lan_active_probe=active_lan_probe,
+            lan_upnp_fetch=active_lan_upnp,
             notify=True,
             on_status_change=status_wakeup.set,
         )
         # Initialize `startup_conn` and `_companion_sink` BEFORE writing the
-        # initial `daemon-status.json` so consumers never observe a false
-        # startup `"disassociated"` / `"companion_paired": false` window.
+        # full live `daemon-status.json` so consumers transition directly from
+        # `warming_up: True` to live association + companion truth.
         engine.prepare()
 
         async def _status_publisher() -> None:
@@ -658,7 +757,7 @@ async def run_daemon_async(
                         payload = build_desktop_status_payload(
                             online=True,
                             link_state=str(doc.get("link_state") or "unknown"),
-                            scene=scene,
+                            scene=active_scene,
                             lan_count=int(doc.get("lan_count") or 0),
                             ble_count=int(doc.get("ble_count") or 0),
                             camera_enabled=bool(doc.get("camera_enabled", False)),
@@ -675,6 +774,7 @@ async def run_daemon_async(
                         )
                         if status_throttle.should_emit(payload):
                             sink.offer_silent(payload)
+                            _nudge_flush(sink)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 — keep status loop alive
@@ -714,13 +814,18 @@ async def run_daemon_async(
                 pass
         if engine is not None:
             try:
+                from .companion.runtime import (
+                    _nudge_flush,
+                    build_desktop_status_payload,
+                )
+
                 doc = _write_live_status(running_flag=False)
                 sink = engine._companion_sink
                 if sink is not None and not sink.is_unpaired():
                     offline_payload = build_desktop_status_payload(
                         online=False,
                         link_state=str(doc.get("link_state") or "unknown"),
-                        scene=scene,
+                        scene=active_scene,
                         lan_count=int(doc.get("lan_count") or 0),
                         ble_count=int(doc.get("ble_count") or 0),
                         camera_enabled=bool(doc.get("camera_enabled", False)),
@@ -737,7 +842,19 @@ async def run_daemon_async(
                 pass
         else:
             try:
-                _write_live_status(running_flag=False)
+                write_daemon_status(
+                    {
+                        "running": False,
+                        "warming_up": False,
+                        "pid": None,
+                        "started_at": lock_rec["started_at"],
+                        "updated_at": datetime.now(timezone.utc).astimezone().isoformat(),
+                        "version": __version__,
+                        "hostname": hostname,
+                        "scene": active_scene,
+                    },
+                    root=base,
+                )
             except Exception:
                 pass
         if logger is not None:

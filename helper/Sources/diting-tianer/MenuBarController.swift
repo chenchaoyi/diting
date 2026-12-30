@@ -271,10 +271,19 @@ final class DirectoryFileWatcher {
 
     func start() {
         stop()
+        let existed = FileManager.default.fileExists(atPath: directoryURL.path)
         try? FileManager.default.createDirectory(
             at: directoryURL,
-            withIntermediateDirectories: true
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: NSNumber(value: 0o700)]
         )
+        let lastComp = directoryURL.lastPathComponent
+        if !existed || lastComp == ".diting" || lastComp == "diting" {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: NSNumber(value: 0o700)],
+                ofItemAtPath: directoryURL.path
+            )
+        }
         let opened = open(directoryURL.path, O_EVTONLY)
         guard opened >= 0 else { return }
         fd = opened
@@ -403,6 +412,30 @@ func dotStateForSnapshot(_ snap: MenuSnapshot) -> StatusBarDotState {
     return .healthy
 }
 
+/// Verify daemon liveness using a non-blocking `flock(LOCK_EX | LOCK_NB)` probe on
+/// `<stateDir>/daemon.flock` when present (falling back to `kill(pid, 0)` only when
+/// `daemon.flock` is absent in synthetic unit tests) so recycled PIDs never fake `"running"`.
+func isDaemonAliveInStateDir(_ dir: URL, pid: Int) -> Bool {
+    guard pid > 0 else { return false }
+    let flockPath = dir.appendingPathComponent("daemon.flock").path
+    if FileManager.default.fileExists(atPath: flockPath) {
+        let fd = open(flockPath, O_RDONLY)
+        if fd >= 0 {
+            defer { close(fd) }
+            if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+                let err = errno
+                if err == EWOULDBLOCK || err == EAGAIN {
+                    return true
+                }
+            } else {
+                _ = flock(fd, LOCK_UN)
+                return false
+            }
+        }
+    }
+    return kill(pid_t(pid), 0) == 0
+}
+
 func readLiveMenuSnapshot(
     radioProvider: () -> LiveRadioSnapshot = readSystemLiveRadio,
     nowEpoch: Double = Date().timeIntervalSince1970
@@ -412,14 +445,14 @@ func readLiveMenuSnapshot(
     snap.plistInstalled = FileManager.default.fileExists(atPath: launchAgentPlistURL().path)
     snap.version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
 
-    // Verify live daemon PID against daemon.lock so crashed daemons never show running.
-    // Do NOT accept `errno == EPERM`: `diting daemon` runs under the current UID, so
-    // `EPERM` means the PID was recycled by another user (e.g. root) after crash/reboot.
+    // Verify live daemon via `daemon.flock` kernel lock (fallback `kill(pid, 0)` when
+    // `daemon.flock` is absent in synthetic tests) so crashed daemons or recycled PIDs
+    // never report running.
     let lockURL = dir.appendingPathComponent("daemon.lock")
     if let data = try? Data(contentsOf: lockURL),
        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
        let pid = obj["pid"] as? Int, pid > 0 {
-        if kill(pid_t(pid), 0) == 0 {
+        if isDaemonAliveInStateDir(dir, pid: pid) {
             snap.daemonRunning = true
             snap.daemonPid = pid
         }
@@ -446,7 +479,11 @@ func readLiveMenuSnapshot(
     if snap.daemonRunning {
         let updatedEpoch = parseISO8601EpochSeconds(statusObj?["updated_at"] as? String)
         let isFreshStatus: Bool = {
-            guard let obj = statusObj, (obj["running"] as? Bool) != false else { return false }
+            guard let obj = statusObj,
+                  (obj["running"] as? Bool) != false,
+                  (obj["warming_up"] as? Bool) != true else {
+                return false
+            }
             guard let ts = updatedEpoch else { return true }
             return (nowEpoch - ts) <= kFreshDaemonStatusMaxAgeS
         }()
@@ -603,10 +640,13 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
     private let popover = NSPopover()
     private let contextMenu = NSMenu()
     let viewModel = MenuBarViewModel()
+    var cliTimeoutSeconds: TimeInterval = 35.0
+    var currentPopoverBehavior: NSPopover.Behavior { popover.behavior }
     private let onOpenSetup: () -> Void
     private let radioProvider: () -> LiveRadioSnapshot
     private let terminalOpener: (URL) -> Bool
-    private let bgQueue = DispatchQueue(label: "dev.ccy.diting.menubar.cli", qos: .userInitiated)
+    private var activeCheckupProcess: Process?
+    private var activeCheckupGeneration: Int = 0
     private var refreshTimer: Timer?
     private var fileWatchers: [DirectoryFileWatcher] = []
     private var systemSleeping = false
@@ -954,6 +994,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         viewModel.onRunCheckup = { [weak self] in
             self?.runInlineCheckup()
         }
+        viewModel.onCancelCheckup = { [weak self] hideDrawer in
+            self?.cancelInlineCheckup(hideDrawer: hideDrawer)
+        }
         viewModel.onCopyCheckupReport = { [weak self] in
             self?.copyCheckupReportMarkdown()
         }
@@ -968,16 +1011,21 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
 
     private func runDitingCapture(
         _ subargs: [String],
+        timeout: TimeInterval? = nil,
+        onProcessStarted: ((Process) -> Void)? = nil,
         completion: @escaping (_ status: Int32, _ stdout: String, _ stderr: String) -> Void
     ) {
+        let zh = viewModel.zh || (detectHelperLang() == .zh)
         guard let cli = resolveDitingCLI() else {
+            let msg = zh ? "未找到 diting 命令行工具" : "diting CLI not found"
             DispatchQueue.main.async {
-                completion(127, "", "diting CLI not found")
+                completion(127, "", msg)
             }
             return
         }
-        let lang = detectHelperLang() == .zh ? "zh" : "en"
-        bgQueue.async {
+        let lang = zh ? "zh" : "en"
+        let effectiveTimeout = timeout ?? cliTimeoutSeconds
+        DispatchQueue.global(qos: .userInitiated).async {
             let task = Process()
             task.executableURL = URL(fileURLWithPath: cli)
             task.arguments = subargs
@@ -996,13 +1044,68 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
                 }
                 return
             }
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            if let onProcessStarted {
+                DispatchQueue.main.async {
+                    onProcessStarted(task)
+                }
+            }
+
+            let stateLock = NSLock()
+            var didTimeout = false
+            let watchdog = DispatchWorkItem {
+                if task.isRunning {
+                    stateLock.lock()
+                    didTimeout = true
+                    stateLock.unlock()
+                    task.terminate()
+                    let pid = task.processIdentifier
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) {
+                        if task.isRunning && pid > 0 {
+                            _ = kill(pid, SIGKILL)
+                        }
+                    }
+                }
+            }
+            if effectiveTimeout > 0 {
+                DispatchQueue.global(qos: .utility).asyncAfter(
+                    deadline: .now() + effectiveTimeout,
+                    execute: watchdog
+                )
+            }
+
+            var outData = Data()
+            var errData = Data()
+            let pipeGroup = DispatchGroup()
+            pipeGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                pipeGroup.leave()
+            }
+            pipeGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                pipeGroup.leave()
+            }
+
+            pipeGroup.wait()
             task.waitUntilExit()
+            watchdog.cancel()
+
+            stateLock.lock()
+            let timedOut = didTimeout
+            stateLock.unlock()
+
             let outStr = String(data: outData, encoding: .utf8) ?? ""
-            let errStr = String(data: errData, encoding: .utf8) ?? ""
+            var errStr = String(data: errData, encoding: .utf8) ?? ""
+            if timedOut && errStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let secs = max(1, Int(effectiveTimeout.rounded()))
+                errStr = zh
+                    ? "命令执行超时（超过 \(secs) 秒）"
+                    : "Command timed out after \(secs)s"
+            }
+            let status: Int32 = timedOut ? 124 : task.terminationStatus
             DispatchQueue.main.async {
-                completion(task.terminationStatus, outStr, errStr)
+                completion(status, outStr, errStr)
             }
         }
     }
@@ -1019,14 +1122,27 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
 
     func runInlineCheckup() {
         guard !viewModel.checkupRunning else { return }
+        activeCheckupGeneration += 1
+        let gen = activeCheckupGeneration
         viewModel.pairingExpanded = false
         viewModel.checkupExpanded = true
         viewModel.checkupRunning = true
+        viewModel.checkupCancelled = false
         viewModel.checkupError = nil
         popover.behavior = .semitransient
 
-        runDitingCapture(["checkup", "--duration", "8s", "--json"]) { [weak self] code, out, err in
-            guard let self else { return }
+        runDitingCapture(
+            ["checkup", "--duration", "8s", "--json"],
+            onProcessStarted: { [weak self] proc in
+                guard let self, self.activeCheckupGeneration == gen else {
+                    if proc.isRunning { proc.terminate() }
+                    return
+                }
+                self.activeCheckupProcess = proc
+            }
+        ) { [weak self] code, out, err in
+            guard let self, self.activeCheckupGeneration == gen else { return }
+            self.activeCheckupProcess = nil
             self.viewModel.checkupRunning = false
             self.popover.behavior = .transient
             if let data = out.data(using: .utf8),
@@ -1036,13 +1152,39 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
                 return
             }
             if code != 0 {
-                self.viewModel.checkupError = self.parseCLIError(err, fallback: "checkup failed")
+                let fb = self.viewModel.zh ? "隐私体检执行失败" : "checkup failed"
+                self.viewModel.checkupError = self.parseCLIError(err, fallback: fb)
             } else {
                 self.viewModel.checkupError = self.viewModel.zh
                     ? "未能解析体检结果 JSON"
                     : "Unable to parse checkup JSON output"
             }
         }
+    }
+
+    func cancelInlineCheckup(hideDrawer: Bool = false) {
+        activeCheckupGeneration += 1
+        if let proc = activeCheckupProcess {
+            activeCheckupProcess = nil
+            if proc.isRunning {
+                proc.terminate()
+                let pid = proc.processIdentifier
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
+                    if proc.isRunning && pid > 0 {
+                        _ = kill(pid, SIGKILL)
+                    }
+                }
+            }
+        }
+        viewModel.checkupRunning = false
+        viewModel.checkupError = nil
+        if hideDrawer {
+            viewModel.checkupExpanded = false
+            viewModel.checkupCancelled = false
+        } else {
+            viewModel.checkupCancelled = (viewModel.checkupReport == nil)
+        }
+        popover.behavior = .transient
     }
 
     func copyCheckupReportMarkdown() {
@@ -1070,7 +1212,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
                   let chan = obj["channel"] as? String,
                   let relay = obj["relay_url"] as? String else {
                 self.viewModel.inlineIsError = true
-                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "companion pair failed")
+                let fb = self.viewModel.zh ? "生成配对通道失败" : "companion pair failed"
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: fb)
                 return
             }
             self.refreshState()
@@ -1089,7 +1232,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
             self.viewModel.confirmRotate = false
             if code != 0 {
                 self.viewModel.inlineIsError = true
-                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "companion unpair failed")
+                let fb = self.viewModel.zh ? "解除手机配对失败" : "companion unpair failed"
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: fb)
                 return
             }
             self.viewModel.pairingExpanded = false
@@ -1103,7 +1247,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
             let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
             guard code == 0, !trimmed.isEmpty else {
                 self.viewModel.inlineIsError = true
-                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "report failed")
+                let fb = self.viewModel.zh ? "生成 7 天周报失败" : "report failed"
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: fb)
                 return
             }
             NSPasteboard.general.clearContents()
@@ -1161,7 +1306,10 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
             self.viewModel.daemonBusy = false
             if code != 0 {
                 self.viewModel.inlineIsError = true
-                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "daemon \(action) failed")
+                let fb = self.viewModel.zh
+                    ? (action == "stop" ? "停止后台守护进程失败" : "启动后台守护进程失败")
+                    : "daemon \(action) failed"
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: fb)
             }
             self.refreshState()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
@@ -1179,7 +1327,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
             self.viewModel.daemonBusy = false
             if code != 0 {
                 self.viewModel.inlineIsError = true
-                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "daemon restart failed")
+                let fb = self.viewModel.zh ? "重启后台守护进程失败" : "daemon restart failed"
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: fb)
             }
             self.refreshState()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
@@ -1198,7 +1347,10 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
             self.viewModel.daemonBusy = false
             if code != 0 {
                 self.viewModel.inlineIsError = true
-                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "daemon \(action) failed")
+                let fb = self.viewModel.zh
+                    ? (action == "install" ? "开启开机自启失败" : "关闭开机自启失败")
+                    : "daemon \(action) failed"
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: fb)
             }
             self.refreshState()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
@@ -1217,7 +1369,10 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
             self.viewModel.cameraBusy = false
             if code != 0 {
                 self.viewModel.inlineIsError = true
-                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "companion camera \(next) failed")
+                let fb = self.viewModel.zh
+                    ? (next == "on" ? "开启远程相机失败" : "关闭远程相机失败")
+                    : "companion camera \(next) failed"
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: fb)
                 return
             }
             self.refreshState()

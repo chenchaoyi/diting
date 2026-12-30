@@ -16,12 +16,16 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .paths import atomic_write_text, resolve_user_file
 
 DEFAULT_LOSS_THRESHOLD = 3
 MAX_OUTAGE_RECORDS = 500
+WAN_HEALTHY_WINDOW_S = 5.0
+SUSPEND_WALL_DRIFT_S = 5.0
+SUSPEND_SAMPLE_GAP_S = 20.0
+POST_WAKE_GRACE_S = 12.0
 
 
 def default_outage_log_path() -> Path:
@@ -184,15 +188,24 @@ class OutageTracker:
         store: OutageStore | None = None,
         *,
         loss_threshold: int = DEFAULT_LOSS_THRESHOLD,
+        monotonic: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
     ) -> None:
         self._store = store
         self._loss_threshold = max(1, int(loss_threshold))
+        self._monotonic = monotonic
+        self._wall_clock = wall_clock
         self._consec_losses: dict[str, int] = {}
         self._first_loss_ts: dict[str, datetime] = {}
         self._active: dict[str, _ActiveOutage] = {}
         self._history: list[OutageRecord] = []
         self._cached_recent_count: int = 0
         self._cached_recent_mono: float = 0.0
+        self._last_wall_s: float | None = None
+        self._last_mono_s: float | None = None
+        self._wake_grace_until_mono: float = 0.0
+        self._last_wan_ok_mono: float | None = None
+        self._last_wan_ok_ts: datetime | None = None
 
     @property
     def active_targets(self) -> tuple[str, ...]:
@@ -201,6 +214,65 @@ class OutageTracker:
     @property
     def session_records(self) -> list[OutageRecord]:
         return list(self._history)
+
+    def _reset_inflight_for_suspend(self, now_mono: float) -> None:
+        self._active.clear()
+        self._consec_losses.clear()
+        self._first_loss_ts.clear()
+        self._last_wan_ok_mono = None
+        self._last_wan_ok_ts = None
+        self._wake_grace_until_mono = now_mono + POST_WAKE_GRACE_S
+
+    def _check_suspend_and_update_clocks(self) -> tuple[float, bool]:
+        """Advance tracked clocks; if Mac lid-close sleep or process suspend
+        occurred, clear in-flight streaks and arm a 12s post-wake grace window."""
+        now_mono = float(self._monotonic())
+        now_wall = float(self._wall_clock())
+        if self._last_mono_s is not None and self._last_wall_s is not None:
+            dt_mono = now_mono - self._last_mono_s
+            dt_wall = now_wall - self._last_wall_s
+            if (
+                (dt_wall - dt_mono) > SUSPEND_WALL_DRIFT_S
+                or dt_mono > SUSPEND_SAMPLE_GAP_S
+            ):
+                self._reset_inflight_for_suspend(now_mono)
+                self._last_mono_s = now_mono
+                self._last_wall_s = now_wall
+                return now_mono, True
+        self._last_mono_s = now_mono
+        self._last_wall_s = now_wall
+        return now_mono, (now_mono < self._wake_grace_until_mono)
+
+    def is_in_wake_grace(self) -> bool:
+        return float(self._monotonic()) < self._wake_grace_until_mono
+
+    def is_wan_healthy(
+        self,
+        *,
+        now_mono: float | None = None,
+        ts: datetime | None = None,
+    ) -> bool:
+        """Return True when WAN transit succeeded within ~5s with 0 consecutive losses."""
+        if self._last_wan_ok_mono is None:
+            return False
+        if self._consec_losses.get("wan", 0) > 0 or "wan" in self._active:
+            return False
+        cur_mono = float(self._monotonic()) if now_mono is None else now_mono
+        if (cur_mono - self._last_wan_ok_mono) > WAN_HEALTHY_WINDOW_S:
+            return False
+        if ts is not None and self._last_wan_ok_ts is not None:
+            dt_ts = (
+                ts.astimezone(timezone.utc)
+                - self._last_wan_ok_ts.astimezone(timezone.utc)
+            ).total_seconds()
+            if dt_ts > WAN_HEALTHY_WINDOW_S or dt_ts < -WAN_HEALTHY_WINDOW_S:
+                return False
+        return True
+
+    def should_suppress_router_loss(self, *, ts: datetime | None = None) -> bool:
+        """True when router ICMP loss should be suppressed due to post-wake
+        grace or healthy upstream WAN transit (router CoPP rate limiting)."""
+        return self.is_in_wake_grace() or self.is_wan_healthy(ts=ts)
 
     def _finish(self, key: str, ended_at: datetime) -> OutageRecord | None:
         act = self._active.pop(key, None)
@@ -238,7 +310,7 @@ class OutageTracker:
         (cached for 15s so 5s daemon status snapshots stay lightweight)."""
         if self._store is None:
             return len(self._history)
-        now_mono = time.monotonic()
+        now_mono = float(self._monotonic())
         if (
             self._cached_recent_mono > 0.0
             and (now_mono - self._cached_recent_mono) < 15.0
@@ -264,7 +336,23 @@ class OutageTracker:
         Returns a closed :class:`OutageRecord` when an active outage recovers,
         otherwise ``None``.
         """
+        now_mono, in_grace = self._check_suspend_and_update_clocks()
         if lost:
+            if in_grace:
+                return None
+            if target == "router" and self.is_wan_healthy(now_mono=now_mono, ts=ts):
+                # Enterprise/home router ICMP CoPP: WAN packets are transiting
+                # through the gateway cleanly, so control-plane ICMP drops are
+                # not a forwarding outage. Keep at most pre-threshold streak in
+                # case WAN itself fails on the next sample tick.
+                prev = self._consec_losses.get("router", 0)
+                if prev == 0:
+                    self._first_loss_ts["router"] = ts
+                self._consec_losses["router"] = min(
+                    max(0, self._loss_threshold - 1),
+                    prev + 1,
+                )
+                return None
             streak = self._consec_losses.get(target, 0) + 1
             self._consec_losses[target] = streak
             if streak == 1:
@@ -288,6 +376,15 @@ class OutageTracker:
         # Successful reply resets loss streak and closes any active outage.
         self._consec_losses[target] = 0
         self._first_loss_ts.pop(target, None)
+        if target == "wan":
+            self._last_wan_ok_mono = now_mono
+            self._last_wan_ok_ts = ts
+            # A live WAN reply proves gateway forwarding is healthy; discard any
+            # pending or CoPP-only router loss_burst state without billing an outage.
+            if "router" in self._active and self._active["router"].cause == "loss_burst":
+                self._active.pop("router", None)
+            self._consec_losses.pop("router", None)
+            self._first_loss_ts.pop("router", None)
         if target in self._active:
             return self._finish(target, ts)
         return None
@@ -301,6 +398,7 @@ class OutageTracker:
         gateway_ip: str | None = None,
     ) -> OutageRecord | None:
         """Feed a Wi-Fi ``associated`` / ``disassociated`` transition."""
+        _now_mono, in_grace = self._check_suspend_and_update_clocks()
         if state == "disassociated":
             # Clear in-flight router/wan loss streaks so a multi-hour Wi-Fi
             # disconnect or sleep is recorded once as a `wifi` disassociation
@@ -309,6 +407,10 @@ class OutageTracker:
                 self._active.pop(sub, None)
                 self._consec_losses.pop(sub, None)
                 self._first_loss_ts.pop(sub, None)
+            self._last_wan_ok_mono = None
+            self._last_wan_ok_ts = None
+            if in_grace:
+                return None
             if "wifi" not in self._active:
                 self._active["wifi"] = _ActiveOutage(
                     started_at=ts,

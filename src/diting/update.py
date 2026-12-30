@@ -150,8 +150,45 @@ def is_homebrew_install(executable: str | Path | None = None) -> bool:
     return "/Caskroom/diting/" in resolved
 
 
-def run_homebrew_upgrade(*, brew_bin: str | None = None) -> int:
-    """Delegate an upgrade to `brew upgrade --cask diting`."""
+def _is_menubar_lock_held(state_root: Path) -> bool:
+    """Return True iff a live ``diting.app`` Menu Bar instance holds ``menubar.lock``."""
+    import fcntl
+
+    lock_path = state_root / "menubar.lock"
+    if not lock_path.is_file():
+        return False
+    fd = -1
+    try:
+        fd = os.open(str(lock_path), os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        else:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            return False
+    except OSError:
+        return False
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def run_homebrew_upgrade(
+    *,
+    brew_bin: str | None = None,
+    app_bundle: Path | None = None,
+) -> int:
+    """Delegate an upgrade to ``brew upgrade --cask diting`` and restore active
+    ``diting daemon`` / ``diting.app`` Menu Bar services afterwards."""
+    from . import daemon as _daemon
+
     brew = brew_bin or shutil.which("brew")
     if not brew:
         for candidate in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew"):
@@ -160,13 +197,69 @@ def run_homebrew_upgrade(*, brew_bin: str | None = None) -> int:
                 break
     if not brew:
         raise FileNotFoundError("Homebrew (`brew`) not found on PATH")
+
+    state_root = _daemon.state_dir()
+    had_plist = _daemon.launch_agent_plist_path().is_file()
+    was_daemon_running, _ = _daemon.is_daemon_running(state_root, exclude_self=False)
+    was_menubar_running = _is_menubar_lock_held(state_root)
+
     cmd = (
         ["/usr/bin/arch", "-arm64", brew, "upgrade", "--cask", "diting"]
         if _is_rosetta_on_arm64()
         else [brew, "upgrade", "--cask", "diting"]
     )
     proc = subprocess.run(cmd)
-    return proc.returncode
+    if proc.returncode != 0:
+        return proc.returncode
+
+    brew_diting = Path(brew).resolve().parent / "diting"
+    diting_cli = (
+        str(brew_diting)
+        if brew_diting.is_file() and os.access(brew_diting, os.X_OK)
+        else shutil.which("diting")
+    )
+    if diting_cli and (had_plist or was_daemon_running):
+        action = "install" if had_plist else "restart"
+        restore_cmd = (
+            ["/usr/bin/arch", "-arm64", diting_cli, "daemon", action]
+            if _is_rosetta_on_arm64()
+            else [diting_cli, "daemon", action]
+        )
+        try:
+            subprocess.run(
+                restore_cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=25.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    if was_menubar_running:
+        candidates = (
+            [app_bundle]
+            if app_bundle is not None
+            else [
+                Path("/Applications/diting.app"),
+                Path.home() / "Applications" / "diting.app",
+            ]
+        )
+        for bundle in candidates:
+            if bundle.is_dir():
+                try:
+                    subprocess.run(
+                        ["/usr/bin/open", "-g", "-n", str(bundle)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10.0,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                break
+
+    return 0
 
 
 def run_installer(tag: str, *, lang: str | None = None,

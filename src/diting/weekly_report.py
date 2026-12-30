@@ -37,7 +37,9 @@ def _score_to_grade(score: int) -> str:
         return "B"
     if score >= 60:
         return "C"
-    return "D"
+    if score >= 45:
+        return "D"
+    return "F"
 
 
 def _scores_to_sparkline(scores: list[int]) -> str:
@@ -62,13 +64,27 @@ def _default_logs_dirs() -> list[Path]:
     return [logs_dir] if logs_dir.is_dir() else []
 
 
-def _read_recent_log_events(
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw)
+        return (
+            dt.replace(tzinfo=timezone.utc)
+            if dt.tzinfo is None
+            else dt.astimezone(timezone.utc)
+        )
+    except ValueError:
+        return None
+
+
+def _read_recent_log_events_with_span(
     logs_dirs: list[Path],
     *,
     cutoff_utc: datetime,
     ref_utc: datetime,
     target_tz: tzinfo | None = None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], datetime | None]:
     cutoff_epoch = cutoff_utc.timestamp()
     candidates: list[Path] = []
     seen_paths: set[Path] = set()
@@ -97,23 +113,50 @@ def _read_recent_log_events(
                 candidates.append(p)
 
     events: list[dict[str, Any]] = []
+    earliest_utc: datetime | None = None
     wanted_types = {"latency_spike", "loss_burst", "roam", "rf_stir"}
     for p in candidates:
         try:
             size = p.stat().st_size
             with p.open("rb") as fh:
+                head_raw = fh.read(min(4096, size))
+                for hline in head_raw.decode("utf-8", errors="replace").splitlines():
+                    if not hline or '"ts"' not in hline:
+                        continue
+                    try:
+                        hobj = json.loads(hline)
+                    except ValueError:
+                        continue
+                    if isinstance(hobj, dict):
+                        h_dt = _parse_iso_utc(hobj.get("ts"))
+                        if h_dt is not None and h_dt <= ref_utc:
+                            if earliest_utc is None or h_dt < earliest_utc:
+                                earliest_utc = h_dt
+                            break
                 if size > _MAX_LOG_TAIL_BYTES:
                     fh.seek(size - _MAX_LOG_TAIL_BYTES, os.SEEK_SET)
                     raw = fh.read()
                     nl = raw.find(b"\n")
                     raw = raw[nl + 1 :] if nl >= 0 else b""
                 else:
+                    fh.seek(0, os.SEEK_SET)
                     raw = fh.read()
             text = raw.decode("utf-8", errors="replace")
         except OSError:
             continue
         for line in text.splitlines():
-            if not line or '"type"' not in line:
+            if not line or '"ts"' not in line:
+                continue
+            if earliest_utc is None:
+                try:
+                    probe_obj = json.loads(line)
+                except ValueError:
+                    probe_obj = None
+                if isinstance(probe_obj, dict):
+                    p_dt = _parse_iso_utc(probe_obj.get("ts"))
+                    if p_dt is not None and p_dt <= ref_utc:
+                        earliest_utc = p_dt
+            if '"type"' not in line:
                 continue
             try:
                 obj = json.loads(line)
@@ -121,50 +164,89 @@ def _read_recent_log_events(
                 continue
             if not isinstance(obj, dict):
                 continue
+            dt_utc = _parse_iso_utc(obj.get("ts"))
+            if dt_utc is None:
+                continue
+            if dt_utc <= ref_utc and (earliest_utc is None or dt_utc < earliest_utc):
+                earliest_utc = dt_utc
             ev_type = obj.get("type")
             if ev_type not in wanted_types:
                 continue
-            ts_raw = obj.get("ts")
-            if not isinstance(ts_raw, str):
-                continue
-            try:
-                dt = datetime.fromisoformat(ts_raw)
-                dt_utc = (
-                    dt.replace(tzinfo=timezone.utc)
-                    if dt.tzinfo is None
-                    else dt.astimezone(timezone.utc)
-                )
-            except ValueError:
-                continue
             if cutoff_utc <= dt_utc <= ref_utc:
+                obj["_dt_utc"] = dt_utc
                 obj["_dt_local"] = (
                     dt_utc.astimezone(target_tz)
                     if target_tz is not None
-                    else dt.astimezone()
+                    else dt_utc.astimezone()
                 )
                 events.append(obj)
+    return events, earliest_utc
+
+
+def _read_recent_log_events(
+    logs_dirs: list[Path],
+    *,
+    cutoff_utc: datetime,
+    ref_utc: datetime,
+    target_tz: tzinfo | None = None,
+) -> list[dict[str, Any]]:
+    events, _ = _read_recent_log_events_with_span(
+        logs_dirs,
+        cutoff_utc=cutoff_utc,
+        ref_utc=ref_utc,
+        target_tz=target_tz,
+    )
     return events
+
+
+def _outage_duration_weight(rec: OutageRecord) -> float:
+    """Duration-weighted outage incident points (<15s: 0.6, 15-60s: 1.5, >=60s: 3.0)."""
+    dur = max(0.0, float(rec.duration_s))
+    if dur < 15.0:
+        return 0.6
+    if dur < 60.0:
+        return 1.5
+    return 3.0
 
 
 def _compute_score(
     *,
     window_s: float,
     total_downtime_s: float,
-    wan_count: int,
-    router_count: int,
-    wifi_count: int,
-    spike_count: int,
-    burst_count: int,
+    monitored_window_s: float | None = None,
+    weighted_outage_pts: float | None = None,
+    wan_count: int = 0,
+    router_count: int = 0,
+    wifi_count: int = 0,
+    spike_count: int = 0,
+    burst_count: int = 0,
 ) -> int:
-    downtime_ratio = min(1.0, max(0.0, total_downtime_s / max(1.0, window_s)))
-    # 1% downtime -> -15 pts; >= 3% downtime -> -45 pts cap.
-    downtime_penalty = min(45.0, downtime_ratio * 1500.0)
-    outage_penalty = min(
-        30.0,
-        (wan_count * 3.0) + (router_count * 3.0) + (wifi_count * 2.0),
-    )
-    spike_penalty = min(15.0, spike_count * 0.5)
-    burst_penalty = min(10.0, burst_count * 1.5)
+    clean_window_s = max(1.0, float(window_s))
+    obs_s = clean_window_s if monitored_window_s is None else float(monitored_window_s)
+    # Use at least a 1-day denominator (capped by window_s) so a brief blip
+    # right after daemon install is normalized fairly per monitored day.
+    eff_window_s = max(min(clean_window_s, 86400.0), min(clean_window_s, obs_s))
+    monitored_days = max(1.0, eff_window_s / 86400.0)
+
+    downtime_ratio = min(1.0, max(0.0, total_downtime_s / eff_window_s))
+    # 1% downtime -> -15 pts; >= 3.67% downtime -> -55 pts cap.
+    downtime_penalty = min(55.0, downtime_ratio * 1500.0)
+
+    if weighted_outage_pts is None:
+        weighted_outage_pts = (
+            (wan_count * 3.0) + (router_count * 3.0) + (wifi_count * 2.0)
+        )
+    outage_rate_per_day = max(0.0, float(weighted_outage_pts)) / monitored_days
+    outage_penalty = min(30.0, outage_rate_per_day * 2.5)
+
+    # 15+ spikes/day approaches the -15 cap (1.0 pt per spike/day).
+    spike_rate_per_day = max(0.0, float(spike_count)) / monitored_days
+    spike_penalty = min(15.0, spike_rate_per_day * 1.0)
+
+    # Standalone loss bursts (excluding bursts already covered by OutageRecords).
+    burst_rate_per_day = max(0.0, float(burst_count)) / monitored_days
+    burst_penalty = min(10.0, burst_rate_per_day * 2.0)
+
     raw = 100.0 - downtime_penalty - outage_penalty - spike_penalty - burst_penalty
     return max(0, min(100, int(round(raw))))
 
@@ -208,9 +290,10 @@ def _analyze_familiarity_devices(
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return empty
-    records = doc.get("records") if isinstance(doc, dict) else None
-    if not isinstance(records, dict):
+    if not isinstance(doc, dict):
         return empty
+    nested = doc.get("records")
+    records = nested if isinstance(nested, dict) else doc
 
     cutoff_day = cutoff_local.date().isoformat()
     ref_day = ref_local.date().isoformat()
@@ -390,24 +473,49 @@ def build_weekly_report(
         }
 
     resolved_logs = logs_dirs if logs_dirs is not None else _default_logs_dirs()
-    log_events = _read_recent_log_events(
+    log_events, earliest_log_utc = _read_recent_log_events_with_span(
         resolved_logs,
         cutoff_utc=cutoff_utc,
         ref_utc=ref_utc,
         target_tz=target_tz,
     )
 
+    outage_windows_utc: list[tuple[float, float]] = []
+    earliest_outage_utc: datetime | None = None
+    for rec in outages:
+        st_utc = _parse_iso_utc(rec.started_at)
+        en_utc = _parse_iso_utc(rec.ended_at)
+        if st_utc is not None:
+            if earliest_outage_utc is None or st_utc < earliest_outage_utc:
+                earliest_outage_utc = st_utc
+            end_epoch = (
+                en_utc.timestamp()
+                if en_utc is not None
+                else st_utc.timestamp() + max(0.0, rec.duration_s)
+            )
+            outage_windows_utc.append((st_utc.timestamp() - 5.0, end_epoch + 5.0))
+
+    earliest_candidates = [
+        dt for dt in (earliest_log_utc, earliest_outage_utc) if dt is not None
+    ]
+    earliest_observed_utc = min(earliest_candidates) if earliest_candidates else None
+
+    def _overlaps_recorded_outage(ev_epoch: float) -> bool:
+        return any(ws <= ev_epoch <= we for ws, we in outage_windows_utc)
+
     spike_count = 0
     burst_count = 0
+    standalone_burst_count = 0
     roam_count = 0
     rf_stir_count = 0
     hour_weights = [0.0] * 24
     spikes_by_day: dict[str, int] = {}
-    bursts_by_day: dict[str, int] = {}
+    standalone_bursts_by_day: dict[str, int] = {}
 
     for ev in log_events:
         ev_type = ev.get("type")
         dt_local: datetime = ev["_dt_local"]
+        dt_utc: datetime = ev.get("_dt_utc") or dt_local.astimezone(timezone.utc)
         day_key = dt_local.date().isoformat()
         h = dt_local.hour
         if ev_type == "latency_spike":
@@ -416,8 +524,12 @@ def build_weekly_report(
             hour_weights[h] += 1.0
         elif ev_type == "loss_burst":
             burst_count += 1
-            bursts_by_day[day_key] = bursts_by_day.get(day_key, 0) + 1
-            hour_weights[h] += 2.5
+            if not _overlaps_recorded_outage(dt_utc.timestamp()):
+                standalone_burst_count += 1
+                standalone_bursts_by_day[day_key] = (
+                    standalone_bursts_by_day.get(day_key, 0) + 1
+                )
+                hour_weights[h] += 2.5
         elif ev_type == "roam":
             roam_count += 1
         elif ev_type == "rf_stir":
@@ -433,6 +545,11 @@ def build_weekly_report(
     # Build up to 7 trailing calendar-day buckets (oldest -> newest).
     num_buckets = max(1, min(14, int(math.ceil(clean_days))))
     start_date = ref_local.date() - timedelta(days=num_buckets - 1)
+    first_monitored_date = (
+        earliest_observed_utc.astimezone(target_tz).date()
+        if earliest_observed_utc is not None
+        else None
+    )
     outages_by_day: dict[str, list[OutageRecord]] = {}
     for rec in outages:
         try:
@@ -446,43 +563,67 @@ def build_weekly_report(
         d = start_date + timedelta(days=offset)
         d_iso = d.isoformat()
         day_recs = outages_by_day.get(d_iso, [])
+        d_spikes = spikes_by_day.get(d_iso, 0)
+        d_standalone_bursts = standalone_bursts_by_day.get(d_iso, 0)
+        is_monitored_day = (
+            True
+            if first_monitored_date is None
+            else (d >= first_monitored_date)
+        )
+        if not is_monitored_day and not day_recs and d_spikes == 0:
+            daily_buckets.append({
+                "date": d_iso,
+                "monitored": False,
+                "score": None,
+                "outages": 0,
+                "downtime_s": 0.0,
+                "spikes": 0,
+            })
+            continue
         day_end = datetime.combine(d + timedelta(days=1), datetime.min.time(), tzinfo=ref_local.tzinfo)
         if day_end > ref_local:
             day_end = ref_local
         day_sum = summarize_outages(day_recs, days=1.0, now=day_end)
-        d_wan = sum(1 for r in day_recs if r.target == "wan")
-        d_rtr = sum(1 for r in day_recs if r.target == "router")
-        d_wifi = sum(1 for r in day_recs if r.target == "wifi")
-        d_spikes = spikes_by_day.get(d_iso, 0)
-        d_bursts = bursts_by_day.get(d_iso, 0)
+        d_weighted = sum(_outage_duration_weight(r) for r in day_recs)
         d_score = _compute_score(
             window_s=86400.0,
+            monitored_window_s=86400.0,
             total_downtime_s=day_sum["total_downtime_s"],
-            wan_count=d_wan,
-            router_count=d_rtr,
-            wifi_count=d_wifi,
+            weighted_outage_pts=d_weighted,
             spike_count=d_spikes,
-            burst_count=d_bursts,
+            burst_count=d_standalone_bursts,
         )
         daily_buckets.append({
             "date": d_iso,
+            "monitored": True,
             "score": d_score,
             "outages": len(day_recs),
             "downtime_s": day_sum["total_downtime_s"],
             "spikes": d_spikes,
         })
 
+    if earliest_observed_utc is not None:
+        eff_start_utc = max(cutoff_utc, earliest_observed_utc)
+        monitored_window_s = max(
+            86400.0,
+            min(window_s, (ref_utc - eff_start_utc).total_seconds()),
+        )
+    else:
+        monitored_window_s = window_s
+
+    total_weighted_outages = sum(_outage_duration_weight(r) for r in outages)
     score = _compute_score(
         window_s=window_s,
+        monitored_window_s=monitored_window_s,
         total_downtime_s=overall["total_downtime_s"],
-        wan_count=attribution["wan"]["count"],
-        router_count=attribution["router"]["count"],
-        wifi_count=attribution["wifi"]["count"],
+        weighted_outage_pts=total_weighted_outages,
         spike_count=spike_count,
-        burst_count=burst_count,
+        burst_count=standalone_burst_count,
     )
     grade = _score_to_grade(score)
-    daily_scores = [int(b["score"]) for b in daily_buckets]
+    daily_scores = [
+        int(b["score"]) for b in daily_buckets if b.get("score") is not None
+    ]
     sparkline = _scores_to_sparkline(daily_scores)
     peak_window = _detect_peak_issue_window(hour_weights)
 

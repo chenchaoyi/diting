@@ -198,6 +198,8 @@ def _gateway_mac_for_router_ip(router_ip: str | None) -> str | None:
 
 def _resolve_scene_at_startup(
     cli_value: str | None,
+    *,
+    backend: object | None = None,
 ) -> tuple[str, str, str | None]:
     """Run the full 5-tier scene resolution at process startup.
 
@@ -214,8 +216,8 @@ def _resolve_scene_at_startup(
     5. Default `home`.
 
     Steps 3-4 require a synchronous ``MacOSWiFiBackend.get_connection()``
-    call. If no Wi-Fi is associated, both tiers are skipped and
-    resolution falls straight to step 5.
+    call. Pass an existing ``backend`` instance to share its connection cache
+    and avoid spawning a second helper probe during daemon startup.
     """
     from .. import scene as _scene_mod
     # Step 1+2+5 — pure-function pass through scene.resolve_scene.
@@ -226,8 +228,10 @@ def _resolve_scene_at_startup(
 
     # Step 3+4: sync read of current Wi-Fi connection.
     try:
-        backend = _backend.get_wifi_backend()()
-        connection = backend.get_connection()
+        active_backend = (
+            backend if backend is not None else _backend.get_wifi_backend()()
+        )
+        connection = active_backend.get_connection()
     except Exception:
         # CoreWLAN unavailable (rare on a Mac) — fall to default.
         return scene_name, source, None
@@ -261,7 +265,7 @@ def _resolve_scene_at_startup(
         # get_scan_results returns the most recent scan from the
         # CoreWLAN cache without forcing a fresh probe (it's the
         # synchronous read of `wifi.cachedScanResults()` in macOS).
-        bssid_count = len(backend.get_scan_results() or [])
+        bssid_count = len(active_backend.get_scan_results() or [])
     except Exception:
         bssid_count = 0
     inferred, reason = _scene_mod.classify_environment(

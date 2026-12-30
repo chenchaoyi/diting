@@ -312,7 +312,7 @@ def test_cli_report_json_and_markdown_modes(
     cli._run_report(["--days", "7", "--json"])
     doc = json.loads(capsys.readouterr().out)
     assert doc["days"] == 7.0
-    assert doc["grade"] in ("A", "B", "C", "D")
+    assert doc["grade"] in ("A", "B", "C", "D", "F")
     assert "attribution" in doc and "devices" in doc
 
     cli._run_report(["--days", "7", "--markdown"])
@@ -415,7 +415,7 @@ def test_daemon_writes_weekly_summary_to_status_json(
     )
     st = daemon.read_daemon_status(tmp_path)
     assert "weekly_summary" in st
-    assert st["weekly_summary"]["grade"] in ("A", "B", "C", "D")
+    assert st["weekly_summary"]["grade"] in ("A", "B", "C", "D", "F")
     assert isinstance(st["weekly_summary"]["daily_scores"], list)
 
 

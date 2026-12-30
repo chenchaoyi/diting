@@ -157,18 +157,25 @@ def _run_analyze(args: list[str]) -> None:
             key=lambda p: p.stat().st_mtime if p.exists() else 0,
             reverse=True,
         )
-        if not candidates:
-            _emit_cli_error(
-                t(
-                    "diting analyze: no log file given and no "
-                    "diting-*.jsonl found in the current directory.\n"
-                    "Pass a path: diting analyze ~/wifi-20260507.jsonl",
-                ),
-                json_mode=json_mode,
-                code=2,
-            )
-            sys.exit(2)
-        paths = [candidates[0]]
+        if candidates:
+            paths = [candidates[0]]
+        else:
+            from .. import daemon as _daemon
+
+            daemon_log = _daemon.daemon_logs_dir() / "daemon-events.jsonl"
+            if daemon_log.is_file():
+                paths = [daemon_log]
+            else:
+                _emit_cli_error(
+                    t(
+                        "diting analyze: no log file given and no "
+                        "diting-*.jsonl found in the current directory.\n"
+                        "Pass a path: diting analyze ~/wifi-20260507.jsonl",
+                    ),
+                    json_mode=json_mode,
+                    code=2,
+                )
+                sys.exit(2)
 
     missing = [p for p in paths if not p.is_file()]
     if missing:

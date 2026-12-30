@@ -134,7 +134,7 @@ def _scan_wifi() -> list[dict]:
     binary = _helper.find_helper()
     if binary is None:
         raise RuntimeError(
-            "diting-tianer helper not found; cannot scan Wi-Fi"
+            "diting.app helper not found; cannot scan Wi-Fi"
         )
     results, _iface, err = _helper.scan_with_error(binary)
     if err is not None:
@@ -176,7 +176,7 @@ async def _scan_ble(duration_s: float) -> list[dict]:
     binary = _helper.find_helper()
     if binary is None:
         raise RuntimeError(
-            "diting-tianer helper not found; cannot scan BLE"
+            "diting.app helper not found; cannot scan BLE"
         )
     poller = BLEPoller(binary, presence_gate_s=0.0)
     latest: dict = {"devices": [], "perm": "unknown"}
@@ -209,7 +209,7 @@ async def _scan_ble(duration_s: float) -> list[dict]:
         if perm == "denied":
             raise RuntimeError(
                 "BLE unavailable (permission: denied) — run `diting setup` or grant "
-                "Bluetooth access to diting-tianer.app in System Settings → Privacy & Security → Bluetooth"
+                "Bluetooth access to diting.app in System Settings → Privacy & Security → Bluetooth"
             )
         if perm == "incompatible":
             raise RuntimeError(
@@ -219,7 +219,7 @@ async def _scan_ble(duration_s: float) -> list[dict]:
         if perm == "unavailable":
             raise RuntimeError(
                 "BLE unavailable (permission: unavailable) — "
-                "reinstall diting-tianer.app or run `diting setup`"
+                "reinstall diting.app or run `diting setup`"
             )
         if perm == "error":
             raise RuntimeError(
@@ -232,7 +232,7 @@ async def _scan_ble(duration_s: float) -> list[dict]:
             if auth in ("denied", "restricted", "not_determined"):
                 raise RuntimeError(
                     f"BLE unavailable (Bluetooth permission: {auth}) — "
-                    "run `diting setup` to grant Bluetooth access to diting-tianer.app"
+                    "run `diting setup` to grant Bluetooth access to diting.app"
                 )
     return [_ble_device_to_dict(d, decode_all) for d in latest["devices"]]
 
@@ -459,7 +459,7 @@ def _format_scan_row(sensor: str, row: dict) -> str:
 
 _RE_SCAN_BLE_AUTH = re.compile(
     r"^BLE unavailable \(Bluetooth permission: (denied|restricted|not_determined)\)"
-    r" — run `diting setup` to grant Bluetooth access to diting-tianer\.app$"
+    r" — run `diting setup` to grant Bluetooth access to (?:diting|diting-tianer)\.app$"
 )
 
 
@@ -473,7 +473,7 @@ def _localize_scan_error(msg: str) -> str:
     if m:
         return t(
             "BLE unavailable (Bluetooth permission: {state}) — "
-            "run `diting setup` to grant Bluetooth access to diting-tianer.app",
+            "run `diting setup` to grant Bluetooth access to diting.app",
             state=t(m.group(1)),
         )
     return msg
