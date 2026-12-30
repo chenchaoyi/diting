@@ -11,6 +11,32 @@ behaviours between releases.
 
 ## [Unreleased]
 
+## [3.1.1] — 2026-12-30
+
+Patch release. **Instant Menu Bar Wi-Fi sync, inline 4-plane Security Checkup drawer, paired daemon deadlock & remote-camera thread-safety fixes, and native Swift `XCTest` Menu Bar harness.**
+
+### Added
+
+- **Inline Menu Bar Security Checkup drawer (`diting.app`).** Clicking `Checkup` in the Menu Bar popover now runs an inline 4-plane privacy & router checkup (`diting checkup --duration 8s --json` — LAN cameras, suspicious Wi-Fi APs, unknown BLE trackers, and gateway security audit) with one-click Markdown report copy and zero `Terminal.app` launch.
+- **Native Swift `XCTest` Menu Bar harness & Six-Layer test architecture gate.** Adds `DitingMenuBarTests` (`cd helper && swift test`: L1 snapshot/checkup models, L2 AppKit `NSHostingView` + Vision Pixel-OCR + tail-pixel-diff truncation proof across 22 EN/ZH states, L3 `kqueue` directory watchers + mock-CLI + `/bin/sh` & `/bin/zsh` `.command` execution) and `scripts/check_test_architecture.py` across Python, Swift, and Cloudflare Worker suites.
+- **`GET /healthz` relay readiness endpoint.** Adds a lightweight JSON readiness probe to `relay/` (`{"ok": true, "service": "diting-companion-relay"}`).
+
+### Changed
+
+- **Instant `< 50 ms` Menu Bar Wi-Fi sync & `408 pt` zero-truncation layout.** `diting.app` keeps an active `CLLocationManager` registration for unredacted `CoreWLAN` SSIDs, merges `SCDynamicStore` `CachedScanRecord` + `CWEventDelegate` + `kqueue` atomic-rename directory watchers (`~/.diting/` & `~/.config/diting/`), refreshes at `1.5s` while open, widens the popover to `408 pt`, relocates `Auto-start: On/Off` to the daemon card header so no footer pill truncates, and replaces the Metal-backed `Canvas` beast mark with a pure vector `Shape`.
+
+### Fixed
+
+- **Paired `diting daemon` startup deadlock & remote-camera fast-fail.** Exposes `RelayClient.channel`, bounds TLS WebSocket `wait_closed()` (`0.8s` + `transport.abort()`), separates `CaptureEngine.prepare()`, fixes cross-thread `CamStream.close()` `BufferedReader` lock contention, emits `< 1s` fast-fail `command_ack(ok=false)` NACKs on camera opt-in/TCC/device blocks, fixes `GatewayAuditReport` attribute mismatches in remote checkup, and separates `export DITING_LANG=...` from `exec` in `.command` TUI launchers.
+
+## [3.1.0] — 2026-12-30
+
+Minor release. **Redesigned `diting.app` Menu Bar with inline QR pairing, Developer ID Hardened Runtime signing & Apple notarization, Homebrew Tap Cask, `ccy.dev`/`ccy.pub` short installer URLs, and 7-day network health report.**
+
+## [3.0.0] — 2026-12-30
+
+Major release. **Six-surface v3 architecture: unified `diting.app` Menu Bar & TCC bundle, `diting daemon` background LaunchAgent, Companion Protocol v4 bidirectional controls (`lan.refresh`, `checkup.run`, `device.alias`, `lan.wol`, `lan.port_scan`), and gateway security audit.**
+
 ## [2.2.1] — 2026-12-07
 
 Patch release. **Prevent Rosetta `x86_64` traps and Location Services CDHash collisions on Apple Silicon.**
