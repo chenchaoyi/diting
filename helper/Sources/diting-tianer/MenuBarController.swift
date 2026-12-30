@@ -274,6 +274,7 @@ func resolveDitingCLI() -> String? {
        fm.isExecutableFile(atPath: override) {
         return override
     }
+    let bundlePath = Bundle.main.bundleURL.path
     let bundleParent = Bundle.main.bundleURL
         .deletingLastPathComponent()
         .deletingLastPathComponent()
@@ -281,15 +282,18 @@ func resolveDitingCLI() -> String? {
     let prefixBin = bundleParent.appendingPathComponent("bin/diting").path
     let prefixLibexec = bundleParent.appendingPathComponent("libexec/diting/diting").path
     let home = fm.homeDirectoryForCurrentUser.path
-    let candidates = [
-        repoVenv,
-        prefixBin,
-        prefixLibexec,
+    let isAppsInstall = bundlePath.hasPrefix("/Applications/")
+        || bundlePath.hasPrefix("\(home)/Applications/")
+    let localBins = [
         "\(home)/.local/bin/diting",
         "\(home)/.local/share/diting/libexec/diting/diting",
+    ]
+    let brewBins = [
         "/opt/homebrew/bin/diting",
         "/usr/local/bin/diting",
     ]
+    let candidates = [repoVenv, prefixBin, prefixLibexec]
+        + (isAppsInstall ? (brewBins + localBins) : (localBins + brewBins))
     for path in candidates where fm.isExecutableFile(atPath: path) {
         return path
     }
@@ -684,9 +688,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             ofItemAtPath: dir.path
         )
         let scriptURL = dir.appendingPathComponent("launch-\(UUID().uuidString).command")
-        let langPrefix = "DITING_LANG=\(zh ? "zh" : "en") "
-        let cmdLine = langPrefix + ([cli] + subargs).map(shellSingleQuote).joined(separator: " ")
-        var script = "#!/bin/sh\nrm -f \"$0\"\nclear\n"
+        let langVal = zh ? "zh" : "en"
+        let cmdLine = ([cli] + subargs).map(shellSingleQuote).joined(separator: " ")
+        var script = "#!/bin/sh\nrm -f \"$0\"\nclear\nexport DITING_LANG=\(langVal)\n"
         if holdOnExit {
             let prompt = zh ? "[按回车键关闭窗口]" : "[Press Return to close]"
             script += "\(cmdLine)\nprintf '\\n\(prompt)\\n'\nread -r _\n"

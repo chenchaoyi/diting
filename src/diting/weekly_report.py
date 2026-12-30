@@ -17,7 +17,7 @@ import json
 import math
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +67,7 @@ def _read_recent_log_events(
     *,
     cutoff_utc: datetime,
     ref_utc: datetime,
+    target_tz: tzinfo | None = None,
 ) -> list[dict[str, Any]]:
     cutoff_epoch = cutoff_utc.timestamp()
     candidates: list[Path] = []
@@ -136,7 +137,11 @@ def _read_recent_log_events(
             except ValueError:
                 continue
             if cutoff_utc <= dt_utc <= ref_utc:
-                obj["_dt_local"] = dt.astimezone() if dt.tzinfo is not None else dt
+                obj["_dt_local"] = (
+                    dt_utc.astimezone(target_tz)
+                    if target_tz is not None
+                    else dt.astimezone()
+                )
                 events.append(obj)
     return events
 
@@ -229,7 +234,12 @@ def _analyze_familiarity_devices(
         if not isinstance(last_str, str):
             continue
         try:
-            last_dt = datetime.fromisoformat(last_str).astimezone()
+            last_parsed = datetime.fromisoformat(last_str)
+            last_dt = (
+                last_parsed.replace(tzinfo=cutoff_local.tzinfo)
+                if last_parsed.tzinfo is None
+                else last_parsed.astimezone(cutoff_local.tzinfo)
+            )
         except ValueError:
             continue
         if last_dt < cutoff_local:
@@ -238,7 +248,12 @@ def _analyze_familiarity_devices(
         is_new = False
         if isinstance(first_str, str):
             try:
-                first_dt = datetime.fromisoformat(first_str).astimezone()
+                first_parsed = datetime.fromisoformat(first_str)
+                first_dt = (
+                    first_parsed.replace(tzinfo=cutoff_local.tzinfo)
+                    if first_parsed.tzinfo is None
+                    else first_parsed.astimezone(cutoff_local.tzinfo)
+                )
                 is_new = first_dt >= cutoff_local
             except ValueError:
                 is_new = False
@@ -344,12 +359,18 @@ def build_weekly_report(
     logs_dirs: list[Path] | None = None,
 ) -> dict[str, Any]:
     """Build a structured 7x24 network stability & unfamiliar device report."""
-    ref_local = (now or datetime.now().astimezone()).astimezone()
+    if now is None:
+        ref_local = datetime.now().astimezone()
+    elif now.tzinfo is None:
+        ref_local = now.astimezone()
+    else:
+        ref_local = now
+    target_tz = ref_local.tzinfo
     ref_utc = ref_local.astimezone(timezone.utc)
     clean_days = max(0.01, float(days))
     window_s = clean_days * 86400.0
     cutoff_utc = ref_utc - timedelta(seconds=window_s)
-    cutoff_local = cutoff_utc.astimezone(ref_local.tzinfo)
+    cutoff_local = cutoff_utc.astimezone(target_tz)
 
     store = outage_store if outage_store is not None else OutageStore()
     outages: list[OutageRecord] = store.read_recent(days=clean_days, now=ref_utc)
@@ -373,6 +394,7 @@ def build_weekly_report(
         resolved_logs,
         cutoff_utc=cutoff_utc,
         ref_utc=ref_utc,
+        target_tz=target_tz,
     )
 
     spike_count = 0
