@@ -739,6 +739,164 @@
         }
       },
       "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "online",
+        "link_state",
+        "scene",
+        "lan_count",
+        "ble_count",
+        "camera_enabled"
+      ],
+      "properties": {
+        "ts": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?[+-]\\d{2}:\\d{2}$"
+        },
+        "type": {
+          "const": "desktop_status"
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "link_state": {
+          "type": "string",
+          "enum": [
+            "associated",
+            "disassociated",
+            "unknown"
+          ]
+        },
+        "scene": {
+          "type": "string"
+        },
+        "lan_count": {
+          "type": "integer"
+        },
+        "ble_count": {
+          "type": "integer"
+        },
+        "camera_enabled": {
+          "type": "boolean"
+        },
+        "ssid": {
+          "type": "string"
+        },
+        "bssid": {
+          "type": "string"
+        },
+        "rssi_dbm": {
+          "type": "integer"
+        },
+        "gateway_rtt_ms": {
+          "type": "number"
+        },
+        "wan_rtt_ms": {
+          "type": "number"
+        },
+        "wan_loss_pct": {
+          "type": "number"
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "daemon_active": {
+          "type": "boolean"
+        },
+        "recent_outages": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "ok",
+        "score",
+        "checks"
+      ],
+      "properties": {
+        "ts": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?[+-]\\d{2}:\\d{2}$"
+        },
+        "type": {
+          "const": "checkup_result"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "score": {
+          "type": "integer"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "ssid": {
+          "type": "string"
+        },
+        "scene": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "camera_findings": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "cmd_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "required": [
+        "ts",
+        "type",
+        "cmd_id",
+        "cmd",
+        "ok"
+      ],
+      "properties": {
+        "ts": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?[+-]\\d{2}:\\d{2}$"
+        },
+        "type": {
+          "const": "command_ack"
+        },
+        "cmd_id": {
+          "type": "string"
+        },
+        "cmd": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
     }
   ]
 }

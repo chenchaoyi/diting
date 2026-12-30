@@ -144,7 +144,8 @@ def test_supported_version():
     assert is_supported_version(1)
     assert is_supported_version(2)          # v2 added the insight type
     assert is_supported_version(3)          # v3 added command/media classes
-    assert not is_supported_version(4)      # a genuinely-future major
+    assert is_supported_version(4)          # v4 added telemetry + remote controls
+    assert not is_supported_version(5)      # a genuinely-future major
     assert not is_supported_version(True)   # bool is not a version
     assert not is_supported_version("1")    # str is not a version
     assert not is_supported_version(None)
@@ -203,7 +204,7 @@ def test_envelope_build_and_validate():
     lambda e: e.pop("ct"),                 # missing field
     lambda e: e.update(seq=0),             # seq < 1
     lambda e: e.update(seq="1"),           # seq not int
-    lambda e: e.update(v=4),               # unsupported (future) version
+    lambda e: e.update(v=5),               # unsupported (future) version
     lambda e: e.update(ch=""),             # empty channel
 ])
 def test_envelope_validate_fails_closed(mutate):

@@ -256,14 +256,362 @@ def apply_feedback_command(
     return False
 
 
-def make_feedback_handler(familiarity: Any):
-    """Build an ``on_command`` callback that applies feedback commands to
-    ``familiarity``."""
-    if familiarity is None:
+def build_desktop_status_payload(
+    *,
+    online: bool = True,
+    link_state: str = "unknown",
+    scene: str = "home",
+    lan_count: int = 0,
+    ble_count: int = 0,
+    camera_enabled: bool = False,
+    ssid: str | None = None,
+    bssid: str | None = None,
+    rssi_dbm: int | None = None,
+    gateway_rtt_ms: float | None = None,
+    wan_rtt_ms: float | None = None,
+    wan_loss_pct: float | None = None,
+    hostname: str | None = None,
+    daemon_active: bool | None = None,
+    recent_outages: int | None = None,
+    now=None,
+) -> dict[str, Any]:
+    """Build a protocol-v4 silent ``desktop_status`` telemetry payload."""
+    from datetime import datetime as _dt
+
+    ts = (now or _dt.now().astimezone()).astimezone().isoformat()
+    state_val = link_state if link_state in ("associated", "disassociated", "unknown") else "unknown"
+    payload: dict[str, Any] = {
+        "ts": ts,
+        "type": "desktop_status",
+        "online": bool(online),
+        "link_state": state_val,
+        "scene": str(scene or "home"),
+        "lan_count": max(0, int(lan_count)),
+        "ble_count": max(0, int(ble_count)),
+        "camera_enabled": bool(camera_enabled),
+    }
+    if ssid:
+        payload["ssid"] = str(ssid)
+    if bssid:
+        payload["bssid"] = str(bssid)
+    if rssi_dbm is not None:
+        payload["rssi_dbm"] = int(rssi_dbm)
+    if gateway_rtt_ms is not None:
+        payload["gateway_rtt_ms"] = round(float(gateway_rtt_ms), 2)
+    if wan_rtt_ms is not None:
+        payload["wan_rtt_ms"] = round(float(wan_rtt_ms), 2)
+    if wan_loss_pct is not None:
+        payload["wan_loss_pct"] = round(float(wan_loss_pct), 1)
+    if hostname:
+        payload["hostname"] = str(hostname)
+    if daemon_active is not None:
+        payload["daemon_active"] = bool(daemon_active)
+    if recent_outages is not None:
+        payload["recent_outages"] = max(0, int(recent_outages))
+    return payload
+
+
+def build_command_ack_payload(
+    *,
+    cmd_id: str,
+    cmd: str,
+    ok: bool,
+    message: str | None = None,
+    detail: dict[str, Any] | None = None,
+    now=None,
+) -> dict[str, Any]:
+    """Build a protocol-v4 silent ``command_ack`` payload."""
+    from datetime import datetime as _dt
+
+    ts = (now or _dt.now().astimezone()).astimezone().isoformat()
+    payload: dict[str, Any] = {
+        "ts": ts,
+        "type": "command_ack",
+        "cmd_id": str(cmd_id),
+        "cmd": str(cmd),
+        "ok": bool(ok),
+    }
+    if message:
+        payload["message"] = str(message)
+    if isinstance(detail, dict):
+        payload["detail"] = detail
+    return payload
+
+
+def build_checkup_result_payload(
+    *,
+    ok: bool,
+    score: int,
+    checks: list[dict[str, Any]],
+    ssid: str | None = None,
+    scene: str | None = None,
+    summary: str | None = None,
+    camera_findings: list[dict[str, Any]] | None = None,
+    cmd_id: str | None = None,
+    now=None,
+) -> dict[str, Any]:
+    """Build a protocol-v4 silent ``checkup_result`` payload."""
+    from datetime import datetime as _dt
+
+    ts = (now or _dt.now().astimezone()).astimezone().isoformat()
+    payload: dict[str, Any] = {
+        "ts": ts,
+        "type": "checkup_result",
+        "ok": bool(ok),
+        "score": max(0, min(100, int(score))),
+        "checks": [dict(c) for c in checks if isinstance(c, dict)],
+    }
+    if ssid:
+        payload["ssid"] = str(ssid)
+    if scene:
+        payload["scene"] = str(scene)
+    if summary:
+        payload["summary"] = str(summary)
+    if camera_findings is not None:
+        payload["camera_findings"] = [
+            dict(c) for c in camera_findings if isinstance(c, dict)
+        ]
+    if cmd_id:
+        payload["cmd_id"] = str(cmd_id)
+    return payload
+
+
+def _emit_ack(
+    sink: Any,
+    *,
+    cmd_id: str,
+    cmd: str,
+    ok: bool,
+    message: str | None = None,
+    detail: dict[str, Any] | None = None,
+    now=None,
+) -> dict[str, Any]:
+    ack = build_command_ack_payload(
+        cmd_id=cmd_id,
+        cmd=cmd,
+        ok=ok,
+        message=message,
+        detail=detail,
+        now=now,
+    )
+    if sink is not None:
+        offer_silent = getattr(sink, "offer_silent", None)
+        if callable(offer_silent):
+            offer_silent(ack)
+    return ack
+
+
+def apply_control_command(
+    cmd: dict[str, Any],
+    *,
+    familiarity: Any = None,
+    sink: Any = None,
+    active_subnet_provider: Any = None,
+    on_lan_refresh: Any = None,
+    on_checkup_run: Any = None,
+    wol_sender: Any = None,
+    port_scanner: Any = None,
+    now=None,
+) -> dict[str, Any]:
+    """Execute a validated v4 mobile→desktop control/feedback command fail-closed
+    and emit a silent ``command_ack`` via ``sink`` when provided.
+
+    Returns the generated ``command_ack`` payload dict.
+    """
+    name = str(cmd.get("cmd") or "")
+    cmd_id = str(cmd.get("cmd_id") or "unknown")
+    args = cmd.get("args") if isinstance(cmd.get("args"), dict) else {}
+
+    if name in ("familiarity.trust", "alert.mute"):
+        changed = apply_feedback_command(cmd, familiarity=familiarity, now=now)
+        return _emit_ack(
+            sink,
+            cmd_id=cmd_id,
+            cmd=name,
+            ok=changed,
+            message="applied" if changed else "no-op",
+            now=now,
+        )
+
+    if name == "device.alias":
+        if familiarity is None:
+            return _emit_ack(
+                sink, cmd_id=cmd_id, cmd=name, ok=False,
+                message="familiarity store unavailable", now=now,
+            )
+        key = args.get("key")
+        if not isinstance(key, str) or not key.strip():
+            mac = args.get("mac")
+            if isinstance(mac, str) and mac.strip():
+                key = f"lan:{mac.strip().lower()}"
+        if not isinstance(key, str) or not key.strip():
+            return _emit_ack(
+                sink, cmd_id=cmd_id, cmd=name, ok=False,
+                message="missing device key or mac", now=now,
+            )
+        clean_key = key.strip()
+        if "alias" in args:
+            familiarity.set_alias(clean_key, args.get("alias"), now=now)
+        if "trust_state" in args and args.get("trust_state") is not None:
+            try:
+                familiarity.set_trust_state(
+                    clean_key, str(args["trust_state"]), now=now,
+                )
+            except ValueError as exc:
+                return _emit_ack(
+                    sink, cmd_id=cmd_id, cmd=name, ok=False,
+                    message=str(exc), now=now,
+                )
+        familiarity.flush(now)
+        return _emit_ack(
+            sink, cmd_id=cmd_id, cmd=name, ok=True,
+            message="device metadata updated",
+            detail={"key": clean_key},
+            now=now,
+        )
+
+    if name == "lan.wol":
+        from ..lan_actions import send_wol as _default_send_wol
+
+        mac = args.get("mac")
+        if not isinstance(mac, str) or not mac.strip():
+            return _emit_ack(
+                sink, cmd_id=cmd_id, cmd=name, ok=False,
+                message="missing mac", now=now,
+            )
+        sender = wol_sender or _default_send_wol
+        try:
+            sender(mac.strip())
+        except (ValueError, OSError) as exc:
+            return _emit_ack(
+                sink, cmd_id=cmd_id, cmd=name, ok=False,
+                message=str(exc), now=now,
+            )
+        return _emit_ack(
+            sink, cmd_id=cmd_id, cmd=name, ok=True,
+            message="magic packet sent",
+            detail={"mac": mac.strip().lower()},
+            now=now,
+        )
+
+    if name == "lan.port_scan":
+        from ..lan_actions import (
+            is_ip_in_active_private_lan,
+            scan_common_ports as _default_scan_ports,
+        )
+
+        target_ip = args.get("ip")
+        allowed_subnet = (
+            active_subnet_provider() if callable(active_subnet_provider) else None
+        )
+        if not isinstance(target_ip, str) or not is_ip_in_active_private_lan(
+            target_ip, allowed_subnet,
+        ):
+            return _emit_ack(
+                sink, cmd_id=cmd_id, cmd=name, ok=False,
+                message="target ip outside active private LAN subnet",
+                now=now,
+            )
+        try:
+            if port_scanner is not None:
+                found = port_scanner(target_ip.strip(), allowed_subnet)
+            else:
+                found = asyncio.run(
+                    _default_scan_ports(
+                        target_ip.strip(), allowed_subnet=allowed_subnet,
+                    )
+                )
+        except (ValueError, OSError, RuntimeError) as exc:
+            return _emit_ack(
+                sink, cmd_id=cmd_id, cmd=name, ok=False,
+                message=str(exc), now=now,
+            )
+        ports_payload = [
+            {"port": p.port, "service": p.service}
+            if hasattr(p, "port")
+            else dict(p)
+            for p in found
+        ]
+        return _emit_ack(
+            sink, cmd_id=cmd_id, cmd=name, ok=True,
+            message=f"{len(ports_payload)} open port(s)",
+            detail={"ip": target_ip.strip(), "open_ports": ports_payload},
+            now=now,
+        )
+
+    if name == "lan.refresh":
+        if callable(on_lan_refresh):
+            try:
+                on_lan_refresh()
+            except Exception as exc:
+                return _emit_ack(
+                    sink, cmd_id=cmd_id, cmd=name, ok=False,
+                    message=str(exc), now=now,
+                )
+            return _emit_ack(
+                sink, cmd_id=cmd_id, cmd=name, ok=True,
+                message="lan refresh triggered", now=now,
+            )
+        return _emit_ack(
+            sink, cmd_id=cmd_id, cmd=name, ok=False,
+            message="lan refresh unavailable", now=now,
+        )
+
+    if name == "checkup.run":
+        if callable(on_checkup_run):
+            try:
+                result = on_checkup_run(cmd_id)
+                if isinstance(result, dict) and sink is not None:
+                    offer_silent = getattr(sink, "offer_silent", None)
+                    if callable(offer_silent):
+                        offer_silent(result)
+            except Exception as exc:
+                return _emit_ack(
+                    sink, cmd_id=cmd_id, cmd=name, ok=False,
+                    message=str(exc), now=now,
+                )
+            return _emit_ack(
+                sink, cmd_id=cmd_id, cmd=name, ok=True,
+                message="checkup completed", now=now,
+            )
+        return _emit_ack(
+            sink, cmd_id=cmd_id, cmd=name, ok=False,
+            message="checkup unavailable", now=now,
+        )
+
+    return _emit_ack(
+        sink, cmd_id=cmd_id, cmd=name, ok=False,
+        message=f"unsupported command: {name}", now=now,
+    )
+
+
+def make_feedback_handler(
+    familiarity: Any,
+    *,
+    sink: Any = None,
+    active_subnet_provider: Any = None,
+    on_lan_refresh: Any = None,
+    on_checkup_run: Any = None,
+):
+    """Build an ``on_command`` callback that applies feedback & v4 remote
+    control commands safely."""
+    if (
+        familiarity is None
+        and sink is None
+        and on_lan_refresh is None
+        and on_checkup_run is None
+    ):
         return None
 
     def _handle(cmd: dict[str, Any]) -> None:
-        apply_feedback_command(cmd, familiarity=familiarity)
+        apply_control_command(
+            cmd,
+            familiarity=familiarity,
+            sink=sink,
+            active_subnet_provider=active_subnet_provider,
+            on_lan_refresh=on_lan_refresh,
+            on_checkup_run=on_checkup_run,
+        )
 
     return _handle
 

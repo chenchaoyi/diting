@@ -209,9 +209,54 @@ def _emit_event_lines() -> list[str]:
                 "device_class": "laptop",
                 "hostname": "my-mbp.local",
                 "bonjour_name": "ccy-MBP",
+                "alias": "Work MacBook",
+                "trust_state": "confirmed",
                 "is_self": True,
             },
         ],
+    }, separators=(",", ":"), ensure_ascii=False))
+    # 17 desktop_status (v4 additive): silent heartbeat + link/scene/counts.
+    lines.append(json.dumps({
+        "ts": _canon_ts(len(lines)),
+        "type": "desktop_status",
+        "online": True,
+        "link_state": "associated",
+        "scene": "home",
+        "lan_count": 2,
+        "ble_count": 5,
+        "camera_enabled": False,
+        "ssid": "咖啡馆",
+        "bssid": "aa:bb:cc:dd:ee:01",
+        "rssi_dbm": -54,
+        "gateway_rtt_ms": 3.2,
+        "wan_rtt_ms": 18.4,
+        "wan_loss_pct": 0.0,
+        "hostname": _FIXTURE_HOSTNAME,
+        "daemon_active": False,
+        "recent_outages": 0,
+    }, separators=(",", ":"), ensure_ascii=False))
+    # 18 checkup_result (v4 additive): silent checkup summary.
+    lines.append(json.dumps({
+        "ts": _canon_ts(len(lines)),
+        "type": "checkup_result",
+        "ok": True,
+        "score": 96,
+        "checks": [
+            {"id": "link", "status": "ok", "summary": "Gateway 3.2 ms"},
+        ],
+        "ssid": "咖啡馆",
+        "scene": "home",
+        "summary": "All checks nominal",
+        "cmd_id": "fixture-cmd-0002",
+    }, separators=(",", ":"), ensure_ascii=False))
+    # 19 command_ack (v4 additive): silent remote command acknowledgement.
+    lines.append(json.dumps({
+        "ts": _canon_ts(len(lines)),
+        "type": "command_ack",
+        "cmd_id": "fixture-cmd-0002",
+        "cmd": "checkup.run",
+        "ok": True,
+        "message": "Checkup completed",
     }, separators=(",", ":"), ensure_ascii=False))
     return lines
 

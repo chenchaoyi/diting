@@ -552,6 +552,7 @@ uv run diting replay cap.jsonl --no-delay  # 按时间顺序回放录制的 JSON
 uv run diting troubleshoot zoom --log cap.jsonl  # 场景化诊断（zoom / slow / roam）
 uv run diting checkup                    # 显式房间防偷拍、蓝牙追踪器与路由器网关安全体检（ONVIF / RTSP / HTTP / BLE / UPnP / NAT-PMP / DNS）
 uv run diting checkup --json             # 结构化 JSON 巡检结论、网关审计明细与物理边界提示
+uv run diting outages --days 7 --json    # 查看最近 7 天 Wi-Fi / 网关 / 外网断网记录与可用率汇总
 uv run diting calibrate                  # 5 分钟「房间没人」基线 → ./diting-baseline.json
 uv run diting companion pair             # 配对手机 —— 渲染给 diting-mobile 扫的二维码
 uv run diting companion status           # 查看配对 + 中继队列状态

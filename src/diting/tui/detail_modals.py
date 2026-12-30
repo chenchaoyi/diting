@@ -1440,18 +1440,35 @@ class LANDetailScreen(ModalScreen):
 
     BINDINGS = [
         Binding("escape,i,q", "app.pop_screen", t("Close")),
+        Binding("p", "ping_host", t("Ping")),
+        Binding("s", "scan_ports", t("Ports")),
+        Binding("w", "send_wol", t("WoL")),
+        Binding("t", "cycle_trust", t("Trust")),
     ]
 
     DEFAULT_CSS = scrollable_modal_css("LANDetailScreen", "lan-detail", width=100)
 
-    def __init__(self, *, host) -> None:
+    def __init__(
+        self,
+        *,
+        host,
+        familiarity=None,
+        allowed_subnet: str | None = None,
+    ) -> None:
         super().__init__()
         self._host = host
+        self._familiarity = familiarity
+        self._allowed_subnet = allowed_subnet
+        self._action_status: str | None = None
+        self._action_style: str = "cyan"
 
     def compose(self) -> ComposeResult:
         body = Static(self._render_body(), id="lan-detail-content")
         footer = Static(
-            Text(t("↑/↓ prev/next · PgUp/PgDn scroll · Esc / i to close"), style="dim"),
+            Text(
+                t("↑/↓ prev/next · p ping · s ports · w WoL · t trust · Esc / i to close"),
+                style="dim",
+            ),
             id="lan-detail-footer",
         )
         yield Vertical(
@@ -1459,6 +1476,125 @@ class LANDetailScreen(ModalScreen):
             footer,
             id="lan-detail-box",
         )
+
+    def _refresh_body(self) -> None:
+        try:
+            body = self.query_one("#lan-detail-content", Static)
+        except Exception:
+            return
+        body.update(self._render_body())
+
+    def _host_key(self) -> str | None:
+        mac = getattr(self._host, "mac", None)
+        return f"lan:{mac.lower()}" if isinstance(mac, str) and mac else None
+
+    def action_cycle_trust(self) -> None:
+        fam = self._familiarity
+        key = self._host_key()
+        if fam is None or key is None:
+            self._action_status = t("Trust state unavailable for this host")
+            self._action_style = "yellow"
+            self._refresh_body()
+            return
+        cur = fam.trust_state_for(key)
+        order = ("unconfirmed", "confirmed", "suspicious")
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "confirmed"
+        fam.set_trust_state(key, nxt, kind="lan")
+        fam.flush()
+        self._action_status = t("Trust state updated: {state}", state=t(nxt))
+        self._action_style = "green" if nxt == "confirmed" else ("red" if nxt == "suspicious" else "yellow")
+        self._refresh_body()
+
+    def action_send_wol(self) -> None:
+        from ..lan_actions import send_wol
+
+        mac = getattr(self._host, "mac", None)
+        if not mac or getattr(self._host, "is_randomised_mac", False):
+            self._action_status = t("Wake-on-LAN requires a non-randomised unicast MAC")
+            self._action_style = "yellow"
+            self._refresh_body()
+            return
+        try:
+            send_wol(mac)
+        except (ValueError, OSError) as exc:
+            self._action_status = t("Wake-on-LAN failed: {err}", err=str(exc))
+            self._action_style = "red"
+        else:
+            self._action_status = t("Wake-on-LAN magic packet sent to {mac}", mac=mac)
+            self._action_style = "green"
+        self._refresh_body()
+
+    def action_ping_host(self) -> None:
+        ip = getattr(self._host, "ip", None)
+        if not ip:
+            return
+        self._action_status = t("Pinging {ip}…", ip=ip)
+        self._action_style = "dim"
+        self._refresh_body()
+
+        async def _do_ping(target_ip: str = ip) -> None:
+            from ..lan_actions import quick_ping
+
+            try:
+                res = await quick_ping(target_ip)
+            except Exception as exc:
+                self._action_status = t("Ping failed: {err}", err=str(exc))
+                self._action_style = "red"
+            else:
+                if res.ok > 0 and res.avg_ms is not None:
+                    self._action_status = t(
+                        "Ping {ip}: {ok}/{total} replied · avg {avg:.1f} ms",
+                        ip=target_ip,
+                        ok=res.ok,
+                        total=res.total,
+                        avg=res.avg_ms,
+                    )
+                    self._action_style = "green"
+                else:
+                    self._action_status = t(
+                        "Ping {ip}: 0/{total} replied (unreachable)",
+                        ip=target_ip,
+                        total=res.total,
+                    )
+                    self._action_style = "yellow"
+            if self.is_mounted and getattr(self._host, "ip", None) == target_ip:
+                self._refresh_body()
+
+        self.run_worker(_do_ping(), exclusive=False, name="lan-detail-ping")
+
+    def action_scan_ports(self) -> None:
+        ip = getattr(self._host, "ip", None)
+        if not ip:
+            return
+        subnet = self._allowed_subnet or ip
+        self._action_status = t("Scanning common ports on {ip}…", ip=ip)
+        self._action_style = "dim"
+        self._refresh_body()
+
+        async def _do_scan(target_ip: str = ip, allowed: str = subnet) -> None:
+            from ..lan_actions import scan_common_ports
+
+            try:
+                found = await scan_common_ports(target_ip, allowed_subnet=allowed)
+            except Exception as exc:
+                self._action_status = t("Port scan refused: {err}", err=str(exc))
+                self._action_style = "red"
+            else:
+                if found:
+                    summary = ", ".join(f"{p.port}/{p.service}" for p in found)
+                    self._action_status = t(
+                        "Open ports on {ip}: {ports}", ip=target_ip, ports=summary,
+                    )
+                    self._action_style = "cyan"
+                else:
+                    self._action_status = t(
+                        "No common ports open on {ip}", ip=target_ip,
+                    )
+                    self._action_style = "dim"
+            if self.is_mounted and getattr(self._host, "ip", None) == target_ip:
+                self._refresh_body()
+
+        self.run_worker(_do_scan(), exclusive=False, name="lan-detail-ports")
 
     def on_mount(self) -> None:
         self._update_title()
@@ -1490,6 +1626,8 @@ class LANDetailScreen(ModalScreen):
             return
         changed = host.mac != self._host.mac
         self._host = host
+        if changed:
+            self._action_status = None
         self._update_title()
         try:
             body = self.query_one("#lan-detail-content", Static)
@@ -1508,6 +1646,19 @@ class LANDetailScreen(ModalScreen):
 
         # Identity section.
         rows.append(Text(t("Identity"), style="bold"))
+        key = self._host_key()
+        saved_alias = (
+            self._familiarity.alias_for(key)
+            if self._familiarity is not None and key is not None
+            else None
+        )
+        saved_trust = (
+            self._familiarity.trust_state_for(key)
+            if self._familiarity is not None and key is not None
+            else None
+        )
+        if saved_alias:
+            rows.append(_kv_line(t("Alias"), saved_alias))
         rows.append(_kv_line(
             t("Name"),
             h.bonjour_name
@@ -1516,6 +1667,8 @@ class LANDetailScreen(ModalScreen):
             or h.hostname
             or t("—"),
         ))
+        if saved_trust:
+            rows.append(_kv_line(t("Trust"), t(saved_trust)))
         # Class row appears only when the classifier resolved something.
         # The class string itself is i18n-passed at render time so the
         # ZH catalog can translate `tv` → `电视` etc.
@@ -1663,6 +1816,10 @@ class LANDetailScreen(ModalScreen):
         rows.append(_kv_line(
             t("Last seen"), _format_duration_short(last_ago) + t(" ago"),
         ))
+        if self._action_status:
+            rows.append(Text(""))
+            rows.append(Text(t("Actions"), style="bold"))
+            rows.append(Text("  " + self._action_status, style=self._action_style))
         return Group(*rows)
 
 

@@ -31,6 +31,7 @@ def build_lan_snapshot_payload(
     subnet: str | None = None,
     gateway_ip: str | None = None,
     ssid: str | None = None,
+    familiarity: Any | None = None,
     timestamp: datetime | None = None,
     max_hosts: int = MAX_SNAPSHOT_HOSTS,
 ) -> dict[str, Any]:
@@ -65,6 +66,16 @@ def build_lan_snapshot_payload(
             entry["is_gateway"] = True
         if getattr(h, "is_self", False):
             entry["is_self"] = True
+        if familiarity is not None:
+            key = f"lan:{entry['mac']}"
+            alias_fn = getattr(familiarity, "alias_for", None)
+            alias = alias_fn(key) if callable(alias_fn) else None
+            if alias:
+                entry["alias"] = alias
+            trust_fn = getattr(familiarity, "trust_state_for", None)
+            trust_state = trust_fn(key) if callable(trust_fn) else None
+            if trust_state and trust_state != "unconfirmed":
+                entry["trust_state"] = trust_state
         compact.append(entry)
 
     payload: dict[str, Any] = {
@@ -110,6 +121,8 @@ class LanSnapshotThrottle:
                     h.get("device_class"),
                     h.get("bonjour_name"),
                     h.get("hostname"),
+                    h.get("alias"),
+                    h.get("trust_state"),
                 )
                 for h in hosts
             ),
