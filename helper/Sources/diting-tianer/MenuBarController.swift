@@ -6,18 +6,29 @@
 // - `NSStatusItem` (`autosaveName = "diting.statusItem"`) with Retina-aligned
 //   `25x18 pt` (`2.5 pt` per 8-unit cell) canonical pixel-beast mark + semantic
 //   live health indicator dot
+// - Event-driven live refresh: in-process `CoreWLAN` + `SCDynamicStore` live
+//   Wi-Fi association fallback (`<50ms`), `kqueue` directory watchers on
+//   `~/.diting` and `~/.config/diting`, `CWEventDelegate` Wi-Fi notifications,
+//   and 1.5s open-popover refresh cadence
 // - Non-animated SwiftUI `NSPopover` (`MenuBarPopoverView`) on left-click with
-//   native inline `CIQRCodeGenerator` phone pairing, 7-day network stability &
-//   newcomer dwell summary, daemon controls, and right-click context `NSMenu`
+//   native inline `CIQRCodeGenerator` phone pairing, inline 4-plane privacy &
+//   router checkup drawer, 7-day network stability summary, daemon controls,
+//   and right-click context `NSMenu`
 
 import Cocoa
 import CoreBluetooth
 import CoreLocation
+import CoreWLAN
 import Darwin
 import Foundation
 import SwiftUI
+import SystemConfiguration
 
 let kOpenSetupNotification = Notification.Name("dev.ccy.diting.openSetup")
+
+private let kRedactedPlaceholderBSSID = "02:00:00:00:00:00"
+private let kCachedScanMaxAgeMs: Double = 30_000.0
+private let kFreshDaemonStatusMaxAgeS: Double = 15.0
 
 func ditingStateDirURL() -> URL {
     if let raw = ProcessInfo.processInfo.environment["DITING_STATE_DIR"]?
@@ -29,33 +40,65 @@ func ditingStateDirURL() -> URL {
         .appendingPathComponent(".diting", isDirectory: true)
 }
 
-func ditingCompanionCandidateURLs() -> [URL] {
+func ditingConfigWatchDirURLs() -> [URL] {
     let env = ProcessInfo.processInfo.environment
-    var urls: [URL] = []
+    var dirs: [URL] = []
     if let explicit = env["DITING_COMPANION_STATE"]?
         .trimmingCharacters(in: .whitespacesAndNewlines),
        !explicit.isEmpty {
-        urls.append(URL(fileURLWithPath: (explicit as NSString).expandingTildeInPath))
+        dirs.append(
+            URL(fileURLWithPath: (explicit as NSString).expandingTildeInPath)
+                .deletingLastPathComponent()
+        )
     }
     if let cfgDir = env["DITING_CONFIG_DIR"]?
         .trimmingCharacters(in: .whitespacesAndNewlines),
        !cfgDir.isEmpty {
-        urls.append(
-            URL(fileURLWithPath: (cfgDir as NSString).expandingTildeInPath, isDirectory: true)
-                .appendingPathComponent("diting-companion.json")
-        )
+        dirs.append(URL(fileURLWithPath: (cfgDir as NSString).expandingTildeInPath, isDirectory: true))
     } else if let xdg = env["XDG_CONFIG_HOME"]?
         .trimmingCharacters(in: .whitespacesAndNewlines),
        !xdg.isEmpty {
-        urls.append(
+        dirs.append(
             URL(fileURLWithPath: (xdg as NSString).expandingTildeInPath, isDirectory: true)
-                .appendingPathComponent("diting/diting-companion.json")
+                .appendingPathComponent("diting", isDirectory: true)
+        )
+    } else {
+        dirs.append(
+            FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".config/diting", isDirectory: true)
         )
     }
+    return dirs
+}
+
+func ditingCompanionCandidateURLs() -> [URL] {
+    let env = ProcessInfo.processInfo.environment
+    if let explicit = env["DITING_COMPANION_STATE"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !explicit.isEmpty {
+        return [URL(fileURLWithPath: (explicit as NSString).expandingTildeInPath)]
+    }
+    if let cfgDir = env["DITING_CONFIG_DIR"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !cfgDir.isEmpty {
+        return [
+            URL(fileURLWithPath: (cfgDir as NSString).expandingTildeInPath, isDirectory: true)
+                .appendingPathComponent("diting-companion.json")
+        ]
+    }
+    if let xdg = env["XDG_CONFIG_HOME"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !xdg.isEmpty {
+        return [
+            URL(fileURLWithPath: (xdg as NSString).expandingTildeInPath, isDirectory: true)
+                .appendingPathComponent("diting/diting-companion.json")
+        ]
+    }
     let home = FileManager.default.homeDirectoryForCurrentUser
-    urls.append(home.appendingPathComponent(".config/diting/diting-companion.json"))
-    urls.append(ditingStateDirURL().appendingPathComponent("companion.json"))
-    return urls
+    return [
+        home.appendingPathComponent(".config/diting/diting-companion.json"),
+        ditingStateDirURL().appendingPathComponent("companion.json"),
+    ]
 }
 
 func launchAgentPlistURL() -> URL {
@@ -94,7 +137,189 @@ func acquireMenuBarSingleInstanceLock() -> Int32? {
     return fd
 }
 
-enum StatusBarDotState {
+// MARK: - Live In-Process CoreWLAN + SCDynamicStore Radio Reader
+
+struct LiveRadioSnapshot: Equatable {
+    var isAssociated: Bool = false
+    var ssid: String? = nil
+    var bssid: String? = nil
+    var rssiDbm: Int? = nil
+}
+
+/// Decode `CachedScanRecord` (`NSKeyedArchiver` bplist under
+/// `State:/Network/Interface/<iface>/AirPort`) identically to `_dynamic_store.py`.
+func decodeCachedScanRecord(_ data: Data) -> (ssid: String?, bssid: String?) {
+    guard !data.isEmpty else { return (nil, nil) }
+    guard let unarchiver = try? NSKeyedUnarchiver(forReadingFrom: data) else {
+        return (nil, nil)
+    }
+    unarchiver.requiresSecureCoding = false
+    defer { unarchiver.finishDecoding() }
+    guard let dict = unarchiver.decodeObject(forKey: NSKeyedArchiveRootObjectKey) as? [String: Any] else {
+        return (nil, nil)
+    }
+    if let ageNum = dict["AGE"] as? NSNumber, ageNum.doubleValue > kCachedScanMaxAgeMs {
+        return (nil, nil)
+    }
+    var ssid: String? = nil
+    if let rawSSID = (dict["SSID_STR"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !rawSSID.isEmpty {
+        ssid = rawSSID
+    }
+    var bssid: String? = nil
+    if let rawBSSID = (dict["BSSID"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !rawBSSID.isEmpty,
+       rawBSSID.lowercased() != kRedactedPlaceholderBSSID {
+        bssid = rawBSSID.lowercased()
+    }
+    return (ssid, bssid)
+}
+
+func readSystemLiveRadio() -> LiveRadioSnapshot {
+    var snap = LiveRadioSnapshot()
+    let iface = CWWiFiClient.shared().interface()
+    let ifaceName = iface?.interfaceName ?? "en0"
+
+    if let rawSSID = iface?.ssid()?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !rawSSID.isEmpty {
+        snap.ssid = rawSSID
+    }
+    if let rawBSSID = iface?.bssid()?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !rawBSSID.isEmpty,
+       rawBSSID.lowercased() != kRedactedPlaceholderBSSID {
+        snap.bssid = rawBSSID.lowercased()
+    }
+    if let rawRSSI = iface?.rssiValue(), rawRSSI < 0 && rawRSSI >= -110 {
+        snap.rssiDbm = rawRSSI
+    }
+    let cwChannel = iface?.wlanChannel()?.channelNumber ?? 0
+
+    var hasActiveChannel = cwChannel > 0
+    var hasInterfaceIPv4 = false
+
+    if let store = SCDynamicStoreCreate(nil, "diting.menubar" as CFString, nil, nil) {
+        if let airport = SCDynamicStoreCopyValue(
+            store,
+            "State:/Network/Interface/\(ifaceName)/AirPort" as CFString
+        ) as? [String: Any] {
+            if let topChan = (airport["CHANNEL"] as? NSNumber)?.intValue, topChan > 0 {
+                hasActiveChannel = true
+            }
+            if (snap.ssid == nil || snap.bssid == nil),
+               let csrData = airport["CachedScanRecord"] as? Data {
+                let decoded = decodeCachedScanRecord(csrData)
+                if snap.ssid == nil { snap.ssid = decoded.ssid }
+                if snap.bssid == nil { snap.bssid = decoded.bssid }
+            }
+        }
+        if let ipv4 = SCDynamicStoreCopyValue(
+            store,
+            "State:/Network/Interface/\(ifaceName)/IPv4" as CFString
+        ) as? [String: Any],
+           let addrs = ipv4["Addresses"] as? [String],
+           let first = addrs.first, !first.isEmpty {
+            hasInterfaceIPv4 = true
+        }
+    }
+
+    snap.isAssociated = snap.ssid != nil
+        || snap.bssid != nil
+        || snap.rssiDbm != nil
+        || (hasActiveChannel && hasInterfaceIPv4)
+        || hasInterfaceIPv4
+    return snap
+}
+
+func parseISO8601EpochSeconds(_ raw: String?) -> Double? {
+    guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        return nil
+    }
+    let frac = ISO8601DateFormatter()
+    frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let dt = frac.date(from: raw) {
+        return dt.timeIntervalSince1970
+    }
+    let plain = ISO8601DateFormatter()
+    plain.formatOptions = [.withInternetDateTime]
+    return plain.date(from: raw)?.timeIntervalSince1970
+}
+
+// MARK: - kqueue Directory File Watcher (Survives Atomic Temp + Rename Writes)
+
+final class DirectoryFileWatcher {
+    private let directoryURL: URL
+    private let debounceInterval: TimeInterval
+    private let onChange: () -> Void
+    private var fd: Int32 = -1
+    private var source: DispatchSourceFileSystemObject?
+    private var pendingWork: DispatchWorkItem?
+
+    init(
+        directoryURL: URL,
+        debounceInterval: TimeInterval = 0.06,
+        onChange: @escaping () -> Void
+    ) {
+        self.directoryURL = directoryURL
+        self.debounceInterval = debounceInterval
+        self.onChange = onChange
+        start()
+    }
+
+    deinit {
+        stop()
+    }
+
+    func start() {
+        stop()
+        try? FileManager.default.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true
+        )
+        let opened = open(directoryURL.path, O_EVTONLY)
+        guard opened >= 0 else { return }
+        fd = opened
+        let src = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: opened,
+            eventMask: [.write, .rename, .delete, .attrib, .extend],
+            queue: .main
+        )
+        src.setEventHandler { [weak self] in
+            self?.scheduleCallback()
+        }
+        let fdToClose = opened
+        src.setCancelHandler {
+            close(fdToClose)
+        }
+        source = src
+        src.resume()
+    }
+
+    func stop() {
+        pendingWork?.cancel()
+        pendingWork = nil
+        if let src = source {
+            source = nil
+            fd = -1
+            src.cancel()
+        } else if fd >= 0 {
+            close(fd)
+            fd = -1
+        }
+    }
+
+    private func scheduleCallback() {
+        pendingWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.onChange()
+        }
+        pendingWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + debounceInterval, execute: work)
+    }
+}
+
+// MARK: - Status Bar Icon & Live Snapshot Assembly
+
+enum StatusBarDotState: Equatable {
     case off
     case healthy
     case warning
@@ -141,7 +366,6 @@ func makeDitingStatusBarIcon(
         let alpha: CGFloat = daemonRunning ? 0.92 : (darkMenuBar ? 0.48 : 0.42)
         NSColor(srgbRed: baseWhite, green: baseWhite, blue: baseWhite, alpha: alpha).setFill()
 
-        // Canonical geometry from `docs/design/diting-design/assets/logo-mark.svg`
         svgRect(16, 0, 8, 16).fill()
         svgRect(0, 16, 64, 8).fill()
         svgRect(0, 24, 72, 8).fill()
@@ -150,13 +374,11 @@ func makeDitingStatusBarIcon(
         svgRect(48, 40, 16, 8).fill()
         svgRect(0, 50, 72, 2).fill()
 
-        // Eye cutout at (8, 24, 8, 8) isolated inside the transparency layer
         ctx.saveGState()
         ctx.setBlendMode(.clear)
         ctx.fill(svgRect(8, 24, 8, 8))
         ctx.restoreGState()
 
-        // Semantic status dot at upper-right corner (flipped coordinates: y=1 is top)
         if let dotColor = dotState.nsColor {
             let d: CGFloat = 5.5
             let dotRect = CGRect(x: canvasSize.width - d - 0.5, y: 1.0, width: d, height: d)
@@ -172,7 +394,7 @@ func makeDitingStatusBarIcon(
     return img
 }
 
-private func dotStateForSnapshot(_ snap: MenuSnapshot) -> StatusBarDotState {
+func dotStateForSnapshot(_ snap: MenuSnapshot) -> StatusBarDotState {
     guard snap.daemonRunning else { return .off }
     if !snap.isAssociated { return .alert }
     if let loss = snap.wanLossPct, loss >= 20.0 { return .alert }
@@ -181,7 +403,10 @@ private func dotStateForSnapshot(_ snap: MenuSnapshot) -> StatusBarDotState {
     return .healthy
 }
 
-func readLiveMenuSnapshot() -> MenuSnapshot {
+func readLiveMenuSnapshot(
+    radioProvider: () -> LiveRadioSnapshot = readSystemLiveRadio,
+    nowEpoch: Double = Date().timeIntervalSince1970
+) -> MenuSnapshot {
     var snap = MenuSnapshot()
     let dir = ditingStateDirURL()
     snap.plistInstalled = FileManager.default.fileExists(atPath: launchAgentPlistURL().path)
@@ -216,10 +441,17 @@ func readLiveMenuSnapshot() -> MenuSnapshot {
         snap.weekly = WeeklySummarySnapshot.parse(statusObj["weekly_summary"] as? [String: Any])
     }
 
-    // Only populate live radio/inventory telemetry when `diting daemon` is actively
-    // running so stopping the daemon never leaves frozen Wi-Fi/LAN/BLE rows on screen.
+    let liveRadio = radioProvider()
+
     if snap.daemonRunning {
-        if let obj = statusObj, (obj["running"] as? Bool) != false {
+        let updatedEpoch = parseISO8601EpochSeconds(statusObj?["updated_at"] as? String)
+        let isFreshStatus: Bool = {
+            guard let obj = statusObj, (obj["running"] as? Bool) != false else { return false }
+            guard let ts = updatedEpoch else { return true }
+            return (nowEpoch - ts) <= kFreshDaemonStatusMaxAgeS
+        }()
+
+        if isFreshStatus, let obj = statusObj {
             if let ls = obj["link_state"] as? String, !ls.isEmpty { snap.linkState = ls }
             if let s = obj["ssid"] as? String, !s.isEmpty { snap.ssid = s }
             if let r = obj["rssi_dbm"] as? Int { snap.rssiDbm = r }
@@ -232,7 +464,39 @@ func readLiveMenuSnapshot() -> MenuSnapshot {
             if let lc = obj["lan_count"] as? Int { snap.lanCount = lc }
             if let bc = obj["ble_count"] as? Int { snap.bleCount = bc }
             if let sc = obj["scene"] as? String, !sc.isEmpty { snap.scene = sc }
+        } else if let obj = statusObj, (obj["running"] as? Bool) != false {
+            // Even when daemon-status.json is warming up or temporarily stale,
+            // keep scene + last inventory counts rather than dropping to 0, while
+            // letting in-process CoreWLAN drive live Wi-Fi link truth below.
+            if let lc = obj["lan_count"] as? Int { snap.lanCount = lc }
+            if let bc = obj["ble_count"] as? Int { snap.bleCount = bc }
+            if let sc = obj["scene"] as? String, !sc.isEmpty { snap.scene = sc }
         }
+
+        // Overlay in-process CoreWLAN/SCDynamicStore live radio truth whenever
+        // daemon-status.json is warming up, stale, or missing SSID/RSSI, or when
+        // CoreWLAN reports an active Wi-Fi transition before the next file flush.
+        if !isFreshStatus {
+            snap.linkState = liveRadio.isAssociated ? "associated" : "disassociated"
+            snap.ssid = liveRadio.ssid
+            snap.rssiDbm = liveRadio.rssiDbm
+        } else if liveRadio.isAssociated {
+            if !snap.isAssociated {
+                snap.linkState = "associated"
+            }
+            if snap.ssid == nil || snap.ssid?.isEmpty == true {
+                snap.ssid = liveRadio.ssid
+            }
+            if let liveRSSI = liveRadio.rssiDbm {
+                snap.rssiDbm = liveRSSI
+            }
+        }
+    } else {
+        // Daemon stopped: never show frozen historical RTT/LAN/BLE, but DO show
+        // real-time local Wi-Fi association + SSID + RSSI from in-process CoreWLAN.
+        snap.linkState = liveRadio.isAssociated ? "associated" : "disassociated"
+        snap.ssid = liveRadio.ssid
+        snap.rssiDbm = liveRadio.rssiDbm
     }
 
     // Read diting-companion.json directly as the single ground truth for pairing & camera
@@ -308,23 +572,59 @@ func resolveDitingCLI() -> String? {
     return nil
 }
 
-private func shellSingleQuote(_ s: String) -> String {
+func shellSingleQuote(_ s: String) -> String {
     "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
-final class MenuBarController: NSObject, NSMenuDelegate {
+/// Build a self-cleaning POSIX `.command` script for Terminal.app launch.
+/// Exports `DITING_LANG` on its own line prior to `exec` so POSIX `/bin/sh`
+/// never misinterprets an inline environment assignment as a command path.
+func buildTerminalLaunchScript(
+    cliPath: String,
+    subargs: [String],
+    lang: String,
+    holdOnExit: Bool
+) -> String {
+    let langVal = (lang == "zh") ? "zh" : "en"
+    let cmdLine = ([cliPath] + subargs).map(shellSingleQuote).joined(separator: " ")
+    var script = "#!/bin/sh\n/bin/rm -f \"$0\"\nexport DITING_LANG=\(langVal)\n"
+    script += "if [ -t 1 ] && [ -n \"${TERM:-}\" ]; then /usr/bin/clear 2>/dev/null || true; fi\n"
+    if holdOnExit {
+        let prompt = (langVal == "zh") ? "[按回车键关闭窗口]" : "[Press Return to close]"
+        script += "\(cmdLine)\nprintf '\\n\(prompt)\\n'\nread -r _\n"
+    } else {
+        script += "exec \(cmdLine)\n"
+    }
+    return script
+}
+
+final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEventDelegate {
     private let statusItem: NSStatusItem
     private let popover = NSPopover()
     private let contextMenu = NSMenu()
-    private let viewModel = MenuBarViewModel()
+    let viewModel = MenuBarViewModel()
     private let onOpenSetup: () -> Void
+    private let radioProvider: () -> LiveRadioSnapshot
+    private let terminalOpener: (URL) -> Bool
     private let bgQueue = DispatchQueue(label: "dev.ccy.diting.menubar.cli", qos: .userInitiated)
     private var refreshTimer: Timer?
+    private var fileWatchers: [DirectoryFileWatcher] = []
     private var systemSleeping = false
+    private var monitoringWiFiEvents = false
 
-    init(onOpenSetup: @escaping () -> Void) {
+    init(
+        onOpenSetup: @escaping () -> Void,
+        statusBar: NSStatusBar = .system,
+        radioProvider: @escaping () -> LiveRadioSnapshot = readSystemLiveRadio,
+        enableSystemObservers: Bool = true,
+        terminalOpener: @escaping (URL) -> Bool = MenuBarController.defaultOpenInTerminal
+    ) {
         self.onOpenSetup = onOpenSetup
-        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.radioProvider = radioProvider
+        self.terminalOpener = terminalOpener
+        self.statusItem = (statusBar === NSStatusBar.system)
+            ? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            : statusBar.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
         installEditMenu()
@@ -339,22 +639,48 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         contextMenu.delegate = self
 
         // Non-animated SwiftUI NSPopover (`sizingOptions = [.preferredContentSize]`)
-        // avoids AppKit mid-transition clipping when the inline QR drawer expands.
+        // avoids AppKit mid-transition clipping when inline QR / Checkup drawers expand.
         popover.animates = false
         popover.behavior = .transient
+        popover.delegate = self
         let host = NSHostingController(rootView: MenuBarPopoverView(vm: viewModel))
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
 
         wireViewModelCallbacks()
         refreshState()
-        startRefreshTimer()
-        observeSystemSleep()
+        installDirectoryWatchers()
+        if enableSystemObservers {
+            startRefreshTimer()
+            observeSystemSleep()
+            startWiFiEventMonitoring()
+        }
     }
 
     deinit {
         refreshTimer?.invalidate()
+        fileWatchers.removeAll()
+        if monitoringWiFiEvents {
+            try? CWWiFiClient.shared().stopMonitoringAllEvents()
+        }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    private static func defaultOpenInTerminal(_ scriptURL: URL) -> Bool {
+        let openTask = Process()
+        openTask.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        openTask.arguments = ["-a", "Terminal", scriptURL.path]
+        do {
+            try openTask.run()
+            openTask.waitUntilExit()
+            return openTask.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    func refreshNow() {
+        refreshState()
     }
 
     func popUpMenu() {
@@ -365,6 +691,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         rebuildContextMenu()
+    }
+
+    func popoverWillShow(_ notification: Notification) {
+        refreshState()
+        startRefreshTimer()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        startRefreshTimer()
     }
 
     // MARK: - Edit Menu (enables Cmd+C / Cmd+A inside LSUIElement popover)
@@ -434,7 +769,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     private func rebuildContextMenu() {
         let zh = detectHelperLang() == .zh
-        let snap = readLiveMenuSnapshot()
+        let snap = readLiveMenuSnapshot(radioProvider: radioProvider)
         let cliOK = resolveDitingCLI() != nil
         contextMenu.removeAllItems()
 
@@ -446,6 +781,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         tuiItem.target = self
         tuiItem.isEnabled = cliOK
         contextMenu.addItem(tuiItem)
+
+        let checkupItem = NSMenuItem(
+            title: zh ? "房间隐私与路由体检" : "Privacy & Router Checkup",
+            action: #selector(handleContextMenuCheckup),
+            keyEquivalent: ""
+        )
+        checkupItem.target = self
+        checkupItem.isEnabled = cliOK
+        contextMenu.addItem(checkupItem)
 
         let daemonItem = NSMenuItem(
             title: snap.daemonRunning
@@ -477,12 +821,61 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         contextMenu.addItem(quitItem)
     }
 
-    // MARK: - Live Refresh & Sleep Hygiene
+    // MARK: - Event-Driven Watchers, CoreWLAN Delegate & Sleep Hygiene
+
+    private func installDirectoryWatchers() {
+        fileWatchers.removeAll()
+        var seenPaths = Set<String>()
+        let candidateDirs = [ditingStateDirURL()] + ditingConfigWatchDirURLs()
+        for dir in candidateDirs {
+            let stdPath = dir.standardizedFileURL.path
+            guard seenPaths.insert(stdPath).inserted else { continue }
+            let watcher = DirectoryFileWatcher(directoryURL: dir, debounceInterval: 0.06) { [weak self] in
+                self?.refreshState()
+            }
+            fileWatchers.append(watcher)
+        }
+    }
+
+    private func startWiFiEventMonitoring() {
+        let client = CWWiFiClient.shared()
+        client.delegate = self
+        let events: [CWEventType] = [
+            .ssidDidChange,
+            .bssidDidChange,
+            .linkDidChange,
+            .linkQualityDidChange,
+            .powerDidChange,
+            .modeDidChange,
+        ]
+        for ev in events {
+            if (try? client.startMonitoringEvent(with: ev)) != nil {
+                monitoringWiFiEvents = true
+            }
+        }
+    }
+
+    private func handleWiFiSystemEvent() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.systemSleeping else { return }
+            self.refreshState()
+        }
+    }
+
+    func ssidDidChangeForWiFiInterface(withName interfaceName: String) { handleWiFiSystemEvent() }
+    func bssidDidChangeForWiFiInterface(withName interfaceName: String) { handleWiFiSystemEvent() }
+    func linkDidChangeForWiFiInterface(withName interfaceName: String) { handleWiFiSystemEvent() }
+    func linkQualityDidChangeForWiFiInterface(withName interfaceName: String, rssi: Int, transmitRate: Double) {
+        handleWiFiSystemEvent()
+    }
+    func powerStateDidChangeForWiFiInterface(withName interfaceName: String) { handleWiFiSystemEvent() }
+    func modeDidChangeForWiFiInterface(withName interfaceName: String) { handleWiFiSystemEvent() }
 
     private func startRefreshTimer() {
         refreshTimer?.invalidate()
         guard !systemSleeping else { return }
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+        let interval: TimeInterval = popover.isShown ? 1.5 : 15.0
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             self?.refreshState()
         }
     }
@@ -510,7 +903,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     private func refreshState() {
-        let snap = readLiveMenuSnapshot()
+        let snap = readLiveMenuSnapshot(radioProvider: radioProvider)
         let cliOK = resolveDitingCLI() != nil
         viewModel.applySnapshot(snap, cliAvailable: cliOK)
         updateStatusBarIcon(snap)
@@ -526,12 +919,21 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             dotState: dot
         )
         let zh = detectHelperLang() == .zh
+        let wifiPart: String = {
+            if let ssid = snap.ssid, !ssid.isEmpty {
+                let rssiPart = snap.rssiDbm.map { " · \($0) dBm" } ?? ""
+                return "\(ssid)\(rssiPart)"
+            }
+            if snap.isAssociated {
+                return zh ? "Wi-Fi 已连接" : "Wi-Fi associated"
+            }
+            return zh ? "未连接 Wi-Fi" : "Wi-Fi disconnected"
+        }()
         if snap.daemonRunning {
-            let ssid = snap.ssid ?? (zh ? "已连接" : "associated")
-            let rssiPart = snap.rssiDbm.map { " · \($0) dBm" } ?? ""
-            btn.toolTip = "diting · \(ssid)\(rssiPart)"
+            btn.toolTip = "diting · \(wifiPart)"
         } else {
-            btn.toolTip = zh ? "谛听 (diting) · 守护进程未运行" : "diting · daemon stopped"
+            let paused = zh ? "守护进程未运行" : "daemon stopped"
+            btn.toolTip = "diting · \(wifiPart) (\(paused))"
         }
     }
 
@@ -550,8 +952,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             self?.handleOpenTUI()
         }
         viewModel.onRunCheckup = { [weak self] in
-            self?.popover.performClose(nil)
-            self?.handleRunCheckup()
+            self?.runInlineCheckup()
+        }
+        viewModel.onCopyCheckupReport = { [weak self] in
+            self?.copyCheckupReportMarkdown()
         }
         viewModel.onOpenPermissions = { [weak self] in
             self?.popover.performClose(nil)
@@ -613,7 +1017,46 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return trimmed.isEmpty ? fallback : trimmed
     }
 
-    private func mintOrRotatePairing() {
+    func runInlineCheckup() {
+        guard !viewModel.checkupRunning else { return }
+        viewModel.pairingExpanded = false
+        viewModel.checkupExpanded = true
+        viewModel.checkupRunning = true
+        viewModel.checkupError = nil
+        popover.behavior = .semitransient
+
+        runDitingCapture(["checkup", "--duration", "8s", "--json"]) { [weak self] code, out, err in
+            guard let self else { return }
+            self.viewModel.checkupRunning = false
+            self.popover.behavior = .transient
+            if let data = out.data(using: .utf8),
+               let parsed = CheckupReportSnapshot.parse(data) {
+                self.viewModel.checkupReport = parsed
+                self.viewModel.checkupError = nil
+                return
+            }
+            if code != 0 {
+                self.viewModel.checkupError = self.parseCLIError(err, fallback: "checkup failed")
+            } else {
+                self.viewModel.checkupError = self.viewModel.zh
+                    ? "未能解析体检结果 JSON"
+                    : "Unable to parse checkup JSON output"
+            }
+        }
+    }
+
+    func copyCheckupReportMarkdown() {
+        guard let rep = viewModel.checkupReport else { return }
+        let md = rep.formattedMarkdown(zh: viewModel.zh)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(md, forType: .string)
+        viewModel.copiedCheckup = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            self?.viewModel.copiedCheckup = false
+        }
+    }
+
+    func mintOrRotatePairing() {
         guard !viewModel.pairingBusy else { return }
         viewModel.pairingBusy = true
         viewModel.inlineNotice = nil
@@ -635,7 +1078,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func unpairCompanion() {
+    func unpairCompanion() {
         guard !viewModel.pairingBusy else { return }
         viewModel.pairingBusy = true
         viewModel.inlineNotice = nil
@@ -654,7 +1097,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func copyWeeklyReportMarkdown() {
+    func copyWeeklyReportMarkdown() {
         runDitingCapture(["report", "--markdown"]) { [weak self] code, out, err in
             guard let self else { return }
             let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -674,8 +1117,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     /// Launch an interactive `diting` command in Terminal.app via a self-cleaning
     /// `0700` `.command` script — avoids AppleEvents Automation TCC prompts.
-    private func launchInTerminal(_ subargs: [String], holdOnExit: Bool) {
-        guard let cli = resolveDitingCLI() else { return }
+    @discardableResult
+    func launchInTerminal(_ subargs: [String], holdOnExit: Bool) -> URL? {
+        guard let cli = resolveDitingCLI() else { return nil }
         let zh = detectHelperLang() == .zh
         let dir = ditingStateDirURL()
         try? FileManager.default.createDirectory(
@@ -688,36 +1132,26 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             ofItemAtPath: dir.path
         )
         let scriptURL = dir.appendingPathComponent("launch-\(UUID().uuidString).command")
-        let langVal = zh ? "zh" : "en"
-        let cmdLine = ([cli] + subargs).map(shellSingleQuote).joined(separator: " ")
-        var script = "#!/bin/sh\nrm -f \"$0\"\nclear\nexport DITING_LANG=\(langVal)\n"
-        if holdOnExit {
-            let prompt = zh ? "[按回车键关闭窗口]" : "[Press Return to close]"
-            script += "\(cmdLine)\nprintf '\\n\(prompt)\\n'\nread -r _\n"
-        } else {
-            script += "exec \(cmdLine)\n"
-        }
-        guard let data = script.data(using: .utf8) else { return }
+        let script = buildTerminalLaunchScript(
+            cliPath: cli,
+            subargs: subargs,
+            lang: zh ? "zh" : "en",
+            holdOnExit: holdOnExit
+        )
+        guard let data = script.data(using: .utf8) else { return nil }
         guard FileManager.default.createFile(
             atPath: scriptURL.path,
             contents: data,
             attributes: [.posixPermissions: NSNumber(value: 0o700)]
-        ) else { return }
-        let openTask = Process()
-        openTask.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        openTask.arguments = ["-a", "Terminal", scriptURL.path]
-        do {
-            try openTask.run()
-            openTask.waitUntilExit()
-            if openTask.terminationStatus != 0 {
-                try? FileManager.default.removeItem(at: scriptURL)
-            }
-        } catch {
+        ) else { return nil }
+        if !terminalOpener(scriptURL) {
             try? FileManager.default.removeItem(at: scriptURL)
+            return nil
         }
+        return scriptURL
     }
 
-    @objc private func handleToggleDaemon() {
+    @objc func handleToggleDaemon() {
         guard !viewModel.daemonBusy else { return }
         viewModel.daemonBusy = true
         viewModel.inlineNotice = nil
@@ -730,13 +1164,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "daemon \(action) failed")
             }
             self.refreshState()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 self?.refreshState()
             }
         }
     }
 
-    @objc private func handleRestartDaemon() {
+    @objc func handleRestartDaemon() {
         guard !viewModel.daemonBusy else { return }
         viewModel.daemonBusy = true
         viewModel.inlineNotice = nil
@@ -748,13 +1182,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "daemon restart failed")
             }
             self.refreshState()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                 self?.refreshState()
             }
         }
     }
 
-    @objc private func handleToggleLoginAgent() {
+    @objc func handleToggleLoginAgent() {
         guard !viewModel.daemonBusy else { return }
         viewModel.daemonBusy = true
         viewModel.inlineNotice = nil
@@ -767,13 +1201,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                 self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "daemon \(action) failed")
             }
             self.refreshState()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
                 self?.refreshState()
             }
         }
     }
 
-    @objc private func handleToggleCamera() {
+    @objc func handleToggleCamera() {
         guard !viewModel.cameraBusy else { return }
         viewModel.cameraBusy = true
         viewModel.inlineNotice = nil
@@ -784,17 +1218,25 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             if code != 0 {
                 self.viewModel.inlineIsError = true
                 self.viewModel.inlineNotice = self.parseCLIError(err, fallback: "companion camera \(next) failed")
+                return
             }
             self.refreshState()
+            if next == "on" && !self.viewModel.snapshot.daemonRunning {
+                self.viewModel.inlineIsError = false
+                self.viewModel.inlineNotice = self.viewModel.zh
+                    ? "已开启相机授权 — 请启动后台守护进程以响应手机远程连接"
+                    : "Camera enabled — start the background daemon so your phone can connect"
+            }
         }
     }
 
-    @objc private func handleOpenTUI() {
-        launchInTerminal([], holdOnExit: false)
+    @objc func handleOpenTUI() {
+        _ = launchInTerminal([], holdOnExit: false)
     }
 
-    @objc private func handleRunCheckup() {
-        launchInTerminal(["checkup"], holdOnExit: true)
+    @objc private func handleContextMenuCheckup() {
+        popUpMenu()
+        runInlineCheckup()
     }
 
     @objc private func handleOpenPermissions() {
@@ -811,8 +1253,11 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, CLLocationManag
     private let lockFD: Int32
     private var menuBar: MenuBarController?
     private let onboarding = HelperAppDelegate()
-    private var quietLocationProbe: CLLocationManager?
-    private var didCheckInitialLocation = false
+    // Keep CLLocationManager alive for the lifetime of the Menu Bar process so
+    // macOS 14.4+/26 treats `diting.app` as an active registered CoreLocation
+    // consumer and returns unredacted CoreWLAN `ssid()` / `bssid()` in <1ms.
+    private var locationProbe: CLLocationManager?
+    private var didSettleInitialLocation = false
 
     init(forceSetup: Bool, lockFD: Int32) {
         self.forceSetup = forceSetup
@@ -828,6 +1273,12 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, CLLocationManag
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CLLocationManager.locationServicesEnabled() {
+            let mgr = CLLocationManager()
+            mgr.delegate = self
+            locationProbe = mgr
+        }
+
         menuBar = MenuBarController(onOpenSetup: { [weak self] in
             self?.showSetupWindow()
         })
@@ -842,14 +1293,10 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, CLLocationManag
         if forceSetup || CBManager.authorization == .notDetermined {
             showSetupWindow()
         } else if CLLocationManager.locationServicesEnabled() {
-            let mgr = CLLocationManager()
-            mgr.delegate = self
-            quietLocationProbe = mgr
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                guard let self = self, !self.didCheckInitialLocation else { return }
-                self.didCheckInitialLocation = true
-                let status = self.quietLocationProbe?.authorizationStatus ?? .authorizedAlways
-                self.quietLocationProbe = nil
+                guard let self = self, !self.didSettleInitialLocation else { return }
+                self.didSettleInitialLocation = true
+                let status = self.locationProbe?.authorizationStatus ?? .authorizedAlways
                 if status == .notDetermined {
                     self.showSetupWindow()
                 }
@@ -857,17 +1304,27 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, CLLocationManag
         }
     }
 
-    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let status = manager.authorizationStatus
+    private func handleLocationAuthorization(_ manager: CLLocationManager, status: CLAuthorizationStatus) {
         guard status != .notDetermined else { return }
-        didCheckInitialLocation = true
-        quietLocationProbe = nil
+        didSettleInitialLocation = true
+        if status == .authorizedAlways || status == .authorized {
+            // Brief start/stop completes `locationd` consumer registration without
+            // leaving continuous GPS polling active, unlocking in-process CoreWLAN SSID.
+            manager.startUpdatingLocation()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                manager.stopUpdatingLocation()
+                self?.menuBar?.refreshNow()
+            }
+        }
+        menuBar?.refreshNow()
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        handleLocationAuthorization(manager, status: manager.authorizationStatus)
     }
 
     func locationManager(_ manager: CLLocationManager, didChangeAuthorization status: CLAuthorizationStatus) {
-        guard status != .notDetermined else { return }
-        didCheckInitialLocation = true
-        quietLocationProbe = nil
+        handleLocationAuthorization(manager, status: status)
     }
 
     @objc private func handleOpenSetupNotification(_ note: Notification) {

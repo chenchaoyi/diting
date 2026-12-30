@@ -4,7 +4,7 @@
 
 统一的原生 Cocoa / SwiftUI 应用包（`CFBundleIdentifier = dev.ccy.diting.desktop`，可执行文件 `diting-app`），集两项核心职责于一体：
 
-1. **轻量级 macOS 菜单栏控制中心（`NSStatusItem`）** —— 五分区暗色仪器浮窗：实时展示 Wi-Fi / 网关 / 外网健康度、7 天网络稳定性评分与趋势线、零终端内联 `diting-mobile` 扫码配对、`diting daemon` 启停与开机自启开关、远程摄像头隐私开关，以及一键拉起终端（`TUI` / `房间隐私体检` / `7 天周报`）；
+1. **轻量级 macOS 菜单栏控制中心（`NSStatusItem`）** —— `408 pt` 暗色仪器浮窗：毫秒级进程内 Wi-Fi 状态 + `kqueue` 实时同步的网关/外网健康度、7 天网络稳定性评分与趋势线、菜单栏内联四维房间隐私与路由安全体检、零终端内联 `diting-mobile` 扫码配对、`diting daemon` 启停与**开机自启**开关、远程摄像头隐私开关，以及一键拉起工程师 `TUI` 终端面板；
 2. **macOS TCC 权限宿主与无头传感器边车** —— 一次性持有 macOS **定位服务**、**蓝牙**、**摄像头**与**通知**四项 TCC 授权，使 `diting` CLI、TUI 与 `diting daemon` 均可读取未遮蔽的 Wi-Fi SSID/BSSID、流式采集原始 BLE 广播、发送带 `diting` 图标的系统通知，并在用户显式开启时提供加密远程摄像头画面。
 
 > **权威规范**：子进程调用协议、schema 版本与 TCC 退出码契约定义在 [`openspec/specs/macos-helper/spec.md`](../../openspec/specs/macos-helper/spec.md)。

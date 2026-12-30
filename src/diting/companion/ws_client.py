@@ -254,8 +254,16 @@ async def run_ws_session(
     finally:
         writer.close()
         try:
-            await writer.wait_closed()
-        except Exception:
+            await asyncio.wait_for(writer.wait_closed(), timeout=0.8)
+        except asyncio.TimeoutError:
+            transport = getattr(writer, "transport", None)
+            abort = getattr(transport, "abort", None)
+            if callable(abort):
+                try:
+                    abort()
+                except Exception:
+                    pass
+        except (asyncio.CancelledError, Exception):
             pass
 
 

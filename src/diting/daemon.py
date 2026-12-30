@@ -625,6 +625,7 @@ async def run_daemon_async(
             logs / "daemon-events.jsonl",
             max_bytes=10 * 1024 * 1024,
         )
+        status_wakeup = asyncio.Event()
         engine = CaptureEngine(
             wifi_backend,
             inv,
@@ -636,17 +637,22 @@ async def run_daemon_async(
             lan_active_probe=lan_active_probe,
             lan_upnp_fetch=lan_upnp_fetch,
             notify=True,
+            on_status_change=status_wakeup.set,
         )
+        # Initialize `startup_conn` and `_companion_sink` BEFORE writing the
+        # initial `daemon-status.json` so consumers never observe a false
+        # startup `"disassociated"` / `"companion_paired": false` window.
+        engine.prepare()
 
         async def _status_publisher() -> None:
-            # Yield briefly so `engine.run()` completes `engine._setup()` first,
-            # populating `startup_conn` and `_companion_sink` immediately.
-            await asyncio.sleep(0.2)
+            last_write_mono = 0.0
             while True:
                 try:
+                    status_wakeup.clear()
                     if await engine.reconcile_companion():
                         status_throttle.reset()
                     doc = _write_live_status(running_flag=True)
+                    last_write_mono = time.monotonic()
                     sink = engine._companion_sink
                     if sink is not None:
                         payload = build_desktop_status_payload(
@@ -673,7 +679,13 @@ async def run_daemon_async(
                     raise
                 except Exception as exc:  # noqa: BLE001 — keep status loop alive
                     print(f"diting daemon: status publisher warning: {exc}", file=sys.stderr)
-                await asyncio.sleep(STATUS_INTERVAL_S)
+                try:
+                    await asyncio.wait_for(status_wakeup.wait(), timeout=STATUS_INTERVAL_S)
+                    gap = 0.4 - (time.monotonic() - last_write_mono)
+                    if gap > 0:
+                        await asyncio.sleep(gap)
+                except asyncio.TimeoutError:
+                    pass
 
         loop = asyncio.get_running_loop()
         main_task = asyncio.current_task()

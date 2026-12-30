@@ -81,6 +81,10 @@ class CompanionSink:
         return self._client
 
     @property
+    def channel(self) -> str:
+        return self._state.channel
+
+    @property
     def camera_enabled(self) -> bool:
         return self._state.camera_enabled
 

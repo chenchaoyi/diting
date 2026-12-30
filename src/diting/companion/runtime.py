@@ -484,11 +484,13 @@ def run_remote_checkup_sync(
             gw_detail = "no risky gateway ports, UPnP port forwards, or DNS hijack"
         elif gw.verdict == "findings":
             parts: list[str] = []
-            if gw.risky_open_ports:
-                parts.append(f"ports {','.join(str(p) for p in gw.risky_open_ports)}")
+            if gw.risky_ports:
+                parts.append(f"ports {','.join(str(p) for p in gw.risky_ports)}")
             if gw.upnp_mappings:
                 parts.append(f"{len(gw.upnp_mappings)} UPnP rule(s)")
-            if gw.dns_hijacked:
+            if gw.nat_pmp_enabled:
+                parts.append("NAT-PMP enabled")
+            if gw.dns_nxdomain_hijacked:
                 parts.append("DNS NXDOMAIN redirect")
             gw_detail = "; ".join(parts) or "gateway findings detected"
 
@@ -497,24 +499,38 @@ def run_remote_checkup_sync(
             "id": "lan_cameras",
             "label": "LAN surveillance check",
             "status": "warn" if report.lan_findings else ("ok" if report.ports_probed else "info"),
+            "findings_count": len(report.lan_findings),
+            "scanned_count": report.lan_hosts_scanned,
+            "probed": bool(report.ports_probed),
             "detail": f"{len(report.lan_findings)} camera finding(s) across {report.lan_hosts_scanned} LAN host(s)",
         },
         {
             "id": "wifi_spycams",
             "label": "Wi-Fi direct-AP check",
             "status": "warn" if report.wifi_findings else ("ok" if report.wifi_probed else "info"),
+            "findings_count": len(report.wifi_findings),
+            "scanned_count": report.wifi_aps_scanned,
+            "probed": bool(report.wifi_probed),
             "detail": f"{len(report.wifi_findings)} suspicious AP(s) across {report.wifi_aps_scanned} BSSID(s)",
         },
         {
             "id": "ble_trackers",
             "label": "BLE tracker & camera check",
             "status": "warn" if report.ble_findings else ("ok" if report.ble_probed else "info"),
+            "findings_count": len(report.ble_findings),
+            "scanned_count": report.ble_devices_scanned,
+            "probed": bool(report.ble_probed),
             "detail": f"{len(report.ble_findings)} BLE finding(s) across {report.ble_devices_scanned} device(s)",
         },
         {
             "id": "gateway_audit",
             "label": "Router & DNS security audit",
             "status": "warn" if gw_findings else ("ok" if (gw is not None and gw.verdict == "clear") else "info"),
+            "verdict": gw.verdict if gw is not None else "unavailable",
+            "risky_ports": [int(p) for p in gw.risky_ports] if gw is not None else [],
+            "upnp_count": len(gw.upnp_mappings) if gw is not None else 0,
+            "nat_pmp_enabled": bool(gw.nat_pmp_enabled) if gw is not None else False,
+            "dns_hijacked": bool(gw.dns_nxdomain_hijacked) if gw is not None else False,
             "detail": gw_detail,
         },
     ]
@@ -548,9 +564,10 @@ def run_remote_checkup_sync(
         })
     if gw_findings and gw is not None:
         penalty += 15 * (
-            (1 if gw.risky_open_ports else 0)
+            (1 if gw.risky_ports else 0)
             + (1 if gw.upnp_mappings else 0)
-            + (1 if gw.dns_hijacked else 0)
+            + (1 if gw.nat_pmp_enabled else 0)
+            + (1 if gw.dns_nxdomain_hijacked else 0)
         )
 
     score = max(0, min(100, 100 - penalty))
@@ -1020,8 +1037,8 @@ async def command_poll_loop(
         if ws_task is not None:
             ws_task.cancel()
             try:
-                await ws_task
-            except asyncio.CancelledError:
+                await asyncio.wait_for(ws_task, timeout=2.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
                 pass
         try:
             await asyncio.wait_for(

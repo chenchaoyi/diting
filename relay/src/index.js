@@ -543,6 +543,9 @@ async function route(request, env, ctx) {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean); // ["v1","channel",":id",...]
   if (parts.length === 0) return new Response("diting companion relay\n");
+  if (parts.length === 1 && parts[0] === "healthz" && request.method === "GET") {
+    return json({ ok: true, service: "diting-companion-relay" }, 200);
+  }
   if (parts.length > 4 || parts[0] !== "v1" || parts[1] !== "channel" || !parts[2]) {
     throw new HttpError(404, "not found");
   }

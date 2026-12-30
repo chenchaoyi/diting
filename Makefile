@@ -1,7 +1,7 @@
 # diting dev tasks. Plain GNU make; no Python build steps live here
 # (uv handles those). `make check` runs the full local CI gate.
 
-.PHONY: help lint test test-all relay-test design-check test-system check sync-mobile sync-mobile-check preview preview-en preview-zh preview-ble preview-ble-en preview-ble-zh preview-events preview-events-en preview-events-zh helper monitor snapshot update-vendors
+.PHONY: help lint test test-all relay-test helper-test test-design design-check test-system check sync-mobile sync-mobile-check preview preview-en preview-zh preview-ble preview-ble-en preview-ble-zh preview-events preview-events-en preview-events-zh helper monitor snapshot update-vendors
 
 help:  ## Show this help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -19,13 +19,19 @@ test-all: test  ## Run pytest under both EN and ZH default-language settings
 relay-test:  ## Run Cloudflare Worker relay vitest suite
 	cd relay && npm test
 
-design-check:  ## Run workflow, docs-parity, protocol-manifest, and pinned OpenSpec checks
+helper-test:  ## Run native macOS Swift XCTest Menu Bar & helper suite
+	cd helper && swift test
+
+test-design:  ## Verify layered test architecture & 100% TESTING.md registration
+	python3 scripts/check_test_architecture.py
+
+design-check:  ## Run workflow, docs-parity, test-architecture, protocol-manifest, and pinned OpenSpec checks
 	./scripts/check-design.sh
 
 test-system: test-all  ## Pytest + the TUI scenario regression (scripts/tui_snapshot.py --mode regression --check). Non-zero on any assertion fail.
 	uv run python scripts/tui_snapshot.py --mode regression --out-dir snapshot-output --check
 
-check: lint design-check relay-test test-system  ## Run the full local CI gate
+check: lint design-check relay-test helper-test test-system  ## Run the full local CI gate
 
 sync-mobile:  ## Regenerate & sync companion-protocol + shared BLE/OUI assets to ../diting-mobile and run Dart conformance tests
 	uv run python scripts/sync_protocol.py

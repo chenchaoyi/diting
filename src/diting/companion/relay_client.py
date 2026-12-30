@@ -134,6 +134,14 @@ class RelayClient:
         self._auth_rejected = False
         self._closed = False
 
+    @property
+    def channel(self) -> str:
+        return self._channel
+
+    @property
+    def relay_url(self) -> str:
+        return self._base
+
     def close(self) -> None:
         """Mark the client closed so any in-progress or future ``flush()``
         stops issuing further POSTs immediately."""

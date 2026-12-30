@@ -45,7 +45,7 @@ def test_swift_helper_wave11_contracts() -> None:
     assert "CLLocationManager.locationServicesEnabled()" in app_del
     assert ".poweredOff:" in app_del
 
-    main_swift = (REPO_ROOT / "helper/Sources/diting-tianer/main.swift").read_text()
+    main_swift = (REPO_ROOT / "helper/Sources/diting-tianer/AppEntry.swift").read_text()
     assert "isKnownCocoaGUIFlag(" in main_swift
     assert 'hasPrefix("-psn_")' in main_swift
 

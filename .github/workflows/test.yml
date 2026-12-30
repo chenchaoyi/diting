@@ -79,13 +79,17 @@ jobs:
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: helper/.build
-          key: ${{ runner.os }}-swift-helper-${{ hashFiles('helper/Package.swift', 'helper/Sources/**') }}
+          key: ${{ runner.os }}-swift-helper-${{ hashFiles('helper/Package.swift', 'helper/Sources/**', 'helper/Tests/**') }}
           restore-keys: |
             ${{ runner.os }}-swift-helper-
 
       - name: Build Swift helper (release)
         working-directory: helper
-        run: swift build -c release
+        run: swift build -c release --product diting-app
+
+      - name: Run Swift Menu Bar & helper XCTest suite
+        working-directory: helper
+        run: swift test
 
       - name: Install uv
         uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
