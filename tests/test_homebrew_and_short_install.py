@@ -210,3 +210,32 @@ def test_installer_menubar_relaunch_uses_open_dash_n_and_daemon_cold_boot_wait()
     sig = inspect.signature(daemon.start_daemon)
     assert float(sig.parameters["wait_s"].default) >= 10.0
 
+
+def test_github_workflows_do_not_reference_retired_runner_images() -> None:
+    """Class-wide CI workflow guard: GitHub Actions retired `macos-14` (`macos-14-arm64-us-default`)
+    and older macOS/Ubuntu images; forbid retired `runs-on:` labels across all `.github/workflows/*.yml`."""
+    import re
+
+    retired_labels = {
+        "macos-11",
+        "macos-12",
+        "macos-13",
+        "macos-14",
+        "macos-14-large",
+        "macos-14-xlarge",
+        "ubuntu-18.04",
+        "ubuntu-20.04",
+    }
+    runs_on_re = re.compile(r"^\s*runs-on:\s*([A-Za-z0-9_.-]+)\s*$", re.MULTILINE)
+    workflows = sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))
+    assert workflows, "expected at least one workflow under .github/workflows"
+    offenders: list[str] = []
+    for wf in workflows:
+        text = wf.read_text(encoding="utf-8")
+        for match in runs_on_re.finditer(text):
+            label = match.group(1).strip()
+            if label in retired_labels:
+                offenders.append(f"{wf.name}:{label}")
+    assert not offenders, f"retired GitHub Actions runner image(s) referenced: {offenders}"
+
+

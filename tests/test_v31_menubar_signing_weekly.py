@@ -661,3 +661,90 @@ def test_weekly_report_preserves_explicit_now_timezone_under_utc_host(
             monkeypatch.setenv("TZ", prev_tz)
         if hasattr(time, "tzset"):
             time.tzset()
+
+
+def test_tui_desktop_status_forwards_gateway_and_wan_rtt_ms_and_no_median_ms_attr_drift() -> None:
+    """Round 3 P2 regression + class-wide AST guard: standalone `DitingApp._maybe_offer_tui_desktop_status`
+    must read `LatencyAggregate.rtt_ms` (never non-existent `median_ms`), and no module under `src/diting/`
+    may reference `.median_ms` or `getattr(..., "median_ms", ...)`."""
+    import ast
+    from diting.companion.runtime import DesktopStatusThrottle
+    from diting.latency import LatencyAggregate
+    from diting.models import Connection
+    from diting.tui.app import DitingApp
+    from diting.weekly_report import WeeklySummaryCache
+
+    offenders: list[str] = []
+    for py_file in sorted((REPO_ROOT / "src/diting").rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "median_ms":
+                offenders.append(f"{py_file.relative_to(REPO_ROOT)}:{node.lineno}")
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "getattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value == "median_ms"
+            ):
+                offenders.append(f"{py_file.relative_to(REPO_ROOT)}:{node.lineno}")
+    assert not offenders, f"non-existent `median_ms` referenced in: {offenders}"
+
+    offered: list[dict] = []
+
+    class _FakeSink:
+        camera_enabled = False
+
+        def offer_silent(self, payload: dict) -> bool:
+            offered.append(payload)
+            return True
+
+    app = DitingApp.__new__(DitingApp)
+    app._companion_sink = _FakeSink()
+    app._daemon_active = False
+    app._desktop_status_throttle = DesktopStatusThrottle()
+    app._weekly_summary_cache = WeeklySummaryCache(ttl_s=60.0)
+    app._weekly_summary_cache._cached = {"days": 7.0, "score": 98, "grade": "A"}
+    app._weekly_summary_cache._expires_at = time.monotonic() + 60.0
+    app._latest_connection = Connection(
+        ssid="StudioWiFi",
+        bssid="aa:bb:cc:dd:ee:ff",
+        rssi_dbm=-52,
+        noise_dbm=-92,
+        tx_rate_mbps=866.0,
+        channel=36,
+        channel_width_mhz=80,
+        channel_band="5 GHz",
+        phy_mode="802.11ax",
+        security="WPA3 Personal",
+        mcs_index=9,
+        nss=2,
+        timestamp=datetime.now(timezone.utc),
+    )
+    app._latest_lan = None
+    app._latest_ble = ()
+    app._scene = "home"
+    app._outage_tracker = None
+    app._latency_gw_agg = LatencyAggregate(
+        target="gateway",
+        target_ip="192.168.1.1",
+        rtt_ms=3.4,
+        loss_pct=0.0,
+        jitter_ms=0.5,
+        sample_count=5,
+    )
+    app._latency_wan_agg = LatencyAggregate(
+        target="wan",
+        target_ip="223.5.5.5",
+        rtt_ms=18.9,
+        loss_pct=0.0,
+        jitter_ms=1.2,
+        sample_count=5,
+    )
+
+    app._maybe_offer_tui_desktop_status(app._companion_sink)
+    assert len(offered) == 1
+    assert offered[0]["gateway_rtt_ms"] == pytest.approx(3.4)
+    assert offered[0]["wan_rtt_ms"] == pytest.approx(18.9)
+

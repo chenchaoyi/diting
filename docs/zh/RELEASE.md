@@ -13,13 +13,13 @@
 
 | 产物 / 渠道 | 构建与更新方 | 消费方 |
 |---|---|---|
-| `diting-X.Y.Z-darwin-arm64.tar.gz` | `macos-14` runner（原生 arm64 + 已公证 universal2 `diting.app`） | Apple Silicon 上的 `install.sh` 与 Homebrew Cask |
-| `diting-X.Y.Z-darwin-x86_64.tar.gz` | `macos-14` runner 上 Rosetta 2（`arch -x86_64` + 同一份 universal2 `diting.app`） | Intel Mac 上的 `install.sh` 与 Homebrew Cask |
+| `diting-X.Y.Z-darwin-arm64.tar.gz` | `macos-15` runner（原生 arm64 + 已公证 universal2 `diting.app`） | Apple Silicon 上的 `install.sh` 与 Homebrew Cask |
+| `diting-X.Y.Z-darwin-x86_64.tar.gz` | `macos-15` runner 上 Rosetta 2（`arch -x86_64` + 同一份 universal2 `diting.app`） | Intel Mac 上的 `install.sh` 与 Homebrew Cask |
 | `SHASUMS256.txt`（及 `.sha256`） | `release.yml` 原子校验汇总步 | `install.sh` SHA-256 强校验与 Homebrew Cask 渲染 |
 | `chenchaoyi/homebrew-tap`（`Casks/diting.rb`） | `scripts/render_homebrew_cask.py` + `HOMEBREW_TAP_TOKEN` 自动推送 | `brew install --cask chenchaoyi/tap/diting` 与 `diting update` |
 | `https://ccy.pub/diting/install` 与 `https://ccy.dev/diting/install` | 部署在 `ccy.pub`（国内边缘）与 `ccy.dev`（Cloudflare 全球）的溯源锁定版 `install.sh` | 一行 `curl -fsSL ... \| bash` 安装与独立安装态 `diting update` |
 
-双架构归档在同一个 `macos-14` 任务内完成：universal2 `diting.app` 只编译、Developer ID 签名、Apple 公证并装订票据**一次**，随后复用到两份 tarball 中，保证双架构包内的 `.app` 签名完全一致：
+双架构归档在同一个 `macos-15` 任务内完成：universal2 `diting.app` 只编译、Developer ID 签名、Apple 公证并装订票据**一次**，随后复用到两份 tarball 中，保证双架构包内的 `.app` 签名完全一致：
 
 ```
 diting-X.Y.Z/
