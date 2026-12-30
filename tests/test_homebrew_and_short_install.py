@@ -192,3 +192,20 @@ def test_run_installer_falls_back_to_ccy_dev_short_url(monkeypatch: pytest.Monke
     rc = upd.run_installer("v3.0.0")
     assert rc == 0
     assert seen_urls[-1] == "https://ccy.dev/diting/install"
+
+
+def test_installer_menubar_relaunch_uses_open_dash_n_and_daemon_cold_boot_wait() -> None:
+    """Regression guard: `install.sh` must pass `-n` to `/usr/bin/open -g` so
+    concurrent short-lived `diting.app --args scan/connection` LaunchServices
+    helper calls cannot swallow the Menu Bar relaunch, and `start_daemon` must
+    wait >= 10s for first-run macOS XProtect scans on newly signed binaries."""
+    import inspect
+    from diting import daemon
+
+    install_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
+    assert '/usr/bin/open -g -n "${DST_BUNDLE}"' in install_sh
+    assert '/usr/bin/open -g "${DST_BUNDLE}"' not in install_sh
+
+    sig = inspect.signature(daemon.start_daemon)
+    assert float(sig.parameters["wait_s"].default) >= 10.0
+
