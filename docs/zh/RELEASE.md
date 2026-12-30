@@ -54,6 +54,14 @@ Developer ID 签名、`notarytool` 提交公证与 `stapler` 票据装订：
 `DITING_NOTARY_PROFILE`（或 `DITING_NOTARY_KEY` / `_KEY_ID` / `_ISSUER`）
 后执行 `helper/build.sh` 或 `scripts/package_release.sh`。
 
+## Homebrew Tap 与短安装地址维护
+
+- **Homebrew Tap（`chenchaoyi/homebrew-tap` → `brew install --cask chenchaoyi/tap/diting`）**：
+  - `scripts/render_homebrew_cask.py` 从本次发版的 `SHASUMS256.txt` 生成符合 `brew style` 的 `Casks/diting.rb`（同时安装 `/Applications/diting.app` 与 `diting` CLI）。
+  - 在仓库 Secret 中配置 `HOMEBREW_TAP_TOKEN`（对 `chenchaoyi/homebrew-tap` 有写权限的 PAT）后，每次正式 `v*` tag 发版时 `.github/workflows/release.yml` 会自动更新并推送 `Casks/diting.rb`。
+- **短 `curl` 地址（`https://ccy.dev/diting/install` 与 `https://ccy.pub/diting/install`）**：
+  - 仅当 `main` 上的 `install.sh` 脚本内容发生变更时，在 `chenchaoyi/ccy.dev` 仓库运行 `node scripts/sync-diting-installer.mjs /path/to/diting <40位commit>` 同步带 SHA-256 溯源的静态副本并部署双站；未改动 `install.sh` 的常规版本发布无需同步站点。
+
 ## 切一个发布
 
 1. **改版本号。** 修改 `pyproject.toml` 的 `version = "X.Y.Z"`，

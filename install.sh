@@ -2,7 +2,11 @@
 # diting one-line installer.
 #
 # Usage:
+#   curl -fsSL https://ccy.dev/diting/install | bash
 #   curl -fsSL https://raw.githubusercontent.com/chenchaoyi/diting/main/install.sh | bash
+#
+# Or via Homebrew Cask:
+#   brew install --cask chenchaoyi/tap/diting
 #
 # Or to pin a specific version:
 #   DITING_VERSION=v0.10.0 curl -fsSL ... | bash

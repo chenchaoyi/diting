@@ -248,6 +248,36 @@ jobs:
             dist/diting-${{ steps.ver.outputs.num_version }}-darwin-x86_64.tar.gz.sha256
             dist/SHASUMS256.txt
 
+      - name: Publish Homebrew cask to chenchaoyi/homebrew-tap
+        if: github.event_name == 'push' && !contains(steps.ver.outputs.num_version, '-')
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          NUM_VERSION: ${{ steps.ver.outputs.num_version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping automatic homebrew-tap cask update"
+            exit 0
+          fi
+          TAP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TAP_DIR"' EXIT
+          git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/chenchaoyi/homebrew-tap.git" "$TAP_DIR"
+          python3 scripts/render_homebrew_cask.py \
+            --version "$NUM_VERSION" \
+            --shasums-file dist/SHASUMS256.txt \
+            --output "$TAP_DIR/Casks/diting.rb"
+          cd "$TAP_DIR"
+          git config user.name chenchaoyi
+          git config user.email diting@ccy.dev
+          git add Casks/diting.rb
+          if git diff --cached --quiet; then
+            echo "Casks/diting.rb already at ${NUM_VERSION}"
+          else
+            git commit -m "diting ${NUM_VERSION}"
+            git push
+            echo "Published Casks/diting.rb -> ${NUM_VERSION}"
+          fi
+
       - name: Upload tarballs as workflow artifacts (dispatch dry-runs)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
