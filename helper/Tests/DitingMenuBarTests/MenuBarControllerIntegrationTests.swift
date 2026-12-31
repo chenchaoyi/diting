@@ -180,7 +180,7 @@ final class MenuBarControllerIntegrationTests: XCTestCase {
             attributes: [.posixPermissions: NSNumber(value: 0o755)]
         )
 
-        for shell in ["/bin/sh", "/bin/zsh"] {
+        for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {
             for lang in ["en", "zh"] {
                 try? FileManager.default.removeItem(at: outFile)
                 let cmdFile = tempDir.appendingPathComponent("launch-\(UUID().uuidString).command")
@@ -199,7 +199,10 @@ final class MenuBarControllerIntegrationTests: XCTestCase {
 
                 let task = Process()
                 task.executableURL = URL(fileURLWithPath: shell)
-                task.arguments = [cmdFile.path]
+                // Under /bin/bash, mirror Terminal.app's `-c "<script.command> ; exit;"` invocation.
+                task.arguments = (shell == "/bin/bash")
+                    ? ["--noprofile", "--norc", "-c", "\"\(cmdFile.path)\""]
+                    : [cmdFile.path]
                 let errPipe = Pipe()
                 task.standardError = errPipe
                 try task.run()

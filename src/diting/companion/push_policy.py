@@ -48,6 +48,14 @@ SILENT_SYNC_TYPES: frozenset[str] = frozenset({
 # downgraded to silent sync so joining a busy Wi-Fi does not flood lock screens.
 DEFAULT_NETWORK_WARMUP_S = 30.0
 
+_TRACKER_DEVICE_TYPES: frozenset[str] = frozenset({
+    "airtag",
+    "smarttag",
+    "tile",
+    "chipolo",
+    "google find my tracker",
+})
+
 
 def _target(payload: dict[str, Any]) -> str:
     """A stable per-event key for the silence window, so repeated events
@@ -145,6 +153,18 @@ class PushPolicy:
         # suppresses on positive low-salience evidence.
         tier = payload.get("salience")
         if tier is not None and not meets_threshold(tier, self._min_salience):
+            return False
+        if (
+            etype == "ble_device_seen"
+            and tier == LOW
+            and payload.get("familiarity") is None
+            and not payload.get("name")
+            and not payload.get("stable_id")
+            and str(payload.get("device_type") or "").strip().lower()
+            not in _TRACKER_DEVICE_TYPES
+        ):
+            # Anonymous rotating Continuity/CDP BLE beacons with no stable identity
+            # stay local so dense offices do not flood thousands of envelopes/hour.
             return False
         if etype == "rf_stir" and not should_notify_stir(payload, self._config.stir_confidence):
             return False

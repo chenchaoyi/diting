@@ -39,11 +39,34 @@ _RETURNING_GAP_DAYS = 7  # was habitual, absent > this, now back -> returning
 _MAX_ENTITIES = 5000
 _AGE_OUT_DAYS = 30
 
-# Apple Continuity manufacturer payloads are generic (shared across many
-# devices), so they are NOT a per-device key — fall back to (vendor_id,
-# name). Mirrors the bluetooth-scanning payload-fusion exclusion.
+# Apple Continuity, Microsoft CDP / Swift Pair, and Samsung Continuity
+# manufacturer payloads carry rotating random tokens/salts or generic shared
+# frames, so raw `manufacturer_hex` is NOT a stable per-device key — fall back
+# to `service_data_id`, `(vendor_id, name)`, or coarse vendor group (`ble:vg:`).
 _COMPANY_APPLE = 0x004C
+_COMPANY_MICROSOFT = 0x0006
+_COMPANY_SAMSUNG = 0x0075
+_ROTATING_MFG_VENDORS: frozenset[int] = frozenset({
+    _COMPANY_APPLE,
+    _COMPANY_MICROSOFT,
+    _COMPANY_SAMSUNG,
+})
 _PAYLOAD_KEY_MIN_HEXLEN = 8
+
+
+def _is_non_identifying_mfg_hex(mfg: str) -> bool:
+    """Return True when `mfg` is malformed, all-zero, or carries a rotating
+    Continuity/CDP little-endian company ID prefix (`4c00`, `0600`, `7500`)."""
+    try:
+        blob = bytes.fromhex(mfg)
+    except ValueError:
+        return True
+    if len(blob) < 4:
+        return True
+    if all(b == 0 for b in blob) or all(b == 0 for b in blob[2:]):
+        return True
+    le_cid = blob[0] | (blob[1] << 8)
+    return le_cid in _ROTATING_MFG_VENDORS
 
 FIRST_TIME = "first_time"
 OCCASIONAL = "occasional"
@@ -195,9 +218,10 @@ def familiarity_key(
         if static_sub:
             return f"ble:{static_sub}"
         if (
-            vendor_id != _COMPANY_APPLE
+            vendor_id not in _ROTATING_MFG_VENDORS
             and mfg
             and len(mfg) >= _PAYLOAD_KEY_MIN_HEXLEN
+            and not _is_non_identifying_mfg_hex(mfg)
         ):
             return f"ble:{mfg}"
         if sd_id:

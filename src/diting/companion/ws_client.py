@@ -1,10 +1,15 @@
-"""Minimal zero-dependency asyncio RFC 6455 WebSocket wake client.
+"""Minimal zero-dependency asyncio RFC 6455 full-duplex WebSocket client.
 
 Connects to the companion relay's Durable Object endpoint
-(``wss://<relay>/v1/channel/<id>/ws?role=desktop``) so incoming mobile
-commands wake ``command_poll_loop`` in ~50-200ms instead of waiting for
-the next HTTP poll interval. Always fails soft: any network/TLS/handshake
-error backs off and lets HTTP polling continue seamlessly.
+(``wss://<relay>/v1/channel/<id>/ws?role=desktop``) so:
+1. Incoming mobile commands (``{"kind": "command", "envelope": ...}``) arrive
+   in ~50-300 ms and are unsealed directly in memory without a cold HTTP GET.
+2. Outbound sealed camera frames (``{"kind": "media", "envelope": ...}``) ride
+   the already-open TLS socket directly through ``ChannelHub`` in memory
+   (zero D1 writes, zero cold TCP+TLS handshakes) via :class:`WsSessionBridge`.
+
+Always fails soft: any network/TLS/handshake error backs off and lets Keep-Alive
+HTTP polling/uploading continue seamlessly.
 """
 
 from __future__ import annotations
@@ -16,7 +21,9 @@ import json
 import os
 import ssl
 import struct
+import threading
 import time
+from collections import deque
 from typing import Any, Callable
 from urllib.parse import urlparse
 
@@ -35,6 +42,86 @@ _MAX_FRAME_BYTES = 2 * 1024 * 1024
 class WSAuthError(ConnectionError):
     """Raised when the relay rejects the WebSocket handshake with HTTP 401/403."""
 
+
+class WsSessionBridge:
+    """Thread-safe outbound bridge into the active asyncio WebSocket session.
+
+    Media frames use latest-frame replacement inside the outbound buffer so a
+    momentary TCP send stall never queues stale video frames behind old ones.
+    """
+
+    def __init__(self, *, max_pending: int = 8) -> None:
+        self._lock = threading.Lock()
+        self._max_pending = max(2, int(max_pending))
+        self._connected = False
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._notify_event: asyncio.Event | None = None
+        self._outbox: deque[tuple[str | None, bytes]] = deque()
+
+    @property
+    def is_connected(self) -> bool:
+        with self._lock:
+            return self._connected
+
+    def attach(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        notify_event: asyncio.Event,
+    ) -> None:
+        with self._lock:
+            self._loop = loop
+            self._notify_event = notify_event
+            self._outbox.clear()
+            self._connected = True
+
+    def detach(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        with self._lock:
+            if loop is not None and self._loop is not loop:
+                return
+            self._connected = False
+            self._loop = None
+            self._notify_event = None
+            self._outbox.clear()
+
+    def pop_next(self) -> bytes | None:
+        with self._lock:
+            if not self._outbox:
+                return None
+            _kind, data = self._outbox.popleft()
+            return data
+
+    def send_json(
+        self,
+        obj: dict[str, Any],
+        *,
+        replace_kind: str | None = None,
+    ) -> bool:
+        """Enqueue a JSON message onto the live WebSocket from any thread.
+
+        Returns True iff a connected WebSocket session accepted the frame for
+        immediate transmission; False when disconnected (caller should fall
+        back to HTTP).
+        """
+        raw = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if len(raw) > _MAX_FRAME_BYTES:
+            return False
+        with self._lock:
+            if not self._connected or self._loop is None or self._notify_event is None:
+                return False
+            if replace_kind is not None and self._outbox:
+                self._outbox = deque(
+                    (k, b) for (k, b) in self._outbox if k != replace_kind
+                )
+            while len(self._outbox) >= self._max_pending:
+                self._outbox.popleft()
+            self._outbox.append((replace_kind, raw))
+            loop = self._loop
+            ev = self._notify_event
+        try:
+            loop.call_soon_threadsafe(ev.set)
+            return True
+        except RuntimeError:
+            return False
 
 
 def compute_accept_key(sec_key: str) -> str:
@@ -105,6 +192,18 @@ async def read_frame(reader: asyncio.StreamReader) -> tuple[int, bytes] | None:
     return opcode, data
 
 
+_SHARED_SSL_CTX: ssl.SSLContext | None = None
+_SHARED_SSL_LOCK = threading.Lock()
+
+
+def _default_ssl_context() -> ssl.SSLContext:
+    global _SHARED_SSL_CTX
+    with _SHARED_SSL_LOCK:
+        if _SHARED_SSL_CTX is None:
+            _SHARED_SSL_CTX = ssl.create_default_context()
+        return _SHARED_SSL_CTX
+
+
 async def run_ws_session(
     ws_url: str,
     headers: dict[str, str],
@@ -114,8 +213,9 @@ async def run_ws_session(
     heartbeat_s: float = 30.0,
     pong_timeout_s: float = 10.0,
     ssl_context: ssl.SSLContext | None = None,
+    bridge: WsSessionBridge | None = None,
 ) -> None:
-    """Run one WebSocket session until the peer closes or errors."""
+    """Run one full-duplex WebSocket session until the peer closes or errors."""
     parsed = urlparse(ws_url)
     if parsed.scheme not in ("ws", "wss") or not parsed.hostname:
         return
@@ -126,11 +226,32 @@ async def run_ws_session(
         path = f"{path}?{parsed.query}"
     host_header = parsed.hostname if parsed.port is None else f"{parsed.hostname}:{parsed.port}"
 
-    ctx = (ssl_context or ssl.create_default_context()) if use_tls else None
+    ctx = (ssl_context or _default_ssl_context()) if use_tls else None
     reader, writer = await asyncio.wait_for(
         asyncio.open_connection(parsed.hostname, port, ssl=ctx),
         timeout=connect_timeout,
     )
+    loop = asyncio.get_running_loop()
+    write_lock = asyncio.Lock()
+    out_wake = asyncio.Event()
+    writer_task: asyncio.Task[None] | None = None
+
+    async def _send_raw_frame(opcode: int, data: bytes, *, timeout_s: float) -> None:
+        async with write_lock:
+            writer.write(encode_client_frame(opcode, data))
+            await asyncio.wait_for(writer.drain(), timeout=timeout_s)
+
+    async def _outbound_pump() -> None:
+        assert bridge is not None
+        while True:
+            await out_wake.wait()
+            out_wake.clear()
+            while True:
+                item = bridge.pop_next()
+                if item is None:
+                    break
+                await _send_raw_frame(OP_TEXT, item, timeout_s=max(connect_timeout, 8.0))
+
     try:
         sec_key = base64.b64encode(os.urandom(16)).decode("ascii")
         req_lines = [
@@ -172,6 +293,10 @@ async def run_ws_session(
         if resp_headers.get("sec-websocket-accept") != compute_accept_key(sec_key):
             raise ConnectionError("WebSocket handshake Sec-WebSocket-Accept mismatch")
 
+        if bridge is not None:
+            bridge.attach(loop, out_wake)
+            writer_task = asyncio.create_task(_outbound_pump())
+
         read_task: asyncio.Task[tuple[bool, int, bytes] | None] | None = None
         awaiting_pong = False
         ping_deadline: float | None = None
@@ -184,15 +309,24 @@ async def run_ws_session(
                     wait_s = max(0.0, ping_deadline - time.monotonic())
                 else:
                     wait_s = heartbeat_s
-                done, _pending = await asyncio.wait({read_task}, timeout=wait_s)
-                if not done:
+                wait_set: set[asyncio.Task[Any]] = {read_task}
+                if writer_task is not None:
+                    wait_set.add(writer_task)
+                done, _pending = await asyncio.wait(
+                    wait_set,
+                    timeout=wait_s,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if writer_task is not None and writer_task in done:
+                    # Propagate outbound write error so session reconnects cleanly.
+                    writer_task.result()
+                if not done or read_task not in done:
                     if awaiting_pong:
                         raise TimeoutError(
                             f"WebSocket pong timeout after {pong_timeout_s:.1f}s"
                         )
                     ping_body = json.dumps({"type": "ping"}).encode("utf-8")
-                    writer.write(encode_client_frame(OP_TEXT, ping_body))
-                    await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
+                    await _send_raw_frame(OP_TEXT, ping_body, timeout_s=connect_timeout)
                     awaiting_pong = True
                     ping_deadline = time.monotonic() + pong_timeout_s
                     continue
@@ -200,20 +334,17 @@ async def run_ws_session(
                 read_task = None
                 if frame is None:
                     return
-                # Any frame received from the peer proves the TCP link is alive.
                 awaiting_pong = False
                 ping_deadline = None
                 fin, opcode, payload = frame
                 if opcode == OP_CLOSE:
-                    writer.write(encode_client_frame(OP_CLOSE, b""))
                     try:
-                        await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
+                        await _send_raw_frame(OP_CLOSE, b"", timeout_s=connect_timeout)
                     except (OSError, asyncio.TimeoutError):
                         pass
                     return
                 if opcode == OP_PING:
-                    writer.write(encode_client_frame(OP_PONG, payload))
-                    await asyncio.wait_for(writer.drain(), timeout=connect_timeout)
+                    await _send_raw_frame(OP_PONG, payload, timeout_s=connect_timeout)
                     continue
                 if opcode == OP_PONG:
                     continue
@@ -245,6 +376,14 @@ async def run_ws_session(
                         continue
                     on_message(msg)
         finally:
+            if bridge is not None:
+                bridge.detach(loop)
+            if writer_task is not None and not writer_task.done():
+                writer_task.cancel()
+                try:
+                    await writer_task
+                except (asyncio.CancelledError, Exception):
+                    pass
             if read_task is not None and not read_task.done():
                 read_task.cancel()
                 try:
@@ -252,6 +391,8 @@ async def run_ws_session(
                 except (asyncio.CancelledError, Exception):
                     pass
     finally:
+        if bridge is not None:
+            bridge.detach(loop)
         writer.close()
         try:
             await asyncio.wait_for(writer.wait_closed(), timeout=0.8)
@@ -279,8 +420,9 @@ async def ws_wake_loop(
     pong_timeout_s: float = 10.0,
     on_auth_error: Callable[[], None] | None = None,
     stop_on_auth_error: bool = True,
+    bridge: WsSessionBridge | None = None,
 ) -> None:
-    """Persistent reconnecting WebSocket wake loop with exponential backoff."""
+    """Persistent reconnecting full-duplex WebSocket loop with exponential backoff."""
     backoff = min_backoff_s
     while True:
         started = time.monotonic()
@@ -291,6 +433,7 @@ async def ws_wake_loop(
                 on_message,
                 heartbeat_s=heartbeat_s,
                 pong_timeout_s=pong_timeout_s,
+                bridge=bridge,
             )
         except asyncio.CancelledError:
             raise
@@ -301,8 +444,6 @@ async def ws_wake_loop(
                 return
         except Exception:
             pass
-        # Reset backoff whenever the previous connection stayed healthy long
-        # enough, even if it ended via a transient timeout / socket error.
         if time.monotonic() - started >= stable_session_s:
             backoff = min_backoff_s
         await asyncio.sleep(backoff)

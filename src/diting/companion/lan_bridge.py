@@ -62,10 +62,13 @@ def build_lan_snapshot_payload(
         bname = getattr(h, "bonjour_name", None)
         if bname:
             entry["bonjour_name"] = str(bname)
-        if getattr(h, "is_gateway", False):
+        is_gw = bool(getattr(h, "is_gateway", False))
+        is_self = bool(getattr(h, "is_self", False))
+        if is_gw:
             entry["is_gateway"] = True
-        if getattr(h, "is_self", False):
+        if is_self:
             entry["is_self"] = True
+        trust_state: str | None = None
         if familiarity is not None:
             key = f"lan:{entry['mac']}"
             alias_fn = getattr(familiarity, "alias_for", None)
@@ -74,8 +77,10 @@ def build_lan_snapshot_payload(
                 entry["alias"] = alias
             trust_fn = getattr(familiarity, "trust_state_for", None)
             trust_state = trust_fn(key) if callable(trust_fn) else None
-            if trust_state and trust_state != "unconfirmed":
-                entry["trust_state"] = trust_state
+        if trust_state and trust_state != "unconfirmed":
+            entry["trust_state"] = trust_state
+        elif is_self or is_gw:
+            entry["trust_state"] = "confirmed"
         compact.append(entry)
 
     payload: dict[str, Any] = {

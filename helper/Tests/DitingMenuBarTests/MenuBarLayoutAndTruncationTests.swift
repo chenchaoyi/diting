@@ -1,4 +1,5 @@
 import AppKit
+import CoreML
 import Foundation
 import Metal
 import SwiftUI
@@ -23,6 +24,7 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
         let size: NSSize
         let pngData: Data
         let ocrLines: [String]
+        let ocrSkipped: Bool
     }
 
     override class func setUp() {
@@ -98,24 +100,58 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
         }
 
         var lines: [String] = []
+        var ocrSkipped = false
         let hasMetal = MTLCreateSystemDefaultDevice() != nil
         if runOCR && hasMetal {
-            let req = VNRecognizeTextRequest()
-            req.recognitionLevel = .accurate
-            req.usesLanguageCorrection = true
-            req.recognitionLanguages = ["zh-Hans", "en-US"]
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            try handler.perform([req])
-            lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            let performOCR: (Bool) throws -> [String] = { cpuOnly in
+                let req = VNRecognizeTextRequest()
+                req.recognitionLevel = .accurate
+                req.usesLanguageCorrection = true
+                req.recognitionLanguages = ["zh-Hans", "en-US"]
+                if cpuOnly,
+                   let cpuDev = (try? req.supportedComputeStageDevices)
+                    .flatMap({ $0.values.flatMap { $0 } })?
+                    .first(where: { if case .cpu = $0 { return true }; return false })
+                    ?? MLComputeDevice.allComputeDevices.first(where: { if case .cpu = $0 { return true }; return false }) {
+                    if let stages = try? req.supportedComputeStageDevices.keys {
+                        for stage in stages {
+                            req.setComputeDevice(cpuDev, for: stage)
+                        }
+                    }
+                }
+                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                try handler.perform([req])
+                return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            }
+            do {
+                lines = try performOCR(false)
+            } catch {
+                let desc = String(describing: error)
+                if desc.contains("e5rt") {
+                    do {
+                        lines = try performOCR(true)
+                    } catch {
+                        if String(describing: error).contains("e5rt") {
+                            ocrSkipped = true
+                        } else {
+                            throw error
+                        }
+                    }
+                } else {
+                    throw error
+                }
+            }
+        } else if runOCR && !hasMetal {
+            ocrSkipped = true
         }
 
-        return RenderedPopover(size: bounds.size, pngData: png, ocrLines: lines)
+        return RenderedPopover(size: bounds.size, pngData: png, ocrLines: lines, ocrSkipped: ocrSkipped)
     }
 
     private func assertVisibleOCR(_ rendered: RenderedPopover, _ needle: String, scenario: String) {
-        if rendered.ocrLines.isEmpty && MTLCreateSystemDefaultDevice() == nil {
-            // Headless CI VM without Metal GPU: width, height, PNG rasterization, and
-            // tail-pixel-diff truncation assertions still run; Vision ML requires Metal.
+        if rendered.ocrLines.isEmpty && (rendered.ocrSkipped || MTLCreateSystemDefaultDevice() == nil) {
+            // Headless CI VM without Metal GPU or sandboxed E5RT ANE service: width, height,
+            // PNG rasterization, and tail-pixel-diff truncation assertions still run.
             return
         }
         let joined = rendered.ocrLines.joined(separator: " | ")
