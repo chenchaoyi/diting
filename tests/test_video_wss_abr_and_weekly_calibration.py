@@ -429,7 +429,7 @@ class _FakeCameraSink:
 
 
 def test_camera_driver_1slot_mailbox_drops_stale_intermediate_frames() -> None:
-    sink = _FakeCameraSink(send_delay_s=0.18)
+    sink = _FakeCameraSink(send_delay_s=0.28)
     first_send_entered = threading.Event()
     orig_send = sink.send_frame
 

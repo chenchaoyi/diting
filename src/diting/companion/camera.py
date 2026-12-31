@@ -443,9 +443,9 @@ class CameraSessionDriver:
                             and self._active
                             and self._stream is stream
                         ):
-                            # Grace window (80ms) distinguishes fast uplinks
-                            # under CI CPU load from genuine slow network I/O.
-                            rem = 0.08 - max(0.0, self._monotonic() - send_started_mono[0])
+                            # Grace window (140ms) distinguishes instant
+                            # in-memory sinks from blocking network I/O.
+                            rem = 0.14 - max(0.0, self._monotonic() - send_started_mono[0])
                             if rem > 0:
                                 cond.wait_for(
                                     lambda: slot[0] is None or abort_reader or not self._active,
@@ -490,14 +490,11 @@ class CameraSessionDriver:
                             break
                         continue
                     slot[0] = None
-                    sender_busy = True
-                    send_started_mono[0] = self._monotonic()
                     cond.notify_all()
 
                 with self._lock:
                     if not self._active or self._stream is not stream:
                         with cond:
-                            sender_busy = False
                             abort_reader = True
                             cond.notify_all()
                         break
@@ -506,6 +503,9 @@ class CameraSessionDriver:
 
                 got_frame = True
                 t0 = self._monotonic()
+                with cond:
+                    sender_busy = True
+                    send_started_mono[0] = t0
                 try:
                     status = self._sink.send_frame({**frame, "seq": seq})
                 finally:
