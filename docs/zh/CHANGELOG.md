@@ -10,6 +10,24 @@
 
 ## [Unreleased]
 
+## [3.2.2] — 2026-12-31
+
+补丁发布。**CoreWLAN 空闲 AWDL 未关联判定与 45 分钟通勤假断网彻底消除、菜单栏配套 LaunchAgent 开机自启与 `.command` 启动脚本自清理、未固定场景跨网动态重算（`office` → `home`）、熟识度库旋转蓝牙瘦身与家庭场景范围化告警、原地复制截断日志轮转，以及非阻塞远端慢指令线程池。**
+
+### 新增
+
+- **菜单栏配套 LaunchAgent（`dev.ccy.diting.menubar.plist`）与终端启动脚本清理。** `diting daemon install-agent` / `uninstall-agent`、`install.sh`、`diting update` 与 `render_homebrew_cask.py` 现同步管理 Aqua 会话级菜单栏自启项（`RunAtLoad: True`、`KeepAlive: False`），开机登录自动拉起 `diting.app --menubar` 且手动退出后不强制重启；`MenuBarController` 自动清理超过 5 分钟的历史 `launch-*.command` 临时脚本，并在 CLI 查找或 `Terminal.app` 拉起失败时给出内联提示。
+- **未显式锁定场景跨网动态重评估。** `diting daemon` 与独立 TUI 在 Wi-Fi `(ssid, security, router_ip)` 切换及周边热点扫描更新时（含 20/30 BSSID 迟滞防抖）动态重算 `office` ↔ `home` ↔ `public` 场景，并在跨子网切换时即时清空 TUI 旧子网局域网缓存。
+
+### 变更
+
+- **熟识度库旋转蓝牙压缩、局域网语义富化与家庭场景范围化告警。** 在 `familiarity_key()` 中排除高频旋转/遥测/测试厂商 CID（`0x00E0`、`0x011B`、`0x012D`、`0x027D`、`0x038F`、`0x079A`、`0x09C6`、`0xFFFF`）与全常量/稀疏零载荷，加载与修剪时自愈历史原始十六进制膨胀记录（`1,200` 条 BLE 上限、3 天瞬态 TTL、脏标记按需落盘与 `0o600` 文件锁），抑制单次路过 raw-hex/iBeacon 的 `new_ble_count` 噪声；为局域网熟识记录补充 `label`/`device_class`/`last_ip`/`scenes_seen`/`last_ssid` 与「随机 MAC 设备」兜底命名，将 `unconfirmed_lan_count` 及菜单栏橙色提醒圆点严格收敛至 `home` 场景；补齐体检报告 `[提示]`（`low`）等级与最多 3 条佐证依据，并在 `relay/` 定时清理 90 天孤儿 `channels` 记录。
+- **原地复制截断日志轮转、`MallocStackLogging` 环境变量净化与异步慢指令池。** 运行期每 60 秒对 `daemon.err.log` / `daemon.out.log` 执行 `0o600` 原地复制截断（保留 `launchd` 已打开的 `fd 1`/`fd 2` inode 防止单文件无限膨胀），在 Python/PyInstaller/菜单栏子进程入口剥离继承的 `MallocStackLogging*` 调试变量；`camera_checkup` 刷新晚期 mDNS 主机名；将 `checkup.run`、`lan.port_scan` 与 `lan.wol` 卸载至双线程慢指令池，确保 `camera.stop` 永不被局域网扫描阻塞。
+
+### 修复
+
+- **CoreWLAN 空闲 AWDL 未关联识别与 45 分钟通勤无路由假断网剔除。** `macos_backend.get_connection()`、`permission_state()` 与 Swift `WiFiScan.isInterfaceAssociated` 将 Apple Silicon 空闲 AWDL/扫描信道状态（`powerOn() == False` 或所有链路与 IP 指标全空）准确识别为未关联，同时保留定位权限脱敏下的真实已关联判定；`CaptureEngine._latency_consumer` 在网关消失瞬间立即停止 `LatencyPoller`，`OutageTracker` 增加切网围栏（`observe_network_change()`、`> 15s` 未探测空窗截断与网关+外网并发断网保留），`weekly_report.py` 过滤无 WAN/Wi-Fi 重叠的 `> 300s` 孤立网关 `loss_burst` 通勤伪影并完整保留真实 30–300s 家庭路由器故障。
+
 ## [3.2.1] — 2026-12-31
 
 补丁发布。**全双工 WebSocket 远程相机直传与非阻塞指令快通道 + 闭环 ABR 自适应码率、HTTP/1.1 Keep-Alive 连接池与双通道优先队列、7 天网络健康分多日凸性校准与网关 CoPP 过滤、本机/网关/已配对蓝牙默认可信与旋转广播去噪，以及双向测试架构溯源门禁。**
