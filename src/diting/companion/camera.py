@@ -146,10 +146,16 @@ class CameraSessionDriver:
         with self._lock:
             return self._frame_seq
 
-    def tick(self) -> None:
+    def tick(self, *, ws_only: bool = False) -> None:
         """One driver step: apply pending commands and honour the liveness timeout."""
         now = self._now()
-        cmds = self._sink.drain_commands()
+        if ws_only:
+            try:
+                cmds = self._sink.drain_commands(ws_only=True)
+            except TypeError:
+                cmds = self._sink.drain_commands()
+        else:
+            cmds = self._sink.drain_commands()
         pending_callbacks: list[dict[str, Any]] = []
         pending_acks: list[tuple[str, bool, str]] = []
         with self._lock:
