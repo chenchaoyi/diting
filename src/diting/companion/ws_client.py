@@ -56,12 +56,22 @@ class WsSessionBridge:
         self._connected = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._notify_event: asyncio.Event | None = None
-        self._outbox: deque[tuple[str | None, bytes]] = deque()
+        self._outbox: deque[
+            tuple[str | None, bytes, threading.Event | None, list[bool] | None]
+        ] = deque()
 
     @property
     def is_connected(self) -> bool:
         with self._lock:
             return self._connected
+
+    def _clear_outbox_unlocked(self, *, ok: bool) -> None:
+        while self._outbox:
+            _k, _b, ev, ok_cell = self._outbox.popleft()
+            if ok_cell is not None:
+                ok_cell[0] = ok
+            if ev is not None:
+                ev.set()
 
     def attach(
         self,
@@ -69,9 +79,9 @@ class WsSessionBridge:
         notify_event: asyncio.Event,
     ) -> None:
         with self._lock:
+            self._clear_outbox_unlocked(ok=False)
             self._loop = loop
             self._notify_event = notify_event
-            self._outbox.clear()
             self._connected = True
 
     def detach(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
@@ -81,47 +91,73 @@ class WsSessionBridge:
             self._connected = False
             self._loop = None
             self._notify_event = None
-            self._outbox.clear()
+            self._clear_outbox_unlocked(ok=False)
 
-    def pop_next(self) -> bytes | None:
+    def pop_next_item(
+        self,
+    ) -> tuple[bytes, threading.Event | None, list[bool] | None] | None:
         with self._lock:
             if not self._outbox:
                 return None
-            _kind, data = self._outbox.popleft()
-            return data
+            _kind, data, ev, ok_cell = self._outbox.popleft()
+            return data, ev, ok_cell
+
+    def pop_next(self) -> bytes | None:
+        item = self.pop_next_item()
+        return item[0] if item is not None else None
 
     def send_json(
         self,
         obj: dict[str, Any],
         *,
         replace_kind: str | None = None,
+        wait_timeout: float | None = None,
     ) -> bool:
         """Enqueue a JSON message onto the live WebSocket from any thread.
 
-        Returns True iff a connected WebSocket session accepted the frame for
-        immediate transmission; False when disconnected (caller should fall
-        back to HTTP).
+        When ``wait_timeout`` is set, blocks up to ``wait_timeout`` seconds for
+        the asyncio writer to flush the frame onto the TLS socket so callers
+        observe real upload congestion and fail over to HTTP on socket stall.
         """
         raw = json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         if len(raw) > _MAX_FRAME_BYTES:
             return False
+        done_ev = threading.Event() if wait_timeout is not None else None
+        ok_cell: list[bool] | None = [False] if wait_timeout is not None else None
         with self._lock:
             if not self._connected or self._loop is None or self._notify_event is None:
                 return False
             if replace_kind is not None and self._outbox:
-                self._outbox = deque(
-                    (k, b) for (k, b) in self._outbox if k != replace_kind
-                )
+                kept: deque[
+                    tuple[str | None, bytes, threading.Event | None, list[bool] | None]
+                ] = deque()
+                for k, b, ev_old, ok_old in self._outbox:
+                    if k == replace_kind:
+                        if ok_old is not None:
+                            ok_old[0] = True
+                        if ev_old is not None:
+                            ev_old.set()
+                    else:
+                        kept.append((k, b, ev_old, ok_old))
+                self._outbox = kept
             while len(self._outbox) >= self._max_pending:
-                self._outbox.popleft()
-            self._outbox.append((replace_kind, raw))
+                _k_old, _b_old, ev_old, ok_old = self._outbox.popleft()
+                if ok_old is not None:
+                    ok_old[0] = False
+                if ev_old is not None:
+                    ev_old.set()
+            self._outbox.append((replace_kind, raw, done_ev, ok_cell))
             loop = self._loop
             ev = self._notify_event
         try:
             loop.call_soon_threadsafe(ev.set)
-            return True
         except RuntimeError:
             return False
+        if done_ev is None or ok_cell is None:
+            return True
+        if not done_ev.wait(timeout=max(0.05, float(wait_timeout))):
+            return False
+        return bool(ok_cell[0])
 
 
 def compute_accept_key(sec_key: str) -> str:
@@ -247,10 +283,25 @@ async def run_ws_session(
             await out_wake.wait()
             out_wake.clear()
             while True:
-                item = bridge.pop_next()
-                if item is None:
+                next_entry = bridge.pop_next_item()
+                if next_entry is None:
                     break
-                await _send_raw_frame(OP_TEXT, item, timeout_s=max(connect_timeout, 8.0))
+                item, done_ev, ok_cell = next_entry
+                try:
+                    await _send_raw_frame(
+                        OP_TEXT, item, timeout_s=max(connect_timeout, 8.0),
+                    )
+                except BaseException:
+                    if ok_cell is not None:
+                        ok_cell[0] = False
+                    if done_ev is not None:
+                        done_ev.set()
+                    raise
+                else:
+                    if ok_cell is not None:
+                        ok_cell[0] = True
+                    if done_ev is not None:
+                        done_ev.set()
 
     try:
         sec_key = base64.b64encode(os.urandom(16)).decode("ascii")

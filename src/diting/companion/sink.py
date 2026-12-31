@@ -76,6 +76,7 @@ class CompanionSink:
         self._media_seq = 0
         self._ws_bridge: Any = None
         self._ws_commands: deque[dict[str, Any]] = deque(maxlen=64)
+        self._seen_cmd_ids: deque[str] = deque(maxlen=128)
         self._last_http_cmd_poll_mono: float = 0.0
 
     @property
@@ -96,6 +97,17 @@ class CompanionSink:
         with self._lock:
             self._ws_bridge = bridge
 
+    def _accept_command_unlocked(self, cmd: dict[str, Any]) -> bool:
+        """Deduplicate dual-sent WebSocket + HTTP commands carrying the same ``cmd_id``."""
+        raw_id = cmd.get("cmd_id")
+        if isinstance(raw_id, str):
+            cid = raw_id.strip()
+            if cid:
+                if cid in self._seen_cmd_ids:
+                    return False
+                self._seen_cmd_ids.append(cid)
+        return True
+
     def ingest_ws_command(self, envelope: Any) -> bool:
         """Unseal a sealed command envelope received directly over WebSocket
         and queue it in memory so ``drain_commands()`` applies it immediately
@@ -107,6 +119,8 @@ class CompanionSink:
         except ProtocolError:
             return False
         with self._lock:
+            if not self._accept_command_unlocked(cmd):
+                return False
             self._ws_commands.append(cmd)
         return True
 
@@ -148,6 +162,7 @@ class CompanionSink:
             self._unpaired = True
             self._state.camera_enabled = False
             self._ws_commands.clear()
+            self._seen_cmd_ids.clear()
         self.close()
 
     def is_unpaired(self) -> bool:
@@ -167,17 +182,43 @@ class CompanionSink:
 
     # ---------- remote-camera control/media plane ----------
 
-    def drain_commands(self) -> list[dict[str, Any]]:
-        """Return pending phone→desktop commands from both in-memory WebSocket
-        delivery and the HTTP `/command` queue."""
+    def poll_http_commands(self) -> int:
+        """Poll HTTP `/command` outside the WS dispatch path, unseal valid
+        commands, deduplicate by ``cmd_id``, and enqueue new items into memory."""
+        if self.is_unpaired():
+            return 0
+        envs = self._client.poll_commands()
+        if not envs:
+            return 0
+        decoded: list[dict[str, Any]] = []
+        for env in envs:
+            try:
+                decoded.append(open_command(self._key, env))
+            except ProtocolError:
+                pass
+        if not decoded:
+            return 0
+        added = 0
+        with self._lock:
+            self._last_http_cmd_poll_mono = self._monotonic()
+            for cmd in decoded:
+                if self._accept_command_unlocked(cmd):
+                    self._ws_commands.append(cmd)
+                    added += 1
+        return added
+
+    def drain_commands(self, *, ws_only: bool = False) -> list[dict[str, Any]]:
+        """Return pending phone→desktop commands from in-memory WebSocket
+        delivery (and, unless ``ws_only`` is True, the HTTP `/command` queue)."""
         if self.is_unpaired():
             return []
         out: list[dict[str, Any]] = []
-        ws_live = False
         now_m = self._monotonic()
         with self._lock:
             while self._ws_commands:
                 out.append(self._ws_commands.popleft())
+            if ws_only:
+                return out
             bridge = self._ws_bridge
             ws_live = bool(bridge is not None and getattr(bridge, "is_connected", False))
             should_poll_http = (
@@ -188,17 +229,30 @@ class CompanionSink:
             if should_poll_http:
                 self._last_http_cmd_poll_mono = now_m
         if should_poll_http:
+            decoded: list[dict[str, Any]] = []
             for env in self._client.poll_commands():
                 try:
-                    out.append(open_command(self._key, env))
+                    decoded.append(open_command(self._key, env))
                 except ProtocolError:
                     pass
+            if decoded:
+                with self._lock:
+                    for cmd in decoded:
+                        if self._accept_command_unlocked(cmd):
+                            out.append(cmd)
         return out
+
+    def _seed_media_bg(self, envelope: dict[str, Any]) -> None:
+        try:
+            self._client.post_media(envelope)
+        except Exception:
+            pass
 
     def send_frame(self, frame: dict[str, Any]) -> int:
         """Seal one still frame under the channel key and transmit it directly
-        over the active WebSocket session when connected (zero D1 write, zero
-        cold handshake), falling back to Keep-Alive HTTP `/media` otherwise."""
+        over the active WebSocket session when connected (awaiting TLS socket
+        drain so upload latency drives closed-loop ABR), falling back to
+        Keep-Alive HTTP `/media` on stall or disconnect."""
         with self._lock:
             self._media_seq += 1
             seq = self._media_seq
@@ -214,7 +268,26 @@ class CompanionSink:
             send_fn = getattr(bridge, "send_json", None)
             if callable(send_fn):
                 try:
-                    if send_fn({"kind": "media", "envelope": envelope}, replace_kind="media"):
+                    try:
+                        sent = send_fn(
+                            {"kind": "media", "envelope": envelope},
+                            replace_kind="media",
+                            wait_timeout=5.0,
+                        )
+                    except TypeError:
+                        sent = send_fn(
+                            {"kind": "media", "envelope": envelope},
+                            replace_kind="media",
+                        )
+                    if sent:
+                        if seq <= 2 and getattr(
+                            self._client, "uses_default_transport", False,
+                        ):
+                            threading.Thread(
+                                target=self._seed_media_bg,
+                                args=(envelope,),
+                                daemon=True,
+                            ).start()
                         return 200
                 except Exception:
                     pass

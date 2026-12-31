@@ -812,3 +812,218 @@ def test_menubar_upgrade_helper_noops_cleanly_when_lock_free(tmp_path: Path) -> 
     t0 = time.monotonic()
     _terminate_menubar_and_wait_lock_release(tmp_path, timeout=2.0)
     assert (time.monotonic() - t0) < 1.0
+
+
+def test_command_poll_loop_ws_fastpath_bypasses_stalled_http_and_dedupes_cmd_id(
+    tmp_path: Path,
+) -> None:
+    from diting.companion.runtime import command_poll_loop
+
+    key = os.urandom(32)
+    channel = "chFastPath1234567890"
+    now_dt = datetime.now(timezone.utc)
+    exp_iso = (now_dt + timedelta(minutes=2)).isoformat()
+    dual_cmd_env = crypto.seal_command(
+        key,
+        channel=channel,
+        seq=1,
+        ts=now_dt.isoformat(),
+        command={
+            "cmd": "lan.refresh",
+            "cmd_id": "dual-lan-1",
+            "exp": exp_iso,
+            "args": {},
+        },
+    )
+    cam_cmd_env = crypto.seal_command(
+        key,
+        channel=channel,
+        seq=2,
+        ts=now_dt.isoformat(),
+        command={
+            "cmd": "camera.start",
+            "cmd_id": "ws-fast-cam-1",
+            "exp": exp_iso,
+            "args": {"interval_s": 0.4, "width": 640, "height": 360, "quality": 0.5},
+        },
+    )
+
+    # 1. Verify class-wide cmd_id deduplication across WS + HTTP dual-send + stalled bridge failover.
+    http_posts: list[str] = []
+    state0 = PairingState(
+        version=4,
+        channel=channel,
+        key_b64=base64.urlsafe_b64encode(key).rstrip(b"=").decode("ascii"),
+        relay_url="http://127.0.0.1:9",
+        camera_enabled=True,
+    )
+    client0 = RelayClient(
+        relay_url="http://127.0.0.1:9",
+        channel=channel,
+        token="tok-dedupe",
+        transport=lambda url, h, b: (http_posts.append(url), 200)[1],
+        get_transport=lambda url, h: json.dumps({"envelopes": [dual_cmd_env]}).encode("utf-8"),
+    )
+    sink0 = CompanionSink(state=state0, client=client0, policy=PushPolicy(), state_path=None)
+    assert sink0.ingest_ws_command(dual_cmd_env) is True
+    # Duplicate WS copy with same cmd_id -> rejected!
+    assert sink0.ingest_ws_command(dual_cmd_env) is False
+    assert len(sink0.drain_commands(ws_only=True)) == 1
+    # Duplicate HTTP copy arriving later via poll_http_commands / drain_commands -> rejected!
+    assert sink0.poll_http_commands() == 0
+    assert sink0.drain_commands() == []
+
+    # Stalled WsSessionBridge (attached to an inert event loop with no _outbound_pump)
+    # MUST time out wait_timeout and fail over to HTTP post_media instead of dropping frames.
+    stalled_loop = asyncio.new_event_loop()
+    try:
+        stalled_bridge = WsSessionBridge()
+        stalled_bridge.attach(stalled_loop, asyncio.Event())
+        assert stalled_bridge.send_json({"hello": 1}, wait_timeout=0.06) is False
+        sink0.attach_ws_bridge(stalled_bridge)
+        orig_send = stalled_bridge.send_json
+        stalled_bridge.send_json = lambda obj, **kw: orig_send(  # type: ignore[method-assign]
+            obj, replace_kind=kw.get("replace_kind"), wait_timeout=0.06,
+        )
+        assert sink0.send_frame({"seq": 1, "fmt": "jpeg", "w": 320, "h": 180, "b64": "QUJD"}) == 200
+        assert any("/media" in u for u in http_posts)
+    finally:
+        stalled_loop.close()
+
+    # 2. Verify command_poll_loop dispatches WS camera.start immediately (< 0.8s) even while
+    # an in-flight HTTP GET /command poll is stalled in a 3.0s network tarpit!
+    http_poll_entered = threading.Event()
+    release_tarpit = threading.Event()
+    stream_opened = threading.Event()
+    opened_count = 0
+
+    async def _run() -> None:
+        nonlocal opened_count
+
+        async def _dual_server(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            try:
+                req_raw = await reader.readuntil(b"\r\n\r\n")
+            except Exception:
+                writer.close()
+                return
+            req_text = req_raw.decode("latin-1", errors="replace")
+            first_line = req_text.split("\r\n", 1)[0]
+            if "/ws" in first_line:
+                ws_key = ""
+                for line in req_text.split("\r\n"):
+                    if line.lower().startswith("sec-websocket-key:"):
+                        ws_key = line.split(":", 1)[1].strip()
+                accept = base64.b64encode(
+                    hashlib.sha1((ws_key + _WS_MAGIC).encode("ascii")).digest()
+                ).decode("ascii")
+                writer.write(
+                    (
+                        "HTTP/1.1 101 Switching Protocols\r\n"
+                        "Upgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                    ).encode("ascii")
+                )
+                await writer.drain()
+                # Wait until the background HTTP /command poll is actively stuck in the tarpit!
+                await asyncio.to_thread(http_poll_entered.wait, 2.5)
+                writer.write(_encode_server_text_frame(json.dumps({
+                    "kind": "command",
+                    "envelope": cam_cmd_env,
+                })))
+                await writer.drain()
+                await asyncio.to_thread(release_tarpit.wait, 4.0)
+                writer.close()
+                return
+
+            if "GET " in first_line and "/command" in first_line:
+                http_poll_entered.set()
+                # Tarpit this HTTP GET for up to 3.0s, then return a duplicate of cam_cmd_env!
+                await asyncio.to_thread(release_tarpit.wait, 3.0)
+                body = json.dumps({"envelopes": [cam_cmd_env]}).encode("utf-8")
+                writer.write(
+                    (
+                        "HTTP/1.1 200 OK\r\n"
+                        "Content-Type: application/json\r\n"
+                        f"Content-Length: {len(body)}\r\n"
+                        "Connection: close\r\n\r\n"
+                    ).encode("ascii")
+                    + body
+                )
+                await writer.drain()
+                writer.close()
+                return
+
+            body = b'{"ok":true}'
+            writer.write(
+                (
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: application/json\r\n"
+                    f"Content-Length: {len(body)}\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode("ascii")
+                + body
+            )
+            await writer.drain()
+            writer.close()
+
+        srv = await asyncio.start_server(_dual_server, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        base_url = f"http://127.0.0.1:{port}"
+        st_file = tmp_path / "diting-companion.json"
+        st = PairingState(
+            version=4,
+            channel=channel,
+            key_b64=base64.urlsafe_b64encode(key).rstrip(b"=").decode("ascii"),
+            relay_url=base_url,
+            camera_enabled=True,
+        )
+        st.save(st_file)
+        # Default urllib transports -> uses_default_transport == True -> full WS + HTTP loop!
+        live_client = RelayClient(relay_url=base_url, channel=channel, token="tok-live")
+        live_sink = CompanionSink(state=st, client=live_client, policy=PushPolicy(), state_path=st_file)
+
+        def _fake_open_stream(**kwargs: Any) -> Any:
+            nonlocal opened_count
+            opened_count += 1
+            stream_opened.set()
+
+            def _gen() -> Any:
+                yield {"fmt": "jpeg", "w": 640, "h": 360, "b64": "QUJD"}
+                time.sleep(0.5)
+
+            return _FakeCamStream(_gen())
+
+        loop_task = asyncio.create_task(
+            command_poll_loop(
+                live_sink,
+                open_stream=_fake_open_stream,
+                interval=0.5,
+                enable_ws=True,
+            )
+        )
+        try:
+            assert await asyncio.to_thread(http_poll_entered.wait, 2.5), "HTTP fallback poll never started"
+            t_ws = time.monotonic()
+            assert await asyncio.to_thread(stream_opened.wait, 1.2), (
+                "WS camera.start blocked behind stalled 3.0s HTTP /command tarpit!"
+            )
+            dispatch_s = time.monotonic() - t_ws
+            assert dispatch_s < 1.2
+            # Release the tarpit so the duplicate HTTP cam_cmd_env arrives; cmd_id dedupe
+            # MUST prevent opening a second stream.
+            release_tarpit.set()
+            await asyncio.sleep(0.25)
+            assert opened_count == 1
+        finally:
+            release_tarpit.set()
+            loop_task.cancel()
+            try:
+                await loop_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            live_sink.close()
+            srv.close()
+            await srv.wait_closed()
+
+    asyncio.run(_run())

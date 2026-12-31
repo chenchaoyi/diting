@@ -984,6 +984,7 @@ async def command_poll_loop(
     wake_event = asyncio.Event()
     unpaired_event = asyncio.Event()
     ws_task: asyncio.Task[None] | None = None
+    http_poll_task: asyncio.Task[None] | None = None
     ws_bridge: WsSessionBridge | None = None
     client = getattr(sink, "client", None)
     can_ws = (
@@ -1029,6 +1030,38 @@ async def command_poll_loop(
                 bridge=ws_bridge,
             )
         )
+        poll_http_fn = getattr(sink, "poll_http_commands", None)
+        if callable(poll_http_fn):
+            async def _http_fallback_loop() -> None:
+                first_cycle = True
+                while not unpaired_event.is_set() and not _sink_unpaired(sink):
+                    if first_cycle:
+                        first_cycle = False
+                        delay = 0.2
+                    elif ws_bridge is not None and ws_bridge.is_connected:
+                        delay = 8.0
+                    else:
+                        refresh_fn = getattr(sink, "refresh_camera_enabled", None)
+                        cam_on = refresh_fn() if callable(refresh_fn) else sink.camera_enabled
+                        delay = max(1.0, interval) if cam_on else max(1.0, feedback_interval)
+                    await asyncio.sleep(delay)
+                    if unpaired_event.is_set() or _sink_unpaired(sink):
+                        break
+                    refresh_fn = getattr(sink, "refresh_camera_enabled", None)
+                    cam_on = refresh_fn() if callable(refresh_fn) else sink.camera_enabled
+                    if not cam_on and on_feedback is None:
+                        continue
+                    try:
+                        added = await run_daemon(poll_http_fn)
+                        if added:
+                            wake_event.set()
+                    except Exception:
+                        pass
+
+            http_poll_task = asyncio.create_task(_http_fallback_loop())
+
+    def _tick_ws_only() -> None:
+        driver.tick(ws_only=True)
 
     last_feedback_poll = 0.0
     try:
@@ -1053,7 +1086,10 @@ async def command_poll_loop(
                 if not woke and now_mono - last_feedback_poll < feedback_interval:
                     continue
                 last_feedback_poll = now_mono
-            await run_daemon(driver.tick)
+            if http_poll_task is not None:
+                await run_daemon(_tick_ws_only)
+            else:
+                await run_daemon(driver.tick)
     finally:
         attach_bridge = getattr(sink, "attach_ws_bridge", None)
         if callable(attach_bridge):
@@ -1061,12 +1097,13 @@ async def command_poll_loop(
                 attach_bridge(None)
             except Exception:
                 pass
-        if ws_task is not None:
-            ws_task.cancel()
-            try:
-                await asyncio.wait_for(ws_task, timeout=2.0)
-            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
-                pass
+        for bg_task in (http_poll_task, ws_task):
+            if bg_task is not None:
+                bg_task.cancel()
+                try:
+                    await asyncio.wait_for(bg_task, timeout=2.0)
+                except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                    pass
         try:
             await asyncio.wait_for(
                 run_daemon(driver.stop, "daemon shutdown"),
