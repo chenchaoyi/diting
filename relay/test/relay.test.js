@@ -1188,8 +1188,12 @@ describe("SQL migrations, APNs JWT lifecycle, ChannelHub WS bounds & drain atomi
 
     // 1. Ping -> Pong
     mobWs.send(JSON.stringify({ type: "ping" }));
-    await new Promise((r) => setTimeout(r, 25));
-    expect(mobInbox.some((m) => m.type === "pong")).toBe(true);
+    await vi.waitFor(
+      () => {
+        expect(mobInbox.some((m) => m.type === "pong")).toBe(true);
+      },
+      { timeout: 2000 },
+    );
 
     // 2. Cross-channel spoofing (`ch: "other-chan"`) must be dropped silently
     mobWs.send(
@@ -1227,9 +1231,13 @@ describe("SQL migrations, APNs JWT lifecycle, ChannelHub WS bounds & drain atomi
       }),
     );
 
-    await new Promise((r) => setTimeout(r, 40));
-    expect(deskInbox.filter((m) => m.kind === "command").map((m) => m.envelope.seq)).toEqual([4]);
-    expect(mobInbox.filter((m) => m.kind === "media").map((m) => m.envelope.seq)).toEqual([6]);
+    await vi.waitFor(
+      () => {
+        expect(deskInbox.filter((m) => m.kind === "command").map((m) => m.envelope.seq)).toEqual([4]);
+        expect(mobInbox.filter((m) => m.kind === "media").map((m) => m.envelope.seq)).toEqual([6]);
+      },
+      { timeout: 2000 },
+    );
 
     deskWs.close(1000, "done");
     mobWs.close(4001, "custom close");

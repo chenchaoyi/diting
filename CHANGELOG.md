@@ -11,6 +11,24 @@ behaviours between releases.
 
 ## [Unreleased]
 
+## [3.2.2] — 2026-12-31
+
+Patch release. **CoreWLAN idle-AWDL disassociation & 45-minute commute false-outage elimination, companion Menu Bar LaunchAgent auto-start & `.command` launcher hygiene, dynamic unpinned scene re-evaluation (`office` → `home`), familiarity BLE compaction & home-scoped LAN warning hygiene, in-place copy-truncate daemon log rotation, and non-blocking companion control execution.**
+
+### Added
+
+- **Companion Menu Bar LaunchAgent (`dev.ccy.diting.menubar.plist`) & launcher hygiene.** `diting daemon install-agent` / `uninstall-agent`, `install.sh`, `diting update`, and `render_homebrew_cask.py` now synchronize a companion Aqua-session LaunchAgent (`RunAtLoad: True`, `KeepAlive: False`) that launches `diting.app --menubar` automatically on macOS login alongside `diting daemon` without forcibly respawning if the user quits the Menu Bar manually; `MenuBarController` sweeps stale `launch-*.command` scripts (`> 5m`) and surfaces an inline notice if CLI resolution or `Terminal.app` launch fails.
+- **Dynamic unpinned scene re-evaluation across network transitions.** `diting daemon` and standalone `diting` TUI re-evaluate unpinned scene detection (`office` ↔ `home` ↔ `public`) on Wi-Fi `(ssid, security, router_ip)` transitions and neighborhood scan updates (with 20/30 BSSID hysteresis) while clearing stale TUI LAN snapshots across subnet changes.
+
+### Changed
+
+- **Familiarity BLE bloat compaction, enriched LAN records, & home-scoped Menu Bar warnings.** Excludes rotating/telemetry/test BLE CIDs (`0x00E0`, `0x011B`, `0x012D`, `0x027D`, `0x038F`, `0x079A`, `0x09C6`, `0xFFFF`) and constant/sparse-zero payloads from `familiarity_key()`, self-heals legacy raw-hex BLE bloat (`1,200` BLE cap, 3-day transient TTL, dirty-gated `flush()`, `0o600` `.lock`), suppresses single-sighting raw-hex/iBeacon `new_ble_count` noise, enriches LAN familiarity entries (`label`, `device_class`, `last_ip`, `scenes_seen`, `last_ssid`, `Private Wi-Fi Device` / `随机 MAC 设备`), scopes `unconfirmed_lan_count` and the Menu Bar warning dot strictly to `home` sightings, adds `[LOW]` / `[提示]` checkup Markdown tiers with up-to-3 corroborating reasons, and prunes 90-day orphaned `channels` rows in `relay/`.
+- **In-place copy-truncate daemon log rotation, `MallocStackLogging` scrubbing, & async control pool.** Rotates `daemon.err.log` / `daemon.out.log` every 60s via `0o600` copy-truncate so `launchd`'s open `fd 1`/`fd 2` inode stays bounded, scrubs inherited `MallocStackLogging*` environment flags across Python/PyInstaller/Menu Bar child processes, refreshes late mDNS hostnames in `camera_checkup`, and offloads slow `checkup.run`, `lan.port_scan`, and `lan.wol` onto a 2-worker pool so `camera.stop` never waits behind LAN scans.
+
+### Fixed
+
+- **CoreWLAN idle AWDL disassociation & 45-minute unrouted commute outage artifacts.** `macos_backend.get_connection()`, `permission_state()`, and Swift `WiFiScan.isInterfaceAssociated` now recognize idle Apple Silicon AWDL/scan-channel states (`powerOn() == False` or all link/IP indicators absent) as unassociated while keeping TCC-redacted live links associated; `CaptureEngine._latency_consumer` stops `LatencyPoller` immediately when `router_ip` disappears, `OutageTracker` fences network transitions (`observe_network_change()`, `> 15s` unprobed-gap clamping, co-outage preservation), and `weekly_report.py` filters `> 300s` isolated `router` `loss_burst` commute artifacts while preserving real 30–300s home router outages.
+
 ## [3.2.1] — 2026-12-31
 
 Patch release. **Full-duplex WebSocket remote-camera streaming with non-blocking command fast-path & closed-loop ABR, HTTP/1.1 Keep-Alive & priority relay lanes, calibrated 7-day health convexity & CoPP filtering, self/gateway/bonded-BLE auto-trust & rotating-beacon exclusion, and bidirectional test architecture governance.**
