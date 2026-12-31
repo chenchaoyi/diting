@@ -180,6 +180,70 @@ def _is_menubar_lock_held(state_root: Path) -> bool:
                 pass
 
 
+def _read_menubar_lock_pid(state_root: Path) -> int | None:
+    """Return the PID recorded in ``menubar.lock`` iff it belongs to a running
+    ``diting-app`` / ``diting-tianer`` Menu Bar process."""
+    lock_path = state_root / "menubar.lock"
+    try:
+        raw = lock_path.read_text(encoding="utf-8").strip()
+        pid = int(raw)
+    except (OSError, ValueError):
+        return None
+    if pid <= 1 or pid == os.getpid():
+        return None
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return None
+    # Verify via sysctl/ps procpath without touching mocked subprocess.run:
+    # use ctypes proc_pidpath on Darwin so we never signal unrelated PIDs.
+    try:
+        import ctypes
+        import ctypes.util
+
+        libc_path = ctypes.util.find_library("c")
+        if libc_path:
+            libc = ctypes.CDLL(libc_path)
+            buf = ctypes.create_string_buffer(4096)
+            rc = libc.proc_pidpath(ctypes.c_int(pid), buf, ctypes.c_uint32(4096))
+            if rc > 0:
+                exe = buf.value.decode("utf-8", errors="replace")
+                base = Path(exe).name
+                if base not in ("diting-app", "diting-tianer"):
+                    return None
+                return pid
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _terminate_menubar_and_wait_lock_release(
+    state_root: Path,
+    *,
+    timeout: float = 2.0,
+) -> None:
+    """Ensure any lingering pre-upgrade ``diting-app`` / ``diting-tianer`` Menu Bar
+    instance holding ``menubar.lock`` exits before launching the new bundle."""
+    import signal
+    import time
+
+    if not _is_menubar_lock_held(state_root):
+        return
+    pid = _read_menubar_lock_pid(state_root)
+    if pid is None:
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            return
+        deadline = time.monotonic() + (timeout * 0.5)
+        while time.monotonic() < deadline:
+            if not _is_menubar_lock_held(state_root):
+                return
+            time.sleep(0.05)
+
+
 def run_homebrew_upgrade(
     *,
     brew_bin: str | None = None,
@@ -237,12 +301,14 @@ def run_homebrew_upgrade(
             pass
 
     if was_menubar_running:
+        _terminate_menubar_and_wait_lock_release(state_root)
         candidates = (
             [app_bundle]
             if app_bundle is not None
             else [
                 Path("/Applications/diting.app"),
                 Path.home() / "Applications" / "diting.app",
+                Path.home() / "Library" / "Application Support" / "diting" / "diting.app",
             ]
         )
         for bundle in candidates:

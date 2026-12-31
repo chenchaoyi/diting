@@ -723,8 +723,14 @@ finally:
   if [ -x "${BIN_DIR}/diting" ] && "${BIN_DIR}/diting" daemon status --json 2>/dev/null | grep -q '"running":[[:space:]]*true'; then
     WAS_DAEMON_RUNNING=1
   fi
-  # Stop any running Menu Bar / legacy helper GUI before swapping the bundle.
+  # Stop any running Menu Bar / legacy helper GUI before swapping the bundle,
+  # waiting up to 2s (escalating to SIGKILL) so menubar.lock is guaranteed free.
   /usr/bin/killall -q diting-app diting-tianer 2>/dev/null || true
+  for _wait_i in 1 2 3 4 5 6 7 8 9 10; do
+    /usr/bin/pgrep -x "diting-app" >/dev/null 2>&1 || /usr/bin/pgrep -x "diting-tianer" >/dev/null 2>&1 || break
+    sleep 0.1
+  done
+  /usr/bin/killall -9 -q diting-app diting-tianer 2>/dev/null || true
   if [ "$CLEAN_LEGACY_BUNDLE" -eq 1 ] && [ -d "${APP_SUPPORT_DIR}/diting-tianer.app" ]; then
     rm -rf "${APP_SUPPORT_DIR}/diting-tianer.app"
   fi

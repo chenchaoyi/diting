@@ -3,18 +3,15 @@
 Drives a camera session from the phone's sealed commands: drain
 `camera.start` / `camera.keepalive` / `camera.stop`, and while a session is
 open, run a live camera *stream* (the helper's `camstream` — camera opens
-once, warms up once) and forward each frame sealed over the media plane.
-Streaming avoids the per-frame cold-start of one-shot `camsnap`, so the phone
-sees a smooth preview.
+once, warms up once) and forward each frame sealed over the media plane using
+a 1-slot latest-frame mailbox (never building multi-second pipe lag on slow
+uplinks) and closed-loop Adaptive Bitrate (ABR) downshifting when frame sends
+exceed `ABR_SLOW_SEND_THRESHOLD_S`.
 
 Fail-safe: a session with no keepalive within the liveness timeout
 auto-stops, so a vanished phone (killed / backgrounded / offline) cannot
 hold the camera open. Replay-safe: each command's `cmd_id` is single-use
 and its `exp` must be in the future.
-
-`tick()` (commands + liveness) is pure and synchronous — the async loop in
-``runtime.py`` drives it off the event loop via ``asyncio.to_thread`` — while
-frame forwarding runs on a daemon pump thread started/stopped by the session.
 """
 
 from __future__ import annotations
@@ -22,6 +19,7 @@ from __future__ import annotations
 import inspect
 import logging
 import threading
+import time
 from datetime import datetime
 from typing import Any, Callable, Protocol
 
@@ -31,9 +29,13 @@ log = logging.getLogger(__name__)
 
 _DISPATCHABLE_COMMANDS = FEEDBACK_COMMANDS | CONTROL_COMMANDS
 
-# The desktop stops an unattended session after this long without a
-# keepalive/stop; the phone beats well inside it.
 LIVENESS_TIMEOUT_S = 30.0
+ABR_SLOW_SEND_THRESHOLD_S = 1.1
+ABR_DOWNSHIFT_AFTER_CONSEC = 2
+ABR_LOW_WIDTH = 480
+ABR_LOW_HEIGHT = 270
+ABR_LOW_QUALITY = 0.38
+ABR_LOW_MIN_INTERVAL_S = 0.5
 
 # Safe clamp bounds for phone-supplied `camera.start.args`.
 _MIN_INTERVAL_S, _MAX_INTERVAL_S = 0.1, 10.0
@@ -52,9 +54,6 @@ class _Stream(Protocol):
     def close(self) -> None: ...
 
 
-# open_stream(**kwargs) -> a live camera stream, or None when the camera can't
-# be opened (missing/old helper, TCC denied). Zero-arg callables remain
-# supported for tests.
 OpenStream = Callable[..., "_Stream | None"]
 
 
@@ -95,8 +94,7 @@ def _accepts_kwargs(fn: Callable[..., Any]) -> bool:
 
 
 def _parse_exp(exp: object) -> datetime | None:
-    """Parse an ISO-8601 expiry with a numeric offset; None if malformed or
-    naive (a tz-naive expiry can't be compared safely, so treat as stale)."""
+    """Parse an ISO-8601 expiry with a numeric offset; None if malformed or naive."""
     if not isinstance(exp, str):
         return None
     try:
@@ -113,14 +111,18 @@ class CameraSessionDriver:
         open_stream: OpenStream,
         *,
         now: Callable[[], datetime] | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
         liveness_timeout: float = LIVENESS_TIMEOUT_S,
+        abr_slow_threshold_s: float = ABR_SLOW_SEND_THRESHOLD_S,
         on_command: Callable[[dict[str, Any]], None] | None = None,
         camera_allowed: Callable[[], bool] | None = None,
     ) -> None:
         self._sink = sink
         self._open_stream = open_stream
         self._now = now or (lambda: datetime.now().astimezone())
+        self._monotonic = monotonic
         self._liveness_timeout = liveness_timeout
+        self._abr_slow_threshold_s = abr_slow_threshold_s
         self._on_command = on_command
         self._camera_allowed = camera_allowed
         self._lock = threading.RLock()
@@ -128,7 +130,9 @@ class CameraSessionDriver:
         self._last_seen: datetime | None = None
         self._seen_ids: dict[str, datetime] = {}
         self._frame_seq = 0
+        self._requested_args: dict[str, Any] = {}
         self._active_args: dict[str, Any] = {}
+        self._abr_downshifted = False
         self._stream: _Stream | None = None
         self._pump: threading.Thread | None = None
 
@@ -143,13 +147,7 @@ class CameraSessionDriver:
             return self._frame_seq
 
     def tick(self) -> None:
-        """One driver step: apply pending commands and honour the liveness
-        timeout. Frame forwarding happens on the pump thread, not here.
-
-        Feedback and v4 control callbacks execute AFTER releasing ``self._lock``
-        so slow probes (``lan.port_scan``, ``checkup.run``) never stall live
-        camera frame pumping or ``camera.stop``.
-        """
+        """One driver step: apply pending commands and honour the liveness timeout."""
         now = self._now()
         cmds = self._sink.drain_commands()
         pending_callbacks: list[dict[str, Any]] = []
@@ -170,7 +168,7 @@ class CameraSessionDriver:
             for cmd in pending_callbacks:
                 try:
                     self._on_command(cmd)
-                except Exception:  # noqa: BLE001 — command handler failure must not break poll loop
+                except Exception:  # noqa: BLE001
                     log.warning(
                         "companion command handler failed for %s",
                         cmd.get("cmd"),
@@ -206,7 +204,7 @@ class CameraSessionDriver:
         }
         try:
             offer_audit(payload)
-        except Exception:  # noqa: BLE001 — audit failure must never break session control
+        except Exception:  # noqa: BLE001
             log.warning("remote-camera: failed to emit audit event", exc_info=True)
 
     def _emit_camera_ack(self, *, cmd_id: str, ok: bool, reason: str) -> None:
@@ -255,7 +253,7 @@ class CameraSessionDriver:
         if dispatch and self._on_command is not None:
             try:
                 self._on_command(cmd)
-            except Exception:  # noqa: BLE001 — command handler failure must not break poll loop
+            except Exception:  # noqa: BLE001
                 log.warning(
                     "companion command handler failed for %s",
                     cmd.get("cmd"),
@@ -269,7 +267,6 @@ class CameraSessionDriver:
         *,
         pending_acks: list[tuple[str, bool, str]] | None = None,
     ) -> bool:
-        # Evict expired command IDs so long-running daemons stay bounded.
         if self._seen_ids:
             expired = [cid for cid, seen_exp in self._seen_ids.items() if seen_exp < now]
             for cid in expired:
@@ -277,10 +274,10 @@ class CameraSessionDriver:
         cmd_id = cmd.get("cmd_id")
         name = cmd.get("cmd")
         if not isinstance(cmd_id, str) or cmd_id in self._seen_ids:
-            return False  # malformed / replayed — ignore
+            return False
         exp = _parse_exp(cmd.get("exp"))
         if exp is None or exp < now:
-            return False  # stale / unparseable — ignore
+            return False
         self._seen_ids[cmd_id] = exp
         if name in _DISPATCHABLE_COMMANDS:
             return True
@@ -291,7 +288,11 @@ class CameraSessionDriver:
                 return False
             start_args = _clamp_start_args(cmd.get("args"))
             pump_alive = self._pump is not None and self._pump.is_alive()
-            if self._active and pump_alive and start_args == self._active_args:
+            if (
+                self._active
+                and pump_alive
+                and (start_args == self._active_args or start_args == self._requested_args)
+            ):
                 self._last_seen = now
             else:
                 old_pump: threading.Thread | None = None
@@ -308,10 +309,22 @@ class CameraSessionDriver:
         elif name == "camera.keepalive":
             if self._active:
                 self._last_seen = now
+            elif isinstance(cmd.get("args"), dict):
+                # Self-healing recovery: if the initial `camera.start` was lost
+                # or arrived before daemon hot-reload, a keepalive carrying
+                # `args` transparently boots the stream when camera is enabled.
+                if self._camera_allowed is None or self._camera_allowed():
+                    recover_args = _clamp_start_args(cmd.get("args"))
+                    self._start(now, recover_args, start_cmd_id=cmd_id)
         elif name == "camera.stop":
             if self._active:
                 self._stop("stop command")
         return False
+
+    def _open_with_args(self, args: dict[str, Any]) -> _Stream | None:
+        if args and _accepts_kwargs(self._open_stream):
+            return self._open_stream(**args)
+        return self._open_stream()
 
     def _start(
         self,
@@ -320,17 +333,16 @@ class CameraSessionDriver:
         *,
         start_cmd_id: str | None = None,
     ) -> bool:
-        if start_args and _accepts_kwargs(self._open_stream):
-            stream = self._open_stream(**start_args)
-        else:
-            stream = self._open_stream()
+        stream = self._open_with_args(start_args)
         if stream is None:
             log.warning("remote-camera: cannot open the camera stream — session not started")
             return False
         self._active = True
         self._last_seen = now
         self._frame_seq = 0
+        self._requested_args = dict(start_args)
         self._active_args = dict(start_args)
+        self._abr_downshifted = False
         self._stream = stream
         self._pump = threading.Thread(
             target=self._run_pump,
@@ -343,37 +355,214 @@ class CameraSessionDriver:
         log.info("remote-camera session started")
         return True
 
-    def _run_pump(self, stream: _Stream, start_cmd_id: str | None = None) -> None:
-        """Forward streamed frames to the media plane until the session stops
-        (the stream is closed → its frame iterator ends). Always cleans up
-        session state on premature EOF or error so the driver never wedges."""
-        stop_reason: str | None = None
-        got_frame = False
-        caught_exc: BaseException | None = None
+    def _maybe_abr_downshift(self, current_stream: _Stream) -> _Stream | None:
+        """Hot-swap `camstream` to a compact 480x270 low-bitrate profile while
+        preserving session continuity and `_frame_seq` when uploads are slow."""
+        if not _accepts_kwargs(self._open_stream):
+            return None
+        with self._lock:
+            if (
+                not self._active
+                or self._stream is not current_stream
+                or self._abr_downshifted
+            ):
+                return None
+            cur_w = int(self._active_args.get("width", 960))
+            if cur_w <= ABR_LOW_WIDTH:
+                self._abr_downshifted = True
+                return None
+            cur_iv = float(self._active_args.get("interval_s", 0.35))
+            low_args = {
+                "width": ABR_LOW_WIDTH,
+                "height": ABR_LOW_HEIGHT,
+                "quality": min(
+                    float(self._active_args.get("quality", ABR_LOW_QUALITY)),
+                    ABR_LOW_QUALITY,
+                ),
+                "interval_s": max(cur_iv, ABR_LOW_MIN_INTERVAL_S),
+            }
+        next_stream = self._open_with_args(low_args)
+        if next_stream is None:
+            return None
+        with self._lock:
+            if not self._active or self._stream is not current_stream:
+                try:
+                    next_stream.close()
+                except Exception:
+                    pass
+                return None
+            self._stream = next_stream
+            self._active_args = low_args
+            self._abr_downshifted = True
         try:
-            for frame in stream.frames():
+            current_stream.close()
+        except Exception:
+            pass
+        log.info("remote-camera: ABR downshifted stream to %dx%d", ABR_LOW_WIDTH, ABR_LOW_HEIGHT)
+        return next_stream
+
+    def _pump_single_stream(
+        self,
+        stream: _Stream,
+    ) -> tuple[bool, int, str | None, BaseException | None, bool]:
+        """Drain `stream.frames()` via a 1-slot latest-frame mailbox.
+
+        Returns `(got_frame, slow_streak, stop_reason, caught_exc, request_abr_downshift)`.
+        When `send_frame` is blocked on slow network I/O (`sender_busy == True`),
+        incoming frames overwrite `slot[0]` immediately so stale frames never
+        accumulate; when `send_frame` is idle/fast, frames wait briefly for
+        pickup so finite in-memory test streams deliver all frames in order.
+        """
+        cond = threading.Condition()
+        slot: list[dict[str, Any] | None] = [None]
+        reader_done = False
+        reader_exc: list[BaseException | None] = [None]
+        sender_busy = False
+        abort_reader = False
+
+        def _reader() -> None:
+            nonlocal reader_done
+            try:
+                for frame in stream.frames():
+                    with cond:
+                        if abort_reader or not self._active or self._stream is not stream:
+                            break
+                        if slot[0] is not None and not sender_busy:
+                            # Fast consumer path: yield briefly so rapid finite
+                            # streams deliver sequential frames without loss.
+                            cond.wait_for(
+                                lambda: slot[0] is None or sender_busy or abort_reader,
+                                timeout=0.02,
+                            )
+                        if abort_reader:
+                            break
+                        # 1-slot latest-frame overwrite when sender is busy on I/O.
+                        slot[0] = frame
+                        cond.notify_all()
+            except BaseException as exc:  # noqa: BLE001
+                with cond:
+                    reader_exc[0] = exc
+            finally:
+                with cond:
+                    reader_done = True
+                    cond.notify_all()
+
+        r_thread = threading.Thread(
+            target=_reader, name="camera-pipe-drainer", daemon=True,
+        )
+        r_thread.start()
+
+        got_frame = False
+        slow_streak = 0
+        stop_reason: str | None = None
+        want_downshift = False
+        try:
+            while True:
+                with cond:
+                    cond.wait_for(
+                        lambda: slot[0] is not None or reader_done or not self._active or self._stream is not stream,
+                        timeout=0.5,
+                    )
+                    if not self._active or self._stream is not stream:
+                        abort_reader = True
+                        cond.notify_all()
+                        break
+                    frame = slot[0]
+                    if frame is None:
+                        if reader_done:
+                            break
+                        continue
+                    slot[0] = None
+                    sender_busy = True
+                    cond.notify_all()
+
                 with self._lock:
                     if not self._active or self._stream is not stream:
+                        with cond:
+                            sender_busy = False
+                            abort_reader = True
+                            cond.notify_all()
                         break
                     self._frame_seq += 1
                     seq = self._frame_seq
+
                 got_frame = True
-                status = self._sink.send_frame({**frame, "seq": seq})
+                t0 = self._monotonic()
+                try:
+                    status = self._sink.send_frame({**frame, "seq": seq})
+                finally:
+                    dt_s = max(0.0, self._monotonic() - t0)
+                    with cond:
+                        sender_busy = False
+                        cond.notify_all()
+
                 if status in (401, 403):
                     stop_reason = "auth rejected"
+                    with cond:
+                        abort_reader = True
+                        cond.notify_all()
                     break
-        except Exception as exc:  # noqa: BLE001 — a pump error must not crash the daemon
+
+                if status == 0 or dt_s >= self._abr_slow_threshold_s:
+                    slow_streak += 1
+                    with self._lock:
+                        can_downshift = (
+                            not self._abr_downshifted
+                            and int(self._active_args.get("width", 960)) > ABR_LOW_WIDTH
+                        )
+                    if can_downshift and slow_streak >= ABR_DOWNSHIFT_AFTER_CONSEC:
+                        want_downshift = True
+                        with cond:
+                            abort_reader = True
+                            cond.notify_all()
+                        break
+                else:
+                    slow_streak = 0
+        finally:
+            with cond:
+                abort_reader = True
+                cond.notify_all()
+            r_thread.join(timeout=0.5)
+
+        caught = reader_exc[0]
+        if caught is not None and stop_reason is None and not want_downshift:
+            stop_reason = "stream error"
+            log.warning("remote-camera pump ended on error: %s", caught)
+        return got_frame, slow_streak, stop_reason, caught, want_downshift
+
+    def _run_pump(self, stream: _Stream, start_cmd_id: str | None = None) -> None:
+        """Forward streamed frames to the media plane until the session stops."""
+        cur_stream = stream
+        any_frame = False
+        stop_reason: str | None = None
+        caught_exc: BaseException | None = None
+        try:
+            while True:
+                got_frame, _slow, stop_reason, caught_exc, want_downshift = (
+                    self._pump_single_stream(cur_stream)
+                )
+                if got_frame:
+                    any_frame = True
+                if want_downshift:
+                    swapped = self._maybe_abr_downshift(cur_stream)
+                    if swapped is not None:
+                        cur_stream = swapped
+                        stop_reason = None
+                        caught_exc = None
+                        continue
+                break
+        except Exception as exc:  # noqa: BLE001
             caught_exc = exc
             stop_reason = "stream error"
             log.warning("remote-camera pump ended on error", exc_info=True)
         finally:
             should_cleanup = False
             frames = 0
-            proc = getattr(stream, "_proc", None)
+            proc = getattr(cur_stream, "_proc", None)
             subprocess_exited = proc is not None and proc.poll() is not None
             with self._lock:
                 if (
-                    self._stream is stream
+                    self._stream is cur_stream
                     and self._active
                     and (
                         stop_reason is not None
@@ -388,13 +577,13 @@ class CameraSessionDriver:
                     frames = self._frame_seq
                     stop_reason = stop_reason or "stream ended"
             if should_cleanup:
-                if not got_frame and start_cmd_id and frames == 0:
-                    err_code = self._classify_stream_error(stream, caught_exc)
+                if not any_frame and start_cmd_id and frames == 0:
+                    err_code = self._classify_stream_error(cur_stream, caught_exc)
                     self._emit_camera_ack(
                         cmd_id=start_cmd_id, ok=False, reason=err_code,
                     )
                 try:
-                    stream.close()
+                    cur_stream.close()
                 except Exception:  # noqa: BLE001
                     pass
                 self._emit_audit(phase="stopped", frames=frames, reason=stop_reason)
@@ -411,7 +600,7 @@ class CameraSessionDriver:
         stream, self._stream = self._stream, None
         self._pump = None
         if stream is not None:
-            stream.close()  # ends the pump's frame iterator
+            stream.close()
         if was_active:
             self._emit_audit(phase="stopped", frames=frames, reason=reason)
         log.info(

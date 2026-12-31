@@ -22,7 +22,7 @@ from .paths import atomic_write_text, resolve_user_file
 
 DEFAULT_LOSS_THRESHOLD = 3
 MAX_OUTAGE_RECORDS = 500
-WAN_HEALTHY_WINDOW_S = 5.0
+WAN_HEALTHY_WINDOW_S = 8.0
 SUSPEND_WALL_DRIFT_S = 5.0
 SUSPEND_SAMPLE_GAP_S = 20.0
 POST_WAKE_GRACE_S = 12.0
@@ -256,10 +256,13 @@ class OutageTracker:
         now_mono: float | None = None,
         ts: datetime | None = None,
     ) -> bool:
-        """Return True when WAN transit succeeded within ~5s with 0 consecutive losses."""
+        """Return True when WAN transit succeeded within ~8s and WAN is not in outage."""
         if self._last_wan_ok_mono is None:
             return False
-        if self._consec_losses.get("wan", 0) > 0 or "wan" in self._active:
+        if (
+            self._consec_losses.get("wan", 0) >= self._loss_threshold
+            or "wan" in self._active
+        ):
             return False
         cur_mono = float(self._monotonic()) if now_mono is None else now_mono
         if (cur_mono - self._last_wan_ok_mono) > WAN_HEALTHY_WINDOW_S:

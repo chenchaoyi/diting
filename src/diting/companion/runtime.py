@@ -79,13 +79,19 @@ async def flush_loop(sink: "CompanionSink", *, interval: float = FLUSH_INTERVAL_
     """Periodically drain the relay queue off the event loop. On cancel,
     make a best-effort final drain so a clean shutdown isn't lossy. Exits
     gracefully if pairing is revoked (HTTP 401/403) or removed on disk."""
+    def _flush_slice():
+        try:
+            return sink.flush(DEFAULT_FLUSH_BATCH, deadline_s=4.0)
+        except TypeError:
+            return sink.flush(DEFAULT_FLUSH_BATCH)
+
     try:
         while not _sink_unpaired(sink):
             await asyncio.sleep(interval)
             if _sink_unpaired(sink):
                 return
             if sink.client.pending:
-                await run_daemon(sink.flush, DEFAULT_FLUSH_BATCH)
+                await run_daemon(_flush_slice)
                 if _sink_unpaired(sink):
                     return
     except asyncio.CancelledError:
@@ -967,7 +973,7 @@ async def command_poll_loop(
     """
     import time as _time
     from .camera import CameraSessionDriver
-    from .ws_client import ws_wake_loop
+    from .ws_client import WsSessionBridge, ws_wake_loop
 
     driver = CameraSessionDriver(
         sink,
@@ -978,6 +984,7 @@ async def command_poll_loop(
     wake_event = asyncio.Event()
     unpaired_event = asyncio.Event()
     ws_task: asyncio.Task[None] | None = None
+    ws_bridge: WsSessionBridge | None = None
     client = getattr(sink, "client", None)
     can_ws = (
         enable_ws
@@ -986,9 +993,18 @@ async def command_poll_loop(
         and (sink.camera_enabled or on_feedback is not None)
     )
     if can_ws:
+        ws_bridge = WsSessionBridge()
+        attach_bridge = getattr(sink, "attach_ws_bridge", None)
+        if callable(attach_bridge):
+            attach_bridge(ws_bridge)
+
         def _on_ws_msg(msg: dict[str, Any]) -> None:
             kind = msg.get("kind")
             if kind == "command":
+                ingest = getattr(sink, "ingest_ws_command", None)
+                env = msg.get("envelope")
+                if callable(ingest) and isinstance(env, dict):
+                    ingest(env)
                 wake_event.set()
             elif kind == "unpair":
                 mark = getattr(sink, "mark_unpaired", None)
@@ -1010,6 +1026,7 @@ async def command_poll_loop(
                 client.auth_headers(),
                 _on_ws_msg,
                 on_auth_error=_on_ws_auth_error,
+                bridge=ws_bridge,
             )
         )
 
@@ -1038,6 +1055,12 @@ async def command_poll_loop(
                 last_feedback_poll = now_mono
             await run_daemon(driver.tick)
     finally:
+        attach_bridge = getattr(sink, "attach_ws_bridge", None)
+        if callable(attach_bridge):
+            try:
+                attach_bridge(None)
+            except Exception:
+                pass
         if ws_task is not None:
             ws_task.cancel()
             try:

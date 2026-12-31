@@ -919,7 +919,8 @@ class CaptureEngine:
                 await asyncio.sleep(1.0)
 
     async def _ble_consumer(self) -> None:
-        from .ble import BLEPoller
+        from .ble import BLEPoller, is_ephemeral_token_name, service_data_identity
+        from .familiarity import familiarity_key
         poller = BLEPoller(
             self._ble_helper_path, presence_gate_s=self._ble_presence_gate_s,
         )
@@ -928,6 +929,29 @@ class CaptureEngine:
                 async for event in stream:
                     prev_ble_n = len(self._latest_ble)
                     self._latest_ble = list(getattr(event, "devices", ()) or ())
+                    if self._familiarity is not None:
+                        for d in self._latest_ble:
+                            if not getattr(d, "is_connected", False):
+                                continue
+                            fkey = familiarity_key(
+                                "ble",
+                                manufacturer_hex=d.manufacturer_hex,
+                                vendor_id=d.vendor_id,
+                                name=d.name,
+                                service_data_id=service_data_identity(d.service_data),
+                                vendor=d.vendor,
+                            )
+                            keys_to_trust: list[str] = []
+                            if fkey and not fkey.startswith("ble:vg:"):
+                                keys_to_trust.append(fkey)
+                            clean_name = (d.name or "").strip()
+                            if clean_name and not is_ephemeral_token_name(clean_name):
+                                vn_none = f"ble:vn:None/{clean_name}"
+                                if vn_none not in keys_to_trust:
+                                    keys_to_trust.append(vn_none)
+                            for k in keys_to_trust:
+                                if self._familiarity.trust_state_for(k) != "suspicious":
+                                    self._familiarity.mark_trusted(k, kind="ble")
                     if len(self._latest_ble) != prev_ble_n and prev_ble_n == 0:
                         self._notify_status_change()
                     for t_ev in poller.drain_transitions():
@@ -981,6 +1005,12 @@ class CaptureEngine:
                 prev_lan_n = len(self._latest_lan_hosts)
                 self._latest_lan_hosts = list(update.hosts or ())
                 self._latest_lan_subnet = update.subnet
+                if self._familiarity is not None:
+                    for h in self._latest_lan_hosts:
+                        if (h.is_self or h.is_gateway) and h.mac and h.mac != "—":
+                            fkey = f"lan:{h.mac.lower()}"
+                            if self._familiarity.trust_state_for(fkey) != "suspicious":
+                                self._familiarity.mark_trusted(fkey, kind="lan")
                 if len(self._latest_lan_hosts) != prev_lan_n:
                     self._notify_status_change()
                 for t_ev in poller.drain_transitions():

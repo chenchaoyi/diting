@@ -16,13 +16,17 @@ from __future__ import annotations
 import json
 import math
 import os
+import socket
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
-from .familiarity import default_store_path as default_familiarity_path
+from .familiarity import (
+    _is_non_identifying_mfg_hex,
+    default_store_path as default_familiarity_path,
+)
 from .i18n import t
 from .oui import load_ouis_layered, lookup_oui_vendor
 from .outage_log import OutageRecord, OutageStore, summarize_outages
@@ -200,6 +204,104 @@ def _read_recent_log_events(
     return events
 
 
+_ISOLATED_ROUTER_COPP_MAX_S = 30.0
+_OUTAGE_OVERLAP_PAD_S = 15.0
+
+
+def _filter_isolated_router_copp_blips(
+    outages: list[OutageRecord],
+) -> list[OutageRecord]:
+    """Exclude short (<30s) isolated `router` `loss_burst` intervals that have
+    zero overlapping `wan` or `wifi` outage.
+
+    When upstream WAN forwarding and Wi-Fi association stayed continuously up,
+    a brief gateway-only ICMP drop is control-plane CoPP rate limiting (common
+    on enterprise gateways), not a data-plane connectivity outage.
+    """
+    if not outages:
+        return []
+    non_router_spans: list[tuple[float, float]] = []
+    for rec in outages:
+        if rec.target == "router":
+            continue
+        st = _parse_iso_utc(rec.started_at)
+        if st is None:
+            continue
+        en = _parse_iso_utc(rec.ended_at)
+        st_s = st.timestamp()
+        en_s = en.timestamp() if en is not None else (st_s + max(0.0, float(rec.duration_s)))
+        non_router_spans.append((st_s - _OUTAGE_OVERLAP_PAD_S, en_s + _OUTAGE_OVERLAP_PAD_S))
+
+    kept: list[OutageRecord] = []
+    for rec in outages:
+        if (
+            rec.target == "router"
+            and rec.cause == "loss_burst"
+            and float(rec.duration_s) < _ISOLATED_ROUTER_COPP_MAX_S
+        ):
+            st = _parse_iso_utc(rec.started_at)
+            if st is not None:
+                en = _parse_iso_utc(rec.ended_at)
+                st_s = st.timestamp()
+                en_s = (
+                    en.timestamp()
+                    if en is not None
+                    else (st_s + max(0.0, float(rec.duration_s)))
+                )
+                overlaps = any(
+                    not (en_s < w_st or st_s > w_en)
+                    for (w_st, w_en) in non_router_spans
+                )
+                if not overlaps:
+                    continue
+        kept.append(rec)
+    return kept
+
+
+def _clean_ble_familiarity_ident(raw_ident: str) -> tuple[str | None, bool]:
+    """Normalize a BLE familiarity identifier (`ident` after `ble:`) for human
+    display and return `(clean_label_or_None, is_ephemeral_noise)`.
+
+    - `vn:<vid>/<name>` -> `<name>` (never leaking raw `vn:None/` prefix)
+    - `sd:<id>` -> `<id>`
+    - all-zero payloads or rotating Continuity/CDP hex (`0600...`, `4c00...`,
+      `7500...`) -> `(None, True)` so they never inflate newcomer counts or
+      pollute `top_unconfirmed`.
+    """
+    if not raw_ident:
+        return None, True
+    if raw_ident.startswith("vn:"):
+        slash = raw_ident.find("/")
+        name = raw_ident[slash + 1 :].strip() if slash >= 0 else ""
+        return (name or None), (not bool(name))
+    if raw_ident.startswith("sd:"):
+        sd_val = raw_ident[3:].strip()
+        return (sd_val or None), (not bool(sd_val))
+    if raw_ident.startswith(("ruuvi:", "ibeacon:")):
+        return raw_ident, False
+    # Check if raw_ident is pure hex (legacy/raw manufacturer payload key).
+    is_hex = len(raw_ident) >= 8 and len(raw_ident) % 2 == 0 and all(
+        c in "0123456789abcdefABCDEF" for c in raw_ident
+    )
+    if is_hex and _is_non_identifying_mfg_hex(raw_ident):
+        return None, True
+    if all(c == "0" for c in raw_ident):
+        return None, True
+    return raw_ident, False
+
+
+def _local_self_names() -> set[str]:
+    names: set[str] = set()
+    for raw in (socket.gethostname(),):
+        clean = (raw or "").strip().lower()
+        if not clean:
+            continue
+        names.add(clean)
+        if clean.endswith(".local"):
+            names.add(clean[:-6])
+    return names
+
+
 def _outage_duration_weight(rec: OutageRecord) -> float:
     """Duration-weighted outage incident points (<15s: 0.6, 15-60s: 1.5, >=60s: 3.0)."""
     dur = max(0.0, float(rec.duration_s))
@@ -299,6 +401,7 @@ def _analyze_familiarity_devices(
     cutoff_day = cutoff_local.date().isoformat()
     ref_day = ref_local.date().isoformat()
     ma_l, ma_m, ma_s = load_ouis_layered()
+    self_names = _local_self_names()
     new_lan = 0
     new_ble = 0
     active_lan = 0
@@ -313,6 +416,15 @@ def _analyze_familiarity_devices(
         kind = str(raw.get("kind") or "")
         if kind not in ("lan", "ble"):
             continue
+        ident = key.split(":", 1)[1] if ":" in key else key
+        ble_label: str | None = None
+        if kind == "ble":
+            ble_label, is_noise_ble = _clean_ble_familiarity_ident(ident)
+            if is_noise_ble or ble_label is None:
+                continue
+            low_ble = ble_label.lower()
+            if low_ble in self_names:
+                continue
         first_str = raw.get("first_seen_ever")
         last_str = raw.get("last_seen")
         if not isinstance(last_str, str):
@@ -385,15 +497,13 @@ def _analyze_familiarity_devices(
             if isinstance(raw.get("alias"), str) and raw.get("alias").strip()
             else None
         )
-        ident = key.split(":", 1)[1] if ":" in key else key
         vendor: str | None = None
-        display_id = ident
         if kind == "lan":
             vendor = lookup_oui_vendor(ident, ma_l=ma_l, ma_m=ma_m, ma_s=ma_s)
             display_id = ident
         else:
-            if len(ident) > 18:
-                display_id = ident[:16] + "…"
+            assert ble_label is not None
+            display_id = ble_label[:16] + "…" if len(ble_label) > 18 else ble_label
 
         entry: dict[str, Any] = {
             "kind": kind,
@@ -457,7 +567,8 @@ def build_weekly_report(
     cutoff_local = cutoff_utc.astimezone(target_tz)
 
     store = outage_store if outage_store is not None else OutageStore()
-    outages: list[OutageRecord] = store.read_recent(days=clean_days, now=ref_utc)
+    raw_outages: list[OutageRecord] = store.read_recent(days=clean_days, now=ref_utc)
+    outages: list[OutageRecord] = _filter_isolated_router_copp_blips(raw_outages)
     overall = summarize_outages(outages, days=clean_days, now=ref_utc)
 
     by_target: dict[str, list[OutageRecord]] = {"wan": [], "router": [], "wifi": []}
@@ -591,6 +702,7 @@ def build_weekly_report(
             cur_d += timedelta(days=1)
 
     daily_buckets: list[dict[str, Any]] = []
+    monitored_day_weights: list[tuple[int, float]] = []
     for offset in range(num_buckets):
         d = start_date + timedelta(days=offset)
         d_iso = d.isoformat()
@@ -618,10 +730,19 @@ def build_weekly_report(
             3600.0,
             (full_day_end.astimezone(timezone.utc) - day_start.astimezone(timezone.utc)).total_seconds(),
         )
+        eff_day_start = day_start
+        if earliest_observed_utc is not None:
+            earliest_local = earliest_observed_utc.astimezone(target_tz)
+            if earliest_local > eff_day_start and earliest_local < full_day_end:
+                eff_day_start = earliest_local
         day_end = min(ref_local, full_day_end)
         span_s = max(
             1.0,
             (day_end.astimezone(timezone.utc) - day_start.astimezone(timezone.utc)).total_seconds(),
+        )
+        obs_span_s = max(
+            3600.0,
+            (day_end.astimezone(timezone.utc) - eff_day_start.astimezone(timezone.utc)).total_seconds(),
         )
         day_sum = summarize_outages(day_recs, days=span_s / 86400.0, now=day_end)
         d_weighted = sum(_outage_duration_weight(r) for r in day_recs)
@@ -633,6 +754,7 @@ def build_weekly_report(
             spike_count=d_spikes,
             burst_count=d_standalone_bursts,
         )
+        monitored_day_weights.append((d_score, obs_span_s))
         daily_buckets.append({
             "date": d_iso,
             "monitored": True,
@@ -652,7 +774,7 @@ def build_weekly_report(
         monitored_window_s = window_s
 
     total_weighted_outages = sum(_outage_duration_weight(r) for r in outages)
-    score = _compute_score(
+    raw_score = _compute_score(
         window_s=window_s,
         monitored_window_s=monitored_window_s,
         total_downtime_s=overall["total_downtime_s"],
@@ -660,10 +782,23 @@ def build_weekly_report(
         spike_count=spike_count,
         burst_count=standalone_burst_count,
     )
-    grade = _score_to_grade(score)
     daily_scores = [
         int(b["score"]) for b in daily_buckets if b.get("score") is not None
     ]
+    if len(monitored_day_weights) >= 2:
+        # Prevent cross-midnight penalty stacking when a ~24h monitored span
+        # straddles two calendar days: align overall score with the duration-
+        # weighted monitored daily buckets and never score below min(daily_scores).
+        total_w = sum(w for _s, w in monitored_day_weights)
+        weighted_daily = int(
+            round(
+                sum(s * w for s, w in monitored_day_weights) / max(1.0, total_w)
+            )
+        )
+        score = max(min(daily_scores), min(100, max(raw_score, weighted_daily) if raw_score < min(daily_scores) else weighted_daily))
+    else:
+        score = raw_score
+    grade = _score_to_grade(score)
     sparkline = _scores_to_sparkline(daily_scores)
     peak_window = _detect_peak_issue_window(hour_weights)
 

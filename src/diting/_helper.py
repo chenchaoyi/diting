@@ -488,34 +488,86 @@ class CamStream:
         self._iterating = False
         self.last_error: str | None = None
 
+    def _capture_stderr_hint(self) -> None:
+        if self.last_error:
+            return
+        stderr = getattr(self._proc, "stderr", None)
+        read_fn = getattr(stderr, "read", None)
+        if not callable(read_fn):
+            return
+        try:
+            raw = read_fn()
+        except (OSError, ValueError):
+            return
+        if isinstance(raw, bytes):
+            text = raw.decode("utf-8", errors="replace").strip()
+        elif isinstance(raw, str):
+            text = raw.strip()
+        else:
+            text = ""
+        if text:
+            self.last_error = text.splitlines()[-1][:240]
+
     def frames(self):
         """Yield ``{"fmt","w","h","b64"}`` per streamed line until the helper
-        exits or the stream is closed. Malformed lines are skipped; helper
-        error payloads or premature subprocess exits raise RuntimeError."""
-        stdout = self._proc.stdout
+        exits or the stream is closed. Uses explicit ``readline()`` rather than
+        ``TextIOWrapper.__next__`` so concurrent :meth:`close` can never raise
+        ``ValueError: I/O operation on closed file``."""
+        stdout = getattr(self._proc, "stdout", None)
         if stdout is None:
             return
+        readline_fn = getattr(stdout, "readline", None)
         self._iterating = True
         try:
-            for line in stdout:
-                if self._closed:
-                    break
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    d = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(d, dict):
-                    continue
-                err = d.get("error")
-                if isinstance(err, str) and err and not self._closed:
-                    self.last_error = err
-                    raise RuntimeError(f"camstream error: {err}")
-                b64, w, h = d.get("b64"), d.get("w"), d.get("h")
-                if isinstance(b64, str) and b64 and isinstance(w, int) and isinstance(h, int):
-                    yield {"fmt": "jpeg", "w": w, "h": h, "b64": b64}
+            if callable(readline_fn):
+                while not self._closed:
+                    try:
+                        raw_line = readline_fn()
+                    except (ValueError, OSError):
+                        if self._closed:
+                            return
+                        raise
+                    if not raw_line or self._closed:
+                        break
+                    if isinstance(raw_line, bytes):
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                    else:
+                        line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        d = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(d, dict):
+                        continue
+                    err = d.get("error")
+                    if isinstance(err, str) and err and not self._closed:
+                        self.last_error = err
+                        raise RuntimeError(f"camstream error: {err}")
+                    b64, w, h = d.get("b64"), d.get("w"), d.get("h")
+                    if isinstance(b64, str) and b64 and isinstance(w, int) and isinstance(h, int):
+                        yield {"fmt": "jpeg", "w": w, "h": h, "b64": b64}
+            else:
+                for raw_line in stdout:
+                    if self._closed:
+                        break
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        d = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(d, dict):
+                        continue
+                    err = d.get("error")
+                    if isinstance(err, str) and err and not self._closed:
+                        self.last_error = err
+                        raise RuntimeError(f"camstream error: {err}")
+                    b64, w, h = d.get("b64"), d.get("w"), d.get("h")
+                    if isinstance(b64, str) and b64 and isinstance(w, int) and isinstance(h, int):
+                        yield {"fmt": "jpeg", "w": w, "h": h, "b64": b64}
         except (ValueError, OSError):
             if self._closed:
                 return
@@ -523,12 +575,14 @@ class CamStream:
         finally:
             self._iterating = False
             if self._closed:
-                close_fn = getattr(stdout, "close", None)
-                if callable(close_fn):
-                    try:
-                        close_fn()
-                    except (OSError, ValueError):
-                        pass
+                for pipe_name in ("stdout", "stderr"):
+                    pipe = getattr(self._proc, pipe_name, None)
+                    close_fn = getattr(pipe, "close", None)
+                    if callable(close_fn):
+                        try:
+                            close_fn()
+                        except (OSError, ValueError):
+                            pass
         if not self._closed:
             poll_fn = getattr(self._proc, "poll", None)
             if callable(poll_fn):
@@ -539,6 +593,7 @@ class CamStream:
                     except (subprocess.TimeoutExpired, OSError, ValueError):
                         rc = None
                 if rc is not None:
+                    self._capture_stderr_hint()
                     raise RuntimeError(f"camstream exited unexpectedly (rc={rc})")
 
     def close(self) -> None:
@@ -551,7 +606,9 @@ class CamStream:
         pgid: int | None = None
         if isinstance(pid, int) and pid > 0 and hasattr(os, "killpg"):
             try:
-                pgid = os.getpgid(pid)
+                cand_pgid = os.getpgid(pid)
+                if cand_pgid != os.getpgrp():
+                    pgid = cand_pgid
             except OSError:
                 pgid = None
 
@@ -575,13 +632,14 @@ class CamStream:
                 pass
         finally:
             if not self._iterating:
-                stdout = getattr(self._proc, "stdout", None)
-                close_fn = getattr(stdout, "close", None)
-                if callable(close_fn):
-                    try:
-                        close_fn()
-                    except (OSError, ValueError):
-                        pass
+                for pipe_name in ("stdout", "stderr"):
+                    pipe = getattr(self._proc, pipe_name, None)
+                    close_fn = getattr(pipe, "close", None)
+                    if callable(close_fn):
+                        try:
+                            close_fn()
+                        except (OSError, ValueError):
+                            pass
 
 
 def camstream(
@@ -593,10 +651,7 @@ def camstream(
     quality: float | None = None,
 ) -> CamStream:
     """Start the helper's continuous camera stream and return a
-    :class:`CamStream`. The caller pumps :meth:`CamStream.frames` on a thread
-    and calls :meth:`CamStream.close` to stop. Launched in its own POSIX
-    process group (``start_new_session=True``) so :meth:`CamStream.close`
-    reaps any disclaimed helper grandchildren too."""
+    :class:`CamStream`."""
     args = _helper_argv(binary, "camstream")
     if interval is not None:
         args += ["--interval", str(interval)]
@@ -609,7 +664,7 @@ def camstream(
     proc = subprocess.Popen(
         args,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         text=True,
         bufsize=1,
         start_new_session=True,

@@ -195,6 +195,7 @@ func runCamSnapAndExit(args: [String]) -> Never {
 // per-frame cold-start + warm-up of camsnap so the preview is smooth.
 
 private let kCamStreamInterval: TimeInterval = 0.25  // ~4 fps default
+private let kCamStreamFirstWarmup: TimeInterval = 0.20  // fast first frame (~8-14 KB)
 
 private final class CamStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private let ciContext = CIContext()
@@ -233,14 +234,18 @@ private final class CamStreamer: NSObject, AVCaptureVideoDataOutputSampleBufferD
             guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
             let now = ProcessInfo.processInfo.systemUptime
             if firstFrameUptime == nil { firstFrameUptime = now }
-            if (now - firstFrameUptime!) < warmup { return }  // warm up once
-            if let last = lastEmitUptime, (now - last) < interval { return }  // throttle
+            let requiredWarmup = emittedFirst ? warmup : min(warmup, kCamStreamFirstWarmup)
+            if (now - firstFrameUptime!) < requiredWarmup { return }
+            if let last = lastEmitUptime, (now - last) < interval { return }
             let ci = CIImage(cvPixelBuffer: pixels)
             guard var cg = ciContext.createCGImage(ci, from: ci.extent) else { return }
-            cg = applyRequestedDownscale(cg, wantW: wantW, wantH: wantH)
+            let targetW = emittedFirst ? wantW : min(wantW ?? 640, 640)
+            let targetH = emittedFirst ? wantH : min(wantH ?? 360, 360)
+            let targetQ = emittedFirst ? quality : min(quality, 0.45)
+            cg = applyRequestedDownscale(cg, wantW: targetW, wantH: targetH)
             let rep = NSBitmapImageRep(cgImage: cg)
             guard let jpeg = rep.representation(
-                using: .jpeg, properties: [.compressionFactor: max(0.1, min(1.0, quality))]
+                using: .jpeg, properties: [.compressionFactor: max(0.1, min(1.0, targetQ))]
             ) else { return }
             let payload: [String: Any] = [
                 "schema": 1, "fmt": "jpeg", "w": cg.width, "h": cg.height,

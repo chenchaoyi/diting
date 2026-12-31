@@ -1502,8 +1502,8 @@ struct MenuBarPopoverView: View {
                         relayReachabilityLine
 
                         Text(tr(
-                            "Open diting-mobile → switch to Remote → Scan QR code. Keys stay end-to-end encrypted.",
-                            "打开 diting-mobile → 切至顶部「远端」→ 扫码配对。密钥仅通过此二维码端到端传递。"
+                            "Open diting-mobile → tap top-left node capsule → Pair Mac. Keys stay end-to-end encrypted.",
+                            "打开 diting-mobile → 点击左上角节点胶囊 → 添加 Mac 扫码配对。密钥仅通过此二维码端到端传递。"
                         ))
                         .font(.system(size: 11))
                         .foregroundStyle(DitingPopoverTheme.fgSecondary)
