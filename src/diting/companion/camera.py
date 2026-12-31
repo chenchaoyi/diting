@@ -418,6 +418,7 @@ class CameraSessionDriver:
         reader_done = False
         reader_exc: list[BaseException | None] = [None]
         sender_busy = False
+        send_started_mono: list[float] = [0.0]
         abort_reader = False
 
         def _reader() -> None:
@@ -425,18 +426,34 @@ class CameraSessionDriver:
             try:
                 for frame in stream.frames():
                     with cond:
+                        while (
+                            slot[0] is not None
+                            and not sender_busy
+                            and not abort_reader
+                            and self._active
+                            and self._stream is stream
+                        ):
+                            # Sender has not popped the previous frame yet (pure
+                            # OS thread-scheduling delay, not slow network I/O).
+                            cond.wait(timeout=0.25)
+                        if (
+                            slot[0] is not None
+                            and sender_busy
+                            and not abort_reader
+                            and self._active
+                            and self._stream is stream
+                        ):
+                            # Grace window (80ms) distinguishes fast uplinks
+                            # under CI CPU load from genuine slow network I/O.
+                            rem = 0.08 - max(0.0, self._monotonic() - send_started_mono[0])
+                            if rem > 0:
+                                cond.wait_for(
+                                    lambda: slot[0] is None or abort_reader or not self._active,
+                                    timeout=rem,
+                                )
                         if abort_reader or not self._active or self._stream is not stream:
                             break
-                        if slot[0] is not None and not sender_busy:
-                            # Fast consumer path: yield briefly so rapid finite
-                            # streams deliver sequential frames without loss.
-                            cond.wait_for(
-                                lambda: slot[0] is None or sender_busy or abort_reader,
-                                timeout=0.02,
-                            )
-                        if abort_reader:
-                            break
-                        # 1-slot latest-frame overwrite when sender is busy on I/O.
+                        # 1-slot latest-frame overwrite when sender is blocked on slow I/O.
                         slot[0] = frame
                         cond.notify_all()
             except BaseException as exc:  # noqa: BLE001
@@ -474,6 +491,7 @@ class CameraSessionDriver:
                         continue
                     slot[0] = None
                     sender_busy = True
+                    send_started_mono[0] = self._monotonic()
                     cond.notify_all()
 
                 with self._lock:
