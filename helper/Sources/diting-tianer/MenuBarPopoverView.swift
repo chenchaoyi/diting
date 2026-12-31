@@ -458,8 +458,13 @@ struct CheckupReportSnapshot: Equatable {
                 let localizedReasons = item.reasons.map { localizeCheckupReason($0, zh: zh) }
                 let reason = localizedReasons.joined(separator: zh ? "；" : "; ")
                 let confLabel: String = {
-                    guard zh else { return item.confidence.uppercased() }
-                    return item.confidence.lowercased() == "high" ? "高危" : "中危"
+                    let lc = item.confidence.lowercased()
+                    guard zh else { return lc.uppercased() }
+                    switch lc {
+                    case "high": return "高危"
+                    case "low": return "提示"
+                    default: return "中危"
+                    }
                 }()
                 let dispTitle = localizeCheckupTitle(item.title, zh: zh)
                 lines.append("- **[\(confLabel)] \(dispTitle)\(sub)**\(reason.isEmpty ? "" : " — \(reason)")")
@@ -1873,9 +1878,20 @@ struct MenuBarPopoverView: View {
     }
 
     private func checkupFindingCard(_ item: CheckupFindingItem) -> some View {
-        let isHigh = item.confidence.lowercased() == "high"
-        let badgeColor = isHigh ? DitingPopoverTheme.alertRed : DitingPopoverTheme.brandOrange
-        let badgeLabel = isHigh ? tr("HIGH", "高危") : tr("MED", "中危")
+        let lc = item.confidence.lowercased()
+        let isHigh = lc == "high"
+        let isLow = lc == "low"
+        let badgeColor = isHigh
+            ? DitingPopoverTheme.alertRed
+            : (isLow ? DitingPopoverTheme.fgSecondary : DitingPopoverTheme.brandOrange)
+        let badgeLabel = isHigh
+            ? tr("HIGH", "高危")
+            : (isLow ? tr("LOW", "提示") : tr("MED", "中危"))
+        let joinedReasons = item.reasons
+            .prefix(3)
+            .map { localizeCheckupReason($0, zh: vm.zh) }
+            .filter { !$0.isEmpty }
+            .joined(separator: vm.zh ? " · " : " · ")
 
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
@@ -1901,8 +1917,8 @@ struct MenuBarPopoverView: View {
                         .lineLimit(1)
                 }
             }
-            if let reason = item.reasons.first, !reason.isEmpty {
-                Text(localizeCheckupReason(reason, zh: vm.zh))
+            if !joinedReasons.isEmpty {
+                Text(joinedReasons)
                     .font(.system(size: 10.5))
                     .foregroundStyle(DitingPopoverTheme.fgSecondary)
                     .fixedSize(horizontal: false, vertical: true)

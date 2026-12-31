@@ -300,7 +300,7 @@ def run_homebrew_upgrade(
         except (OSError, subprocess.SubprocessError):
             pass
 
-    if was_menubar_running:
+    if was_menubar_running or had_plist:
         _terminate_menubar_and_wait_lock_release(state_root)
         candidates = (
             [app_bundle]

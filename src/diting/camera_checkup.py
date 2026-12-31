@@ -1206,8 +1206,13 @@ async def _collect_lan_hosts(duration_s: float) -> tuple[list[LANHost], str | No
                 await asyncio.wait_for(bj_task, timeout=0.5)
             except (asyncio.TimeoutError, asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
-    if timed_out and not hosts:
-        partial = poller.snapshot_hosts()
+    snap_fn = getattr(poller, "snapshot_hosts", None)
+    if not timed_out:
+        enriched = snap_fn() if callable(snap_fn) else None
+        if enriched:
+            hosts[:] = list(enriched)
+    elif not hosts:
+        partial = snap_fn() if callable(snap_fn) else None
         if partial:
             return (
                 partial,

@@ -644,6 +644,20 @@ async function pruneExpired(env) {
         "WHERE push_devices.channel = channels.channel " +
         "AND push_devices.token = channels.apns_token)",
     ).run();
+    // Prune abandoned channels older than 90 days that have zero active rows
+    // across envelopes, commands, media, presence, or push_devices.
+    await env.DB.prepare(
+      "DELETE FROM channels " +
+        "WHERE created <= ? " +
+        "AND apns_token IS NULL " +
+        "AND NOT EXISTS (SELECT 1 FROM envelopes WHERE envelopes.channel = channels.channel) " +
+        "AND NOT EXISTS (SELECT 1 FROM commands WHERE commands.channel = channels.channel) " +
+        "AND NOT EXISTS (SELECT 1 FROM media WHERE media.channel = channels.channel) " +
+        "AND NOT EXISTS (SELECT 1 FROM presence WHERE presence.channel = channels.channel) " +
+        "AND NOT EXISTS (SELECT 1 FROM push_devices WHERE push_devices.channel = channels.channel)",
+    )
+      .bind(pushDeviceCutoff)
+      .run();
   } catch {}
 }
 

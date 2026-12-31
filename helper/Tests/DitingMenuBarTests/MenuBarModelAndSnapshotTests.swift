@@ -405,4 +405,55 @@ final class MenuBarModelAndSnapshotTests: XCTestCase {
         XCTAssertEqual(localizeCheckupTitle("Chipolo Tracker", zh: true), "Chipolo 防丢器")
         XCTAssertEqual(localizeCheckupTitle("(hidden SSID)", zh: false), "(hidden SSID)")
     }
+
+    func testDotStateScopesUnconfirmedLanWarningToHomeSceneAndFormatsLowCheckupSeverity() throws {
+        var officeSnap = MenuSnapshot()
+        officeSnap.daemonRunning = true
+        officeSnap.linkState = "associated"
+        officeSnap.ssid = "OfficeCorp"
+        officeSnap.scene = "office"
+        officeSnap.weekly = WeeklySummarySnapshot.parse([
+            "score": 94,
+            "grade": "A",
+            "uptime_pct": 99.98,
+            "outage_count": 0,
+            "total_downtime_s": 0.0,
+            "unconfirmed_lan_count": 34,
+        ])
+        XCTAssertEqual(
+            dotStateForSnapshot(officeSnap),
+            .healthy,
+            "Office scene must not lock status bar dot to orange warning for colleague LAN hosts"
+        )
+
+        var homeSnap = officeSnap
+        homeSnap.scene = "home"
+        homeSnap.ssid = "Home5G"
+        XCTAssertEqual(
+            dotStateForSnapshot(homeSnap),
+            .warning,
+            "Home scene must still warn when unconfirmed LAN hosts exist"
+        )
+
+        let checkupDoc: [String: Any] = [
+            "verdict": "findings",
+            "timestamp": "2026-12-31T22:00:00+08:00",
+            "lan_hosts_scanned": 5,
+            "lan_findings": [
+                [
+                    "ip": "192.168.124.20",
+                    "confidence": "low",
+                    "vendor": "Espressif",
+                    "reasons": ["generic web port open: 8080", "camera vendor OUI"],
+                ]
+            ],
+        ]
+        let checkupData = try JSONSerialization.data(withJSONObject: checkupDoc)
+        let parsed = CheckupReportSnapshot.parse(checkupData)
+        XCTAssertNotNil(parsed)
+        let mdZh = parsed?.formattedMarkdown(zh: true) ?? ""
+        let mdEn = parsed?.formattedMarkdown(zh: false) ?? ""
+        XCTAssertTrue(mdZh.contains("[提示]"), "Low confidence must render as [提示] in ZH Markdown: \(mdZh)")
+        XCTAssertTrue(mdEn.contains("[LOW]"), "Low confidence must render as [LOW] in EN Markdown: \(mdEn)")
+    }
 }

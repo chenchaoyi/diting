@@ -107,12 +107,15 @@ class CaptureEngine:
         self._monitor: EnvironmentMonitor | None = None
         self._bonjour = None
         self._lan = None
+        self._ble_poller = None
         self._familiarity = None
         self._insight_engine: InsightEngine | None = None
         self._threat_engine: ThreatEngine | None = None
         self._latest_ble: list = []
         self._latest_lan_hosts: list = []
         self._latest_lan_subnet: str | None = None
+        self._latest_visible_bssid_count: int = 0
+        self._last_scene_net_sig: tuple[str | None, str | None, str | None] | None = None
         self._latest_gw_rtt_ms: float | None = None
         self._latest_wan_rtt_ms: float | None = None
         self._latest_wan_loss_pct: float | None = None
@@ -211,8 +214,52 @@ class CaptureEngine:
             ),
         )
 
+    def _maybe_refresh_dynamic_scene(self, *, same_network: bool = False) -> bool:
+        """Re-evaluate unpinned (`scene_source not in ('cli', 'env')`) scene
+        whenever Wi-Fi identity/security changes or neighborhood scan settles."""
+        from . import lan_probes as _lan_probes
+        from . import scene as _scene_mod
+        from .cli import args as _cli_args
+
+        if self._scene_source in (_scene_mod.SOURCE_CLI, _scene_mod.SOURCE_ENV):
+            return False
+        conn = self._latest_connection
+        if conn is None:
+            return False
+        resolved = _cli_args._resolve_dynamic_scene_for_connection(
+            conn,
+            visible_bssid_count=self._latest_visible_bssid_count,
+            current_scene=_scene_mod.get_scene(),
+            same_network=same_network,
+        )
+        if resolved is None:
+            return False
+        new_scene, new_source = resolved
+        old_scene = _scene_mod.get_scene()
+        self._scene_source = new_source
+        if new_scene == old_scene:
+            return False
+        _scene_mod.set_scene(new_scene)
+        defaults = _scene_mod.scene_defaults(new_scene)
+        if not (os.environ.get("DITING_BLE_PRESENCE_GATE") or "").strip():
+            new_gate = float(defaults.get("ble_presence_gate_s", 5.0))
+            self._ble_presence_gate_s = new_gate
+            if self._ble_poller is not None and hasattr(self._ble_poller, "_presence_gate_s"):
+                self._ble_poller._presence_gate_s = new_gate
+        if not (os.environ.get("DITING_LAN_PROBE") or "").strip():
+            new_probe = _lan_probes.resolve_lan_active_probe(
+                scene_default=bool(defaults.get("lan_active_probe", True)),
+            )
+            self._lan_active_probe = new_probe
+            if self._lan is not None and hasattr(self._lan, "_active_probe_enabled"):
+                self._lan._active_probe_enabled = new_probe
+        self._notify_status_change()
+        return True
+
     def snapshot_status(self) -> dict[str, object]:
         """Return a JSON-serializable live status snapshot for ``daemon-status.json``."""
+        from . import scene as _scene_mod
+
         conn = self._latest_connection
         sink = self._companion_sink
         paired = bool(sink is not None and not sink.is_unpaired())
@@ -222,6 +269,7 @@ class CaptureEngine:
             else 0
         )
         return {
+            "scene": _scene_mod.get_scene(),
             "link_state": "associated" if conn is not None else "disassociated",
             "ssid": conn.ssid if conn else None,
             "bssid": conn.bssid if conn else None,
@@ -654,8 +702,16 @@ class CaptureEngine:
             new_bssid=new_bssid,
         )
         self._logger.emit_network_change(ev)
+        if self._outage_tracker is not None:
+            self._outage_tracker.observe_network_change(
+                ts=ev.timestamp,
+                ssid=new_ssid,
+                gateway_ip=new_router_ip,
+            )
         if self._bonjour is not None:
             self._bonjour.reset_network()
+        self._latest_visible_bssid_count = 0
+        self._maybe_refresh_dynamic_scene(same_network=False)
         # Re-record currently-active BLE devices in the new location epoch so
         # continuously carried trackers trigger `follows_you` in headless
         # `stream`/`capture` sessions just like the TUI.
@@ -693,104 +749,136 @@ class CaptureEngine:
     # ---------- consumers ----------
 
     async def _wifi_consumer(self) -> None:
-        poller = WiFiPoller(self._backend, scan_interval=self._scan_interval)
         sampling_channel: dict[str, int | None] = {"value": None}
-        try:
-            async with contextlib.aclosing(poller.events()) as stream:
-                async for event in stream:
-                    now = datetime.now(timezone.utc)
-                    if isinstance(event, ConnectionUpdate):
-                        prev_conn = self._latest_connection
-                        conn = event.connection
-                        self._latest_connection = conn
-                        prev_sig = (
-                            prev_conn is not None,
-                            prev_conn.ssid if prev_conn else None,
-                            prev_conn.bssid if prev_conn else None,
-                        )
-                        new_sig = (
-                            conn is not None,
-                            conn.ssid if conn else None,
-                            conn.bssid if conn else None,
-                        )
-                        if new_sig != prev_sig or (prev_conn is None and conn is not None):
-                            self._notify_status_change()
-                        if self._outage_tracker is not None:
-                            self._outage_tracker.observe_link_state(
-                                state="associated" if conn is not None else "disassociated",
-                                ts=now,
-                                ssid=conn.ssid if conn else None,
-                                gateway_ip=conn.router_ip if conn else None,
-                            )
-                        self._logger.emit_connection_update(
-                            conn, now=now,
-                            vendor=lookup_ap_vendor(conn.bssid if conn else None),
-                        )
-                        sampling_channel["value"] = conn.channel if conn else None
-                        self._logger.emit_link_sample(conn, now=now)
-                        if conn is None:
-                            continue
-                        if (
-                            self._monitor is not None
-                            and conn.bssid is not None
-                            and conn.rssi_dbm is not None
-                        ):
-                            self._monitor.ingest(
-                                conn.bssid, conn.rssi_dbm, now, ssid=conn.ssid,
-                            )
-                            for stir in self._monitor.fire_events(now):
-                                self._logger.emit_rf_stir(stir)
-                                await self._notify(
-                                    {"type": "rf_stir", "confidence": stir.confidence,
-                                     "location": stir.location,
-                                     "magnitude_db": stir.magnitude_db},
-                                    target=stir.location,
+        backoff_s = 1.0
+        while True:
+            poller = WiFiPoller(self._backend, scan_interval=self._scan_interval)
+            try:
+                async with contextlib.aclosing(poller.events()) as stream:
+                    async for event in stream:
+                        backoff_s = 1.0
+                        try:
+                            now = datetime.now(timezone.utc)
+                            if isinstance(event, ConnectionUpdate):
+                                prev_conn = self._latest_connection
+                                conn = event.connection
+                                self._latest_connection = conn
+                                prev_sig = (
+                                    prev_conn is not None,
+                                    prev_conn.ssid if prev_conn else None,
+                                    prev_conn.bssid if prev_conn else None,
                                 )
-                    elif isinstance(event, ScanUpdate):
-                        if self._monitor is not None:
-                            for r in event.results:
-                                if r.bssid is not None and r.rssi_dbm is not None:
-                                    self._monitor.ingest(
-                                        r.bssid, r.rssi_dbm, now, ssid=r.ssid,
+                                new_sig = (
+                                    conn is not None,
+                                    conn.ssid if conn else None,
+                                    conn.bssid if conn else None,
+                                )
+                                scene_changed = False
+                                if conn is not None:
+                                    net_sig = (conn.ssid, conn.security, conn.router_ip)
+                                    if net_sig != self._last_scene_net_sig:
+                                        if self._last_scene_net_sig is not None and conn.ssid != self._last_scene_net_sig[0]:
+                                            self._latest_visible_bssid_count = 0
+                                        self._last_scene_net_sig = net_sig
+                                        scene_changed = self._maybe_refresh_dynamic_scene(
+                                            same_network=False,
+                                        )
+                                if (
+                                    new_sig != prev_sig
+                                    or (prev_conn is None and conn is not None)
+                                ) and not scene_changed:
+                                    self._notify_status_change()
+                                if self._outage_tracker is not None:
+                                    self._outage_tracker.observe_link_state(
+                                        state="associated" if conn is not None else "disassociated",
+                                        ts=now,
+                                        ssid=conn.ssid if conn else None,
+                                        gateway_ip=conn.router_ip if conn else None,
                                     )
-                        from .tui.scoring import _current_channel_load
-                        ch = sampling_channel["value"]
-                        self._logger.emit_scan_summary(
-                            neighbor_count=len(event.results),
-                            co_channel_count=_current_channel_load(
-                                event.results, self._latest_connection,
-                            ),
-                            current_channel=ch,
-                            now=now,
-                        )
-                        if self._monitor is not None:
-                            for stir in self._monitor.fire_events(now):
-                                self._logger.emit_rf_stir(stir)
-                                await self._notify(
-                                    {"type": "rf_stir", "confidence": stir.confidence,
-                                     "location": stir.location,
-                                     "magnitude_db": stir.magnitude_db},
-                                    target=stir.location,
+                                    if conn is not None and not conn.router_ip:
+                                        self._outage_tracker.observe_network_change(
+                                            ts=now,
+                                            ssid=conn.ssid,
+                                            gateway_ip=None,
+                                        )
+                                self._logger.emit_connection_update(
+                                    conn, now=now,
+                                    vendor=lookup_ap_vendor(conn.bssid if conn else None),
                                 )
-                    elif isinstance(event, RoamEvent):
-                        kind = (
-                            "band_switch"
-                            if self._inv.is_same_ap(event.previous_bssid, event.new_bssid)
-                            else "inter_ap"
-                        )
-                        self._logger.emit_roam(
-                            event, kind=kind,
-                            ssid=self._latest_connection.ssid if self._latest_connection else None,
-                            previous_vendor=lookup_ap_vendor(event.previous_bssid),
-                            new_vendor=lookup_ap_vendor(event.new_bssid),
-                            security=event.security or (
-                                self._latest_connection.security if self._latest_connection else None
-                            ),
-                        )
-        except (asyncio.CancelledError, GeneratorExit):
-            raise
-        except Exception:  # noqa: BLE001 — isolate a poller hiccup
-            pass
+                                sampling_channel["value"] = conn.channel if conn else None
+                                self._logger.emit_link_sample(conn, now=now)
+                                if conn is None:
+                                    continue
+                                if (
+                                    self._monitor is not None
+                                    and conn.bssid is not None
+                                    and conn.rssi_dbm is not None
+                                ):
+                                    self._monitor.ingest(
+                                        conn.bssid, conn.rssi_dbm, now, ssid=conn.ssid,
+                                    )
+                                    for stir in self._monitor.fire_events(now):
+                                        self._logger.emit_rf_stir(stir)
+                                        await self._notify(
+                                            {"type": "rf_stir", "confidence": stir.confidence,
+                                             "location": stir.location,
+                                             "magnitude_db": stir.magnitude_db},
+                                            target=stir.location,
+                                        )
+                            elif isinstance(event, ScanUpdate):
+                                self._latest_visible_bssid_count = len(event.results)
+                                self._maybe_refresh_dynamic_scene(same_network=True)
+                                if self._monitor is not None:
+                                    for r in event.results:
+                                        if r.bssid is not None and r.rssi_dbm is not None:
+                                            self._monitor.ingest(
+                                                r.bssid, r.rssi_dbm, now, ssid=r.ssid,
+                                            )
+                                from .tui.scoring import _current_channel_load
+                                ch = sampling_channel["value"]
+                                self._logger.emit_scan_summary(
+                                    neighbor_count=len(event.results),
+                                    co_channel_count=_current_channel_load(
+                                        event.results, self._latest_connection,
+                                    ),
+                                    current_channel=ch,
+                                    now=now,
+                                )
+                                if self._monitor is not None:
+                                    for stir in self._monitor.fire_events(now):
+                                        self._logger.emit_rf_stir(stir)
+                                        await self._notify(
+                                            {"type": "rf_stir", "confidence": stir.confidence,
+                                             "location": stir.location,
+                                             "magnitude_db": stir.magnitude_db},
+                                            target=stir.location,
+                                        )
+                            elif isinstance(event, RoamEvent):
+                                kind = (
+                                    "band_switch"
+                                    if self._inv.is_same_ap(event.previous_bssid, event.new_bssid)
+                                    else "inter_ap"
+                                )
+                                self._logger.emit_roam(
+                                    event, kind=kind,
+                                    ssid=self._latest_connection.ssid if self._latest_connection else None,
+                                    previous_vendor=lookup_ap_vendor(event.previous_bssid),
+                                    new_vendor=lookup_ap_vendor(event.new_bssid),
+                                    security=event.security or (
+                                        self._latest_connection.security if self._latest_connection else None
+                                    ),
+                                )
+                        except (asyncio.CancelledError, GeneratorExit):
+                            raise
+                        except Exception as exc:  # noqa: BLE001
+                            self._note(f"wifi event warning: {exc}")
+                return
+            except (asyncio.CancelledError, GeneratorExit):
+                raise
+            except Exception as exc:  # noqa: BLE001 — supervise & restart poller
+                self._note(f"wifi poller restarting after error: {exc}")
+                await asyncio.sleep(backoff_s)
+                backoff_s = min(10.0, backoff_s * 2.0)
 
     async def _latency_consumer(self) -> None:
         current_gw: str | None = None
@@ -813,12 +901,15 @@ class CaptureEngine:
             # First bind (None → gw) is silent; a later gw_a → gw_b shift
             # emits a NetworkChangeEvent as a segmentation marker.
             if current_gw is not None and current_gw != new_gw:
-                self._fire_network_change(
-                    previous_router_ip=current_gw,
-                    new_router_ip=new_gw,
-                    previous_ssid=current_ssid,
-                    previous_bssid=current_bssid,
-                )
+                try:
+                    self._fire_network_change(
+                        previous_router_ip=current_gw,
+                        new_router_ip=new_gw,
+                        previous_ssid=current_ssid,
+                        previous_bssid=current_bssid,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self._note(f"network_change hook warning: {exc}")
             current_gw = new_gw
             if self._latest_connection is not None:
                 current_ssid = self._latest_connection.ssid
@@ -827,15 +918,23 @@ class CaptureEngine:
             poller = LatencyPoller(gateway_ip=new_gw, wan_ip=self._wan_override)
             try:
                 async for sample in poller.events():
-                    # Rebuild on gateway change or disassociation (unless pinned).
+                    # Rebuild on gateway change, unrouted state, or disassociation (unless pinned).
                     if self._gateway_override is None:
                         live = self._latest_connection
-                        if live is None:
+                        live_gw = live.router_ip if live is not None else None
+                        if live is None or not live_gw or live_gw != current_gw:
                             poller.stop()
-                            break
-                        live_gw = live.router_ip
-                        if live_gw and live_gw != current_gw:
-                            poller.stop()
+                            if not live_gw:
+                                self._latest_gw_rtt_ms = None
+                                self._latest_wan_rtt_ms = None
+                                self._latest_wan_loss_pct = None
+                                if self._outage_tracker is not None and live is not None:
+                                    self._outage_tracker.observe_network_change(
+                                        ts=sample.ts,
+                                        ssid=live.ssid,
+                                        gateway_ip=None,
+                                    )
+                                self._notify_status_change()
                             break
                         if live.ssid is not None:
                             current_ssid = live.ssid
@@ -921,119 +1020,178 @@ class CaptureEngine:
     async def _ble_consumer(self) -> None:
         from .ble import BLEPoller, is_ephemeral_token_name, service_data_identity
         from .familiarity import familiarity_key
-        poller = BLEPoller(
-            self._ble_helper_path, presence_gate_s=self._ble_presence_gate_s,
-        )
-        try:
-            async with contextlib.aclosing(poller.events()) as stream:
-                async for event in stream:
-                    prev_ble_n = len(self._latest_ble)
-                    self._latest_ble = list(getattr(event, "devices", ()) or ())
-                    if self._familiarity is not None:
-                        for d in self._latest_ble:
-                            if not getattr(d, "is_connected", False):
-                                continue
-                            fkey = familiarity_key(
-                                "ble",
-                                manufacturer_hex=d.manufacturer_hex,
-                                vendor_id=d.vendor_id,
-                                name=d.name,
-                                service_data_id=service_data_identity(d.service_data),
-                                vendor=d.vendor,
-                            )
-                            keys_to_trust: list[str] = []
-                            if fkey and not fkey.startswith("ble:vg:"):
-                                keys_to_trust.append(fkey)
-                            clean_name = (d.name or "").strip()
-                            if clean_name and not is_ephemeral_token_name(clean_name):
-                                vn_none = f"ble:vn:None/{clean_name}"
-                                if vn_none not in keys_to_trust:
-                                    keys_to_trust.append(vn_none)
-                            for k in keys_to_trust:
-                                if self._familiarity.trust_state_for(k) != "suspicious":
-                                    self._familiarity.mark_trusted(k, kind="ble")
-                    if len(self._latest_ble) != prev_ble_n and prev_ble_n == 0:
-                        self._notify_status_change()
-                    for t_ev in poller.drain_transitions():
-                        if isinstance(t_ev, BLEDeviceSeenEvent):
-                            self._logger.emit_ble_device_seen(t_ev)
-                        elif isinstance(t_ev, BLEDeviceLeftEvent):
-                            self._logger.emit_ble_device_left(t_ev)
-        except (asyncio.CancelledError, GeneratorExit):
-            raise
-        except Exception:  # noqa: BLE001
-            pass
-        finally:
-            poller.stop()
+        backoff_s = 1.0
+        while True:
+            poller = BLEPoller(
+                self._ble_helper_path, presence_gate_s=self._ble_presence_gate_s,
+            )
+            self._ble_poller = poller
+            try:
+                async with contextlib.aclosing(poller.events()) as stream:
+                    async for event in stream:
+                        backoff_s = 1.0
+                        try:
+                            prev_ble_n = len(self._latest_ble)
+                            self._latest_ble = list(getattr(event, "devices", ()) or ())
+                            if self._familiarity is not None:
+                                for d in self._latest_ble:
+                                    if not getattr(d, "is_connected", False):
+                                        continue
+                                    fkey = familiarity_key(
+                                        "ble",
+                                        manufacturer_hex=d.manufacturer_hex,
+                                        vendor_id=d.vendor_id,
+                                        name=d.name,
+                                        service_data_id=service_data_identity(d.service_data),
+                                        vendor=d.vendor,
+                                    )
+                                    keys_to_trust: list[str] = []
+                                    if fkey and not fkey.startswith("ble:vg:"):
+                                        keys_to_trust.append(fkey)
+                                    clean_name = (d.name or "").strip()
+                                    if clean_name and not is_ephemeral_token_name(clean_name):
+                                        vn_none = f"ble:vn:None/{clean_name}"
+                                        if vn_none not in keys_to_trust:
+                                            keys_to_trust.append(vn_none)
+                                    for k in keys_to_trust:
+                                        if self._familiarity.trust_state_for(k) != "suspicious":
+                                            self._familiarity.mark_trusted(k, kind="ble")
+                            if len(self._latest_ble) != prev_ble_n and prev_ble_n == 0:
+                                self._notify_status_change()
+                            for t_ev in poller.drain_transitions():
+                                if isinstance(t_ev, BLEDeviceSeenEvent):
+                                    self._logger.emit_ble_device_seen(t_ev)
+                                elif isinstance(t_ev, BLEDeviceLeftEvent):
+                                    self._logger.emit_ble_device_left(t_ev)
+                        except (asyncio.CancelledError, GeneratorExit):
+                            raise
+                        except Exception as exc:  # noqa: BLE001
+                            self._note(f"ble event warning: {exc}")
+                return
+            except (asyncio.CancelledError, GeneratorExit):
+                raise
+            except Exception as exc:  # noqa: BLE001
+                self._note(f"ble poller restarting after error: {exc}")
+                await asyncio.sleep(backoff_s)
+                backoff_s = min(10.0, backoff_s * 2.0)
+            finally:
+                if self._ble_poller is poller:
+                    self._ble_poller = None
+                poller.stop()
 
     async def _bonjour_consumer(self) -> None:
         poller = self._bonjour
         if poller is None:
             return
-        try:
-            async for _snap in poller.events():
-                for t_ev in poller.drain_transitions():
-                    if not self._mdns_active:
-                        continue  # driven only for LAN enrichment
-                    if isinstance(t_ev, BonjourServiceSeenEvent):
-                        self._logger.emit_bonjour_service_seen(t_ev)
-                    elif isinstance(t_ev, BonjourServiceLeftEvent):
-                        self._logger.emit_bonjour_service_left(t_ev)
-        except (asyncio.CancelledError, GeneratorExit):
-            raise
-        except Exception:  # noqa: BLE001
-            pass
+        backoff_s = 1.0
+        while True:
+            try:
+                async for _snap in poller.events():
+                    backoff_s = 1.0
+                    try:
+                        for t_ev in poller.drain_transitions():
+                            if not self._mdns_active:
+                                continue  # driven only for LAN enrichment
+                            if isinstance(t_ev, BonjourServiceSeenEvent):
+                                self._logger.emit_bonjour_service_seen(t_ev)
+                            elif isinstance(t_ev, BonjourServiceLeftEvent):
+                                self._logger.emit_bonjour_service_left(t_ev)
+                    except (asyncio.CancelledError, GeneratorExit):
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        self._note(f"bonjour event warning: {exc}")
+                return
+            except (asyncio.CancelledError, GeneratorExit):
+                raise
+            except Exception as exc:  # noqa: BLE001
+                self._note(f"bonjour poller restarting after error: {exc}")
+                await asyncio.sleep(backoff_s)
+                backoff_s = min(10.0, backoff_s * 2.0)
 
     async def _lan_consumer(self) -> None:
+        from . import lan_classify as _lan_classify
+        from . import scene as _scene_mod
         from .companion.lan_bridge import (
             LanSnapshotThrottle,
             build_lan_snapshot_payload,
         )
         from .lan import LANInventoryPoller
-        poller = LANInventoryPoller(
-            connection_provider=lambda: self._latest_connection,
-            bonjour_poller=self._bonjour,
-            bonjour_poller_provider=lambda: self._bonjour,
-            active_probe_enabled=self._lan_active_probe,
-            upnp_fetch_enabled=self._lan_upnp_fetch,
-        )
-        self._lan = poller
         lan_throttle = LanSnapshotThrottle()
         self._lan_snapshot_throttle = lan_throttle
-        try:
-            async for update in poller.events():
-                prev_lan_n = len(self._latest_lan_hosts)
-                self._latest_lan_hosts = list(update.hosts or ())
-                self._latest_lan_subnet = update.subnet
-                if self._familiarity is not None:
-                    for h in self._latest_lan_hosts:
-                        if (h.is_self or h.is_gateway) and h.mac and h.mac != "—":
-                            fkey = f"lan:{h.mac.lower()}"
-                            if self._familiarity.trust_state_for(fkey) != "suspicious":
-                                self._familiarity.mark_trusted(fkey, kind="lan")
-                if len(self._latest_lan_hosts) != prev_lan_n:
-                    self._notify_status_change()
-                for t_ev in poller.drain_transitions():
-                    if isinstance(t_ev, LANHostSeenEvent):
-                        self._logger.emit_lan_host_seen(t_ev)
-                    elif isinstance(t_ev, LANHostLeftEvent):
-                        self._logger.emit_lan_host_left(t_ev)
-                    elif isinstance(t_ev, LANHostDHCPRotationEvent):
-                        self._logger.emit_lan_host_dhcp_rotation(t_ev)
-                if self._companion_sink is not None and update.hosts:
-                    conn = self._latest_connection
-                    lan_throttle.maybe_publish(
-                        self._companion_sink,
-                        build_lan_snapshot_payload(
-                            update.hosts,
-                            subnet=update.subnet,
-                            gateway_ip=conn.router_ip if conn else None,
-                            ssid=conn.ssid if conn else None,
-                            familiarity=self._familiarity,
-                        ),
-                    )
-        except (asyncio.CancelledError, GeneratorExit):
-            poller.stop()
-            raise
-        except Exception:  # noqa: BLE001
-            poller.stop()
+        backoff_s = 1.0
+        while True:
+            poller = LANInventoryPoller(
+                connection_provider=lambda: self._latest_connection,
+                bonjour_poller=self._bonjour,
+                bonjour_poller_provider=lambda: self._bonjour,
+                active_probe_enabled=self._lan_active_probe,
+                upnp_fetch_enabled=self._lan_upnp_fetch,
+            )
+            self._lan = poller
+            try:
+                async for update in poller.events():
+                    backoff_s = 1.0
+                    try:
+                        prev_lan_n = len(self._latest_lan_hosts)
+                        self._latest_lan_hosts = list(update.hosts or ())
+                        self._latest_lan_subnet = update.subnet
+                        if self._familiarity is not None:
+                            cur_scene = _scene_mod.get_scene()
+                            cur_ssid = (
+                                self._latest_connection.ssid
+                                if self._latest_connection is not None
+                                else None
+                            )
+                            for h in self._latest_lan_hosts:
+                                if not h.mac or h.mac == "—":
+                                    continue
+                                fkey = f"lan:{h.mac.lower()}"
+                                if (h.is_self or h.is_gateway) and self._familiarity.trust_state_for(fkey) != "suspicious":
+                                    self._familiarity.mark_trusted(fkey, kind="lan")
+                                best_label = (
+                                    getattr(h, "upnp_friendly_name", None)
+                                    or h.bonjour_name
+                                    or h.hostname
+                                )
+                                self._familiarity.enrich_lan_host(
+                                    fkey,
+                                    label=best_label,
+                                    device_class=_lan_classify.classify(h),
+                                    ip=h.ip,
+                                    scene=cur_scene,
+                                    ssid=cur_ssid,
+                                )
+                        if len(self._latest_lan_hosts) != prev_lan_n:
+                            self._notify_status_change()
+                        for t_ev in poller.drain_transitions():
+                            if isinstance(t_ev, LANHostSeenEvent):
+                                self._logger.emit_lan_host_seen(t_ev)
+                            elif isinstance(t_ev, LANHostLeftEvent):
+                                self._logger.emit_lan_host_left(t_ev)
+                            elif isinstance(t_ev, LANHostDHCPRotationEvent):
+                                self._logger.emit_lan_host_dhcp_rotation(t_ev)
+                        if self._companion_sink is not None and update.hosts:
+                            conn = self._latest_connection
+                            lan_throttle.maybe_publish(
+                                self._companion_sink,
+                                build_lan_snapshot_payload(
+                                    update.hosts,
+                                    subnet=update.subnet,
+                                    gateway_ip=conn.router_ip if conn else None,
+                                    ssid=conn.ssid if conn else None,
+                                    familiarity=self._familiarity,
+                                ),
+                            )
+                    except (asyncio.CancelledError, GeneratorExit):
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        self._note(f"lan event warning: {exc}")
+                return
+            except (asyncio.CancelledError, GeneratorExit):
+                poller.stop()
+                raise
+            except Exception as exc:  # noqa: BLE001
+                poller.stop()
+                self._note(f"lan poller restarting after error: {exc}")
+                await asyncio.sleep(backoff_s)
+                backoff_s = min(10.0, backoff_s * 2.0)

@@ -10,6 +10,15 @@ Only used by ``scripts/build_frozen.py``. Never invoked directly.
 """
 from __future__ import annotations
 
+import os
+
+for _malloc_key in (
+    "MallocStackLogging",
+    "MallocStackLoggingNoCompact",
+    "MallocStackLoggingDirectory",
+):
+    os.environ.pop(_malloc_key, None)
+
 from diting.cli import main
 
 

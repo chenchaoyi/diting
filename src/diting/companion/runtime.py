@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -895,6 +896,11 @@ def _apply_control_command_inner(
     )
 
 
+_SLOW_CONTROL_COMMANDS: frozenset[str] = frozenset(
+    {"checkup.run", "lan.port_scan", "lan.wol"}
+)
+
+
 def make_feedback_handler(
     familiarity: Any,
     *,
@@ -903,9 +909,17 @@ def make_feedback_handler(
     on_lan_refresh: Any = None,
     on_lan_dirty: Any = None,
     on_checkup_run: Any = None,
+    async_slow_commands: bool = False,
 ):
     """Build an ``on_command`` callback that applies feedback & v4 remote
-    control commands safely."""
+    control commands safely.
+
+    Slow network/probe commands (`checkup.run`, `lan.port_scan`, `lan.wol`)
+    dispatch onto a bounded 2-worker background thread pool with single-flight
+    `checkup.run` deduplication when `async_slow_commands=True` so
+    `command_poll_loop` always services `camera.stop` and `camera.keepalive`
+    within milliseconds.
+    """
     if (
         familiarity is None
         and sink is None
@@ -915,16 +929,60 @@ def make_feedback_handler(
     ):
         return None
 
+    from concurrent.futures import ThreadPoolExecutor
+
+    pool: ThreadPoolExecutor | None = (
+        ThreadPoolExecutor(max_workers=2, thread_name_prefix="diting-ctrl")
+        if async_slow_commands
+        else None
+    )
+    inflight_lock = threading.Lock()
+    checkup_inflight = False
+
+    def _run_one(cmd: dict[str, Any], *, is_checkup: bool = False) -> None:
+        nonlocal checkup_inflight
+        try:
+            apply_control_command(
+                cmd,
+                familiarity=familiarity,
+                sink=sink,
+                active_subnet_provider=active_subnet_provider,
+                on_lan_refresh=on_lan_refresh,
+                on_lan_dirty=on_lan_dirty,
+                on_checkup_run=on_checkup_run,
+            )
+        finally:
+            if is_checkup:
+                with inflight_lock:
+                    checkup_inflight = False
+
     def _handle(cmd: dict[str, Any]) -> None:
-        apply_control_command(
-            cmd,
-            familiarity=familiarity,
-            sink=sink,
-            active_subnet_provider=active_subnet_provider,
-            on_lan_refresh=on_lan_refresh,
-            on_lan_dirty=on_lan_dirty,
-            on_checkup_run=on_checkup_run,
-        )
+        nonlocal checkup_inflight
+        name = cmd.get("cmd") if isinstance(cmd, dict) else None
+        if pool is not None and isinstance(name, str) and name in _SLOW_CONTROL_COMMANDS:
+            is_checkup = name == "checkup.run"
+            if is_checkup:
+                with inflight_lock:
+                    if checkup_inflight:
+                        cmd_id = str(cmd.get("cmd_id") or "")
+                        if cmd_id:
+                            _emit_ack(
+                                sink,
+                                cmd_id=cmd_id,
+                                cmd=name,
+                                ok=False,
+                                message="checkup already running",
+                            )
+                        return
+                    checkup_inflight = True
+            try:
+                pool.submit(_run_one, dict(cmd), is_checkup=is_checkup)
+                return
+            except RuntimeError:
+                if is_checkup:
+                    with inflight_lock:
+                        checkup_inflight = False
+        _run_one(cmd, is_checkup=False)
 
     return _handle
 
@@ -971,14 +1029,67 @@ async def command_poll_loop(
     incoming commands trigger an immediate drain (~100 ms) instead of
     waiting for the next poll tick.
     """
+    from concurrent.futures import ThreadPoolExecutor
     import time as _time
     from .camera import CameraSessionDriver
     from .ws_client import WsSessionBridge, ws_wake_loop
 
+    slow_pool: ThreadPoolExecutor | None = (
+        ThreadPoolExecutor(max_workers=2, thread_name_prefix="diting-ctrl")
+        if on_feedback is not None
+        else None
+    )
+    inflight_lock = threading.Lock()
+    checkup_inflight = False
+
+    def _nonblocking_feedback(cmd: dict[str, Any]) -> None:
+        nonlocal checkup_inflight
+        if on_feedback is None:
+            return
+        name = cmd.get("cmd") if isinstance(cmd, dict) else None
+        if (
+            slow_pool is not None
+            and isinstance(name, str)
+            and name in _SLOW_CONTROL_COMMANDS
+        ):
+            is_checkup = name == "checkup.run"
+            if is_checkup:
+                with inflight_lock:
+                    if checkup_inflight:
+                        cmd_id = str(cmd.get("cmd_id") or "")
+                        if cmd_id:
+                            _emit_ack(
+                                sink,
+                                cmd_id=cmd_id,
+                                cmd=name,
+                                ok=False,
+                                message="checkup already running",
+                            )
+                        return
+                    checkup_inflight = True
+
+            def _bg(c: dict[str, Any], flag: bool) -> None:
+                nonlocal checkup_inflight
+                try:
+                    on_feedback(c)
+                finally:
+                    if flag:
+                        with inflight_lock:
+                            checkup_inflight = False
+
+            try:
+                slow_pool.submit(_bg, dict(cmd), is_checkup)
+                return
+            except RuntimeError:
+                if is_checkup:
+                    with inflight_lock:
+                        checkup_inflight = False
+        on_feedback(cmd)
+
     driver = CameraSessionDriver(
         sink,
         open_stream or _default_open_stream,
-        on_command=on_feedback,
+        on_command=_nonblocking_feedback if on_feedback is not None else None,
         camera_allowed=lambda: sink.camera_enabled,
     )
     wake_event = asyncio.Event()
@@ -1111,6 +1222,11 @@ async def command_poll_loop(
             )
         except Exception:
             pass
+        if slow_pool is not None:
+            try:
+                slow_pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
 
 
 def subtitle_chip(sink: "CompanionSink") -> str:

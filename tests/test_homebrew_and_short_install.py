@@ -55,7 +55,8 @@ def test_render_homebrew_cask_from_shasums_and_ruby_syntax(tmp_path: Path) -> No
     assert 'app "diting-#{version}/share/diting.app"' in text
     assert 'binary "diting-#{version}/libexec/diting/diting", target: "diting"' in text
     assert 'postflight_steps do' in text
-    assert 'launchctl: "dev.ccy.diting.daemon"' in text
+    assert '"dev.ccy.diting.daemon"' in text
+    assert '"dev.ccy.diting.menubar"' in text
     assert 'quit:      "dev.ccy.diting.desktop"' in text
 
     ruby = shutil.which("ruby")

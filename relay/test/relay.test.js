@@ -862,6 +862,30 @@ describe("Round 3 relay hardening", () => {
     expect(chRow.apns_token).toBeNull();
   });
 
+  it("prunes abandoned 90-day channels with zero active rows while keeping active channels", async () => {
+    // Insert an abandoned 90-day-old channel alongside live `CH`.
+    const oldCh = "00112233445566778899aabbccddeeff";
+    await env.DB.prepare(
+      "INSERT INTO channels (channel, token_hash, created) VALUES (?, 'th', 1)",
+    )
+      .bind(oldCh)
+      .run();
+    await store(1); // keeps CH alive via envelopes
+
+    const ctx = createExecutionContext();
+    await worker.scheduled({}, env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    const abandoned = await env.DB.prepare("SELECT COUNT(*) AS n FROM channels WHERE channel=?")
+      .bind(oldCh)
+      .first();
+    const active = await env.DB.prepare("SELECT COUNT(*) AS n FROM channels WHERE channel=?")
+      .bind(CH)
+      .first();
+    expect(abandoned.n).toBe(0);
+    expect(active.n).toBe(1);
+  });
+
   it("truncates oversized APNs push detail cleanly", async () => {
     const { buildPushPayload } = await import("../src/apns.js");
     const longDetail = "x".repeat(400);
