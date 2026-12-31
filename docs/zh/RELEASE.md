@@ -48,6 +48,8 @@ diting-X.Y.Z/
 
 ## 标准发版步骤
 
+> **端到端全自动执行**：当本地与 CI 门禁全绿时，Agent 直接端到端执行以下全部发版步骤，无需中途停顿等待人工确认（若 `relay/src/` 或 `relay/migrations/` 有变更则同步部署 `relay/`，若 `install.sh` 有变更则同步更新 `ccy.dev`/`ccy.pub`），并严格沿用既有访问与受众策略。
+
 1. **准备发版 PR（`chore/release-vX.Y.Z`）。**
    - 修改 `pyproject.toml` 中的 `version = "X.Y.Z"` 并执行 `uv sync` 更新 `uv.lock`；
    - 根据 `openspec/changes/archive/` 中自上次 tag 以来归档的提案，同步整理 `CHANGELOG.md` 与 `docs/zh/CHANGELOG.md`（按「新增 / 变更 / 修复 / 移除」分组）；

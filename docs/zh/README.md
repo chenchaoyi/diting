@@ -96,7 +96,7 @@ diting update             # 原地升级（Homebrew 安装会自动委托执行 
 锁定指定版本或显式指定 GitHub Release 资产镜像策略：
 
 ```bash
-DITING_VERSION=v3.2.0 curl -fsSL https://ccy.pub/diting/install | bash
+DITING_VERSION=v3.2.1 curl -fsSL https://ccy.pub/diting/install | bash
 DITING_INSTALL_MIRROR=ghproxy curl -fsSL https://ccy.pub/diting/install | bash
 ```
 
