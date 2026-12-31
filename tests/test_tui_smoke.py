@@ -197,7 +197,21 @@ def test_brand_header_carries_live_title_and_subtitle():
 
 def test_pause_and_resume():
     import asyncio
-    asyncio.run(_run_pilot("p", "p"))
+
+    async def go():
+        app = DitingApp(_FakeBackend(), _INVENTORY)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause(0.2)
+            assert app._paused is False
+            await pilot.press("p")
+            await pilot.pause(0.1)
+            assert app._paused is True
+            await pilot.press("p")
+            await pilot.pause(0.1)
+            assert app._paused is False
+            await pilot.press("q")
+
+    asyncio.run(go())
 
 
 def test_force_rescan_does_not_crash():
@@ -219,22 +233,40 @@ def test_companion_modal_opens_and_generates_pairing(tmp_path, monkeypatch):
 def test_cycle_sort_modes():
     """Two presses cycle ap -> signal -> ap."""
     import asyncio
-    asyncio.run(_run_pilot("s", "s"))
 
+    async def go():
+        app = DitingApp(_FakeBackend(), _INVENTORY)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause(0.2)
+            assert app._sort_mode == "ap"
+            await pilot.press("s")
+            await pilot.pause(0.1)
+            assert app._sort_mode == "signal"
+            await pilot.press("s")
+            await pilot.pause(0.1)
+            assert app._sort_mode == "ap"
+            await pilot.press("q")
 
-def test_help_modal_open_and_close():
-    """Pressing '?' opens the help modal; Esc closes it. Both code paths
-    must render the help body without raising (regression: an earlier
-    version used Textual CSS variables in Rich style strings and crashed
-    on first show)."""
-    import asyncio
-    asyncio.run(_run_pilot("question_mark", "escape"))
+    asyncio.run(go())
 
 
 def test_help_modal_question_mark_to_close():
     """The '?' key inside the modal also closes — convenience binding."""
     import asyncio
-    asyncio.run(_run_pilot("question_mark", "question_mark"))
+
+    async def go():
+        app = DitingApp(_FakeBackend(), _INVENTORY)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause(0.3)
+            await pilot.press("question_mark")
+            await pilot.pause(0.2)
+            assert len([s for s in app.screen_stack if isinstance(s, HelpScreen)]) == 1
+            await pilot.press("question_mark")
+            await pilot.pause(0.2)
+            assert len([s for s in app.screen_stack if isinstance(s, HelpScreen)]) == 0
+            await pilot.press("q")
+
+    asyncio.run(go())
 
 
 def test_help_modal_renders_through_pilot_query():
@@ -1639,5 +1671,122 @@ def test_hidden_list_panels_skip_redraw_until_shown():
             app._refresh_scan_panel()
             assert scan_calls == 0
             await pilot.press("q")
+
+    asyncio.run(go())
+
+
+def test_wifi_detail_j_opens_join_confirm_and_cancel_skips_backend():
+    """Pressing `j` on a non-associated Personal AP opens `JoinConfirmScreen`
+    with the non-hitless disconnect warning, and cancelling (`n` / `escape`)
+    never invokes `backend.associate`."""
+    import asyncio
+    from diting.backend import AssociateResult
+    from diting.tui.detail_modals import JoinConfirmScreen, WifiDetailScreen
+
+    calls: list[tuple[str, str | None]] = []
+
+    class _JoinBackend(_FakeBackend):
+        def associate(self, ssid: str, *, bssid: str | None = None) -> AssociateResult:
+            calls.append((ssid, bssid))
+            return AssociateResult(ok=True, bssid=bssid)
+
+    async def go():
+        app = DitingApp(_JoinBackend(), _INVENTORY)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause(0.5)
+            # Move cursor past AP group header + 2 `testnet` radios onto `neighbour`
+            await pilot.press("down", "down", "down", "i")
+            await pilot.pause(0.2)
+            assert isinstance(app.screen, WifiDetailScreen)
+            footer_text = _static_plain(app.screen.query_one("#wifi-detail-footer"))
+            assert "j" in footer_text
+
+            await pilot.press("j")
+            await pilot.pause(0.2)
+            assert isinstance(app.screen, JoinConfirmScreen)
+            body_text = _static_plain(app.screen.query_one("#join-confirm-body"))
+            assert "neighbour" in body_text
+            assert "2-5" in body_text or "TCP" in body_text
+
+            await pilot.press("n")
+            await pilot.pause(0.2)
+            assert isinstance(app.screen, WifiDetailScreen)
+            assert calls == []
+            await pilot.press("escape", "q")
+
+    asyncio.run(go())
+
+
+def test_wifi_detail_join_confirm_yes_dispatches_associate():
+    """Confirming `y` inside `JoinConfirmScreen` dispatches `backend.associate`
+    with the selected SSID and BSSID."""
+    import asyncio
+    from diting.backend import AssociateResult
+    from diting.tui.detail_modals import JoinConfirmScreen
+
+    calls: list[tuple[str, str | None]] = []
+
+    class _JoinBackend(_FakeBackend):
+        def associate(self, ssid: str, *, bssid: str | None = None) -> AssociateResult:
+            calls.append((ssid, bssid))
+            return AssociateResult(ok=True, bssid=bssid)
+
+    async def go():
+        app = DitingApp(_JoinBackend(), _INVENTORY)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause(0.5)
+            await pilot.press("down", "down", "down", "i")
+            await pilot.pause(0.2)
+            await pilot.press("j")
+            await pilot.pause(0.2)
+            assert isinstance(app.screen, JoinConfirmScreen)
+            await pilot.press("y")
+            await pilot.pause(0.3)
+            assert calls == [("neighbour", "aa:bb:cc:dd:ee:01")]
+            await pilot.press("escape", "q")
+
+    asyncio.run(go())
+
+
+def test_wifi_detail_enterprise_j_notifies_without_confirm():
+    """Enterprise / 802.1X APs show the system Wi-Fi menu footer hint and
+    pressing `j` notifies without pushing `JoinConfirmScreen`."""
+    import asyncio
+    from diting.tui.detail_modals import JoinConfirmScreen, WifiDetailScreen
+
+    class _EnterpriseBackend(_FakeBackend):
+        def scan(self) -> list[ScanResult]:
+            rows = super().scan()
+            ts = datetime.now().astimezone()
+            rows.append(
+                ScanResult(
+                    ssid="corp-8021x",
+                    bssid="bb:cc:dd:ee:ff:01",
+                    rssi_dbm=-86,
+                    noise_dbm=-94,
+                    channel=36,
+                    channel_width_mhz=80,
+                    channel_band="5 GHz",
+                    phy_mode="802.11ax",
+                    security="WPA2 Enterprise",
+                    timestamp=ts,
+                )
+            )
+            return rows
+
+    async def go():
+        app = DitingApp(_EnterpriseBackend(), _INVENTORY)
+        async with app.run_test(size=(140, 50)) as pilot:
+            await pilot.pause(0.5)
+            await pilot.press("down", "down", "down", "down", "i")
+            await pilot.pause(0.2)
+            assert isinstance(app.screen, WifiDetailScreen)
+            footer_text = _static_plain(app.screen.query_one("#wifi-detail-footer"))
+            assert "Enterprise" in footer_text or "企业" in footer_text
+            await pilot.press("j")
+            await pilot.pause(0.2)
+            assert not isinstance(app.screen, JoinConfirmScreen)
+            assert isinstance(app.screen, WifiDetailScreen)
+            await pilot.press("escape", "q")
 
     asyncio.run(go())

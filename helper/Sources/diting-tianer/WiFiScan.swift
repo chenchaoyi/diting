@@ -288,8 +288,12 @@ func runScanAndDumpJSON() -> Never {
 
 /// Sweep orphaned helper temp files older than `maxAge` seconds from previous
 /// hard-killed runs. Best-effort; ignores all filesystem errors.
-func sweepStaleHelperTempFiles(prefixes: [String], maxAge: TimeInterval = 300) {
-    let tmpDir = NSTemporaryDirectory()
+func sweepStaleHelperTempFiles(
+    prefixes: [String],
+    maxAge: TimeInterval = 300,
+    directory: String = NSTemporaryDirectory()
+) {
+    let tmpDir = directory
     let fm = FileManager.default
     guard let entries = try? fm.contentsOfDirectory(atPath: tmpDir) else { return }
     let cutoff = Date().addingTimeInterval(-maxAge)

@@ -17,6 +17,7 @@ import json
 import math
 import os
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
@@ -553,10 +554,41 @@ def build_weekly_report(
     outages_by_day: dict[str, list[OutageRecord]] = {}
     for rec in outages:
         try:
-            d_iso = datetime.fromisoformat(rec.started_at).astimezone(ref_local.tzinfo).date().isoformat()
-            outages_by_day.setdefault(d_iso, []).append(rec)
+            s_local = datetime.fromisoformat(rec.started_at).astimezone(target_tz)
         except ValueError:
             continue
+        try:
+            e_local = datetime.fromisoformat(rec.ended_at).astimezone(target_tz)
+        except ValueError:
+            e_local = s_local + timedelta(seconds=max(0.0, rec.duration_s))
+        if e_local < s_local:
+            e_local = s_local
+        first_d = max(start_date, s_local.date())
+        last_d = min(ref_local.date(), e_local.date())
+        if s_local == e_local:
+            if start_date <= s_local.date() <= ref_local.date():
+                outages_by_day.setdefault(s_local.date().isoformat(), []).append(rec)
+            continue
+        s_epoch = s_local.astimezone(timezone.utc).timestamp()
+        e_epoch = e_local.astimezone(timezone.utc).timestamp()
+        cur_d = first_d
+        while cur_d <= last_d:
+            d_start = datetime.combine(cur_d, datetime.min.time(), tzinfo=target_tz)
+            d_end = min(
+                ref_local,
+                datetime.combine(cur_d + timedelta(days=1), datetime.min.time(), tzinfo=target_tz),
+            )
+            ov_s = max(s_epoch, d_start.astimezone(timezone.utc).timestamp())
+            ov_e = min(e_epoch, d_end.astimezone(timezone.utc).timestamp())
+            if ov_e > ov_s:
+                clipped = replace(
+                    rec,
+                    started_at=datetime.fromtimestamp(ov_s, tz=timezone.utc).astimezone(target_tz).isoformat(),
+                    ended_at=datetime.fromtimestamp(ov_e, tz=timezone.utc).astimezone(target_tz).isoformat(),
+                    duration_s=round(ov_e - ov_s, 3),
+                )
+                outages_by_day.setdefault(cur_d.isoformat(), []).append(clipped)
+            cur_d += timedelta(days=1)
 
     daily_buckets: list[dict[str, Any]] = []
     for offset in range(num_buckets):
@@ -580,14 +612,22 @@ def build_weekly_report(
                 "spikes": 0,
             })
             continue
-        day_end = datetime.combine(d + timedelta(days=1), datetime.min.time(), tzinfo=ref_local.tzinfo)
-        if day_end > ref_local:
-            day_end = ref_local
-        day_sum = summarize_outages(day_recs, days=1.0, now=day_end)
+        day_start = datetime.combine(d, datetime.min.time(), tzinfo=target_tz)
+        full_day_end = datetime.combine(d + timedelta(days=1), datetime.min.time(), tzinfo=target_tz)
+        full_day_s = max(
+            3600.0,
+            (full_day_end.astimezone(timezone.utc) - day_start.astimezone(timezone.utc)).total_seconds(),
+        )
+        day_end = min(ref_local, full_day_end)
+        span_s = max(
+            1.0,
+            (day_end.astimezone(timezone.utc) - day_start.astimezone(timezone.utc)).total_seconds(),
+        )
+        day_sum = summarize_outages(day_recs, days=span_s / 86400.0, now=day_end)
         d_weighted = sum(_outage_duration_weight(r) for r in day_recs)
         d_score = _compute_score(
-            window_s=86400.0,
-            monitored_window_s=86400.0,
+            window_s=full_day_s,
+            monitored_window_s=full_day_s,
             total_downtime_s=day_sum["total_downtime_s"],
             weighted_outage_pts=d_weighted,
             spike_count=d_spikes,

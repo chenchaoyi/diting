@@ -654,6 +654,8 @@ class CaptureEngine:
             new_bssid=new_bssid,
         )
         self._logger.emit_network_change(ev)
+        if self._bonjour is not None:
+            self._bonjour.reset_network()
         # Re-record currently-active BLE devices in the new location epoch so
         # continuously carried trackers trigger `follows_you` in headless
         # `stream`/`capture` sessions just like the TUI.

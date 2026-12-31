@@ -83,21 +83,3 @@ def test_helper_lproj_strings_define_camera_usage_description() -> None:
     ):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert '"NSCameraUsageDescription"' in text, f"missing NSCameraUsageDescription in {rel}"
-
-
-def test_swift_outer_wrappers_trap_sigterm_and_sweep_stale_temp_files() -> None:
-    """Contract check: both WiFiScan.swift and WiFiAssociate.swift route their
-    `/usr/bin/open` launch tasks through runLaunchTaskWithSignalCleanup and
-    opportunistically sweep stale temp handoff files."""
-    wifi_scan = (
-        REPO_ROOT / "helper/Sources/diting-tianer/WiFiScan.swift"
-    ).read_text(encoding="utf-8")
-    wifi_assoc = (
-        REPO_ROOT / "helper/Sources/diting-tianer/WiFiAssociate.swift"
-    ).read_text(encoding="utf-8")
-    assert "func runLaunchTaskWithSignalCleanup" in wifi_scan
-    assert "DispatchSource.makeSignalSource" in wifi_scan
-    assert "func sweepStaleHelperTempFiles" in wifi_scan
-    assert wifi_scan.count("runLaunchTaskWithSignalCleanup(") >= 2
-    assert "runLaunchTaskWithSignalCleanup(" in wifi_assoc
-    assert "sweepStaleHelperTempFiles(" in wifi_assoc

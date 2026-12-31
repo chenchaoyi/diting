@@ -460,6 +460,7 @@ async def _ping_one(
     try:
         proc = await asyncio.create_subprocess_exec(
             "/sbin/ping",
+            "-n",
             "-c",
             "1",
             "-i",
@@ -1295,6 +1296,38 @@ class LANInventoryPoller:
                     hostname=hostname,
                     bonjour_name=bonjour_host,
                 ))
+            # Evict any other MAC currently occupying `ip` (e.g. DHCP lease
+            # reuse within `_HOST_LEFT_TIMEOUT_S` or gateway hardware MAC
+            # failover) unless that MAC is also present in this ARP snapshot
+            # with a different IP (handled on its own iteration via DHCP rotation).
+            for other_mac, other_host in list(self._state.items()):
+                if other_mac == mac_lc or other_host.ip != ip:
+                    continue
+                other_arp = deduped_by_mac.get(other_mac)
+                if other_arp is not None and other_arp[0] != ip:
+                    continue
+                self._state.pop(other_mac, None)
+                if (
+                    not other_host.is_self
+                    and not other_host.is_gateway
+                    and not other_mac.startswith("gw:")
+                ):
+                    self._pending_transitions.append(LANHostLeftEvent(
+                        timestamp=now,
+                        mac=other_mac,
+                        ip=other_host.ip,
+                        vendor=other_host.vendor,
+                        hostname=other_host.hostname,
+                        bonjour_name=other_host.bonjour_name,
+                        is_randomised_mac=other_host.is_randomised_mac,
+                        seen_for_seconds=(
+                            other_host.last_seen - other_host.first_seen
+                        ).total_seconds(),
+                        last_reachable_ago_seconds=(
+                            (now - other_host.last_reachable_at).total_seconds()
+                            if other_host.last_reachable_at else None
+                        ),
+                    ))
             self._state[mac_lc] = host_entry
 
         # Reachable-gateway fallback: on corporate /17–/18 or VPN networks,

@@ -7,13 +7,30 @@ import { env, createExecutionContext, waitOnExecutionContext } from "cloudflare:
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.js";
 import { tokenHash } from "../src/auth.js";
+import mig0001 from "../migrations/0001_init.sql?raw";
+import mig0002 from "../migrations/0002_presence.sql?raw";
+import mig0003 from "../migrations/0003_command_media.sql?raw";
+import mig0004 from "../migrations/0004_push_devices.sql?raw";
+import mig0005 from "../migrations/0005_revoked_channels.sql?raw";
+import mig0006 from "../migrations/0006_prune_indexes.sql?raw";
 
 const CH = "chan-1";
 const TOKEN = "test-bearer-token";
 const AUTH = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
 const VALID_APNS_TOKEN = "a".repeat(64);
 
-const SCHEMA = [
+function splitSqlStatements(sqlText) {
+  const withoutLineComments = sqlText
+    .split("\n")
+    .map((line) => line.replace(/--.*$/, ""))
+    .join("\n");
+  return withoutLineComments
+    .split(";")
+    .map((stmt) => stmt.trim())
+    .filter(Boolean);
+}
+
+const DROP_TABLES = [
   "DROP TABLE IF EXISTS envelopes",
   "DROP TABLE IF EXISTS channels",
   "DROP TABLE IF EXISTS presence",
@@ -21,17 +38,20 @@ const SCHEMA = [
   "DROP TABLE IF EXISTS media",
   "DROP TABLE IF EXISTS push_devices",
   "DROP TABLE IF EXISTS revoked_channels",
-  "CREATE TABLE channels (channel TEXT PRIMARY KEY, token_hash TEXT NOT NULL, apns_token TEXT, apns_sandbox INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL)",
-  "CREATE TABLE envelopes (channel TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, expiry INTEGER NOT NULL, PRIMARY KEY (channel, seq))",
-  "CREATE TABLE presence (channel TEXT NOT NULL, puller TEXT NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY (channel, puller))",
-  "CREATE TABLE commands (channel TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, expiry INTEGER NOT NULL, PRIMARY KEY (channel, seq))",
-  "CREATE TABLE media (channel TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL, body TEXT NOT NULL, expiry INTEGER NOT NULL, PRIMARY KEY (channel, seq))",
-  "CREATE TABLE push_devices (channel TEXT NOT NULL, token TEXT NOT NULL, sandbox INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY (channel, token))",
-  "CREATE TABLE revoked_channels (channel TEXT PRIMARY KEY, revoked_at INTEGER NOT NULL)",
 ];
 
+const MIGRATION_STATEMENTS = [
+  mig0001,
+  mig0002,
+  mig0003,
+  mig0004,
+  mig0005,
+  mig0006,
+].flatMap(splitSqlStatements);
+
 beforeEach(async () => {
-  for (const stmt of SCHEMA) await env.DB.prepare(stmt).run();
+  for (const stmt of DROP_TABLES) await env.DB.prepare(stmt).run();
+  for (const stmt of MIGRATION_STATEMENTS) await env.DB.prepare(stmt).run();
 });
 
 function envelope(seq) {
@@ -986,5 +1006,230 @@ describe("Wave 11 relay hardening", () => {
     const healthz = await call("GET", "/healthz");
     expect(healthz.status).toBe(200);
     expect((await healthz.json()).ok).toBe(true);
+  });
+});
+
+describe("SQL migrations, APNs JWT lifecycle, ChannelHub WS bounds & drain atomicity", () => {
+  it("applies all 6 real SQL migrations including prune & expiry indexes", async () => {
+    const idxRows = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%'",
+    ).all();
+    const names = new Set(idxRows.results.map((r) => r.name));
+    for (const expected of [
+      "idx_env_channel_seq",
+      "idx_env_expiry",
+      "idx_presence_channel_seen",
+      "idx_cmd_channel_seq",
+      "idx_media_channel_seq",
+      "idx_push_devices_channel",
+      "idx_revoked_channels_at",
+      "idx_presence_last_seen",
+      "idx_push_devices_updated",
+      "idx_envelopes_channel_expiry",
+    ]) {
+      expect(names.has(expected)).toBe(true);
+    }
+  });
+
+  it("reuses cached ES256 APNs JWT, invalidates cache on 403, and prunes only stale 400/410 reasons", async () => {
+    const { sendPush, buildPushPayload, _resetJwtCache } = await import("../src/apns.js");
+    _resetJwtCache();
+
+    const kp = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+    let bin = "";
+    for (const b of pkcs8) bin += String.fromCharCode(b);
+    const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(bin)}\n-----END PRIVATE KEY-----`;
+    const pushEnv = {
+      ...env,
+      APNS_KEY: pem,
+      APNS_KEY_ID: "KEYID99999",
+      APNS_TEAM_ID: "TEAM999999",
+      APNS_BUNDLE_ID: "dev.ccy.diting.ditingMobile",
+    };
+
+    const signSpy = vi.spyOn(crypto.subtle, "sign");
+    let nextStatus = 200;
+    let nextReason = "";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith("b".repeat(64))) {
+        return new Response(JSON.stringify({ reason: "BadDeviceToken" }), { status: 400 });
+      }
+      if (u.endsWith("c".repeat(64))) {
+        return new Response(JSON.stringify({ reason: "BadCollapseId" }), { status: 400 });
+      }
+      if (u.endsWith("d".repeat(64))) {
+        return new Response("upstream error", { status: 500 });
+      }
+      return new Response(
+        nextReason ? JSON.stringify({ reason: nextReason }) : null,
+        { status: nextStatus },
+      );
+    });
+
+    try {
+      const p = buildPushPayload(CH, "insight", "test");
+      const r1 = await sendPush(pushEnv, VALID_APNS_TOKEN, true, p);
+      const r2 = await sendPush(pushEnv, VALID_APNS_TOKEN, true, p);
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect(signSpy).toHaveBeenCalledTimes(1); // second call reused cached ES256 JWT
+
+      // HTTP 403 ExpiredProviderToken must invalidate _cachedJwt without marking device token stale
+      nextStatus = 403;
+      nextReason = "ExpiredProviderToken";
+      const r403 = await sendPush(pushEnv, VALID_APNS_TOKEN, true, p);
+      expect(r403.status).toBe(403);
+      expect(r403.stale).toBe(false);
+
+      nextStatus = 200;
+      nextReason = "";
+      const rAfter403 = await sendPush(pushEnv, VALID_APNS_TOKEN, true, p);
+      expect(rAfter403.status).toBe(200);
+      expect(signSpy).toHaveBeenCalledTimes(2); // re-signed fresh JWT after 403 invalidation
+
+      // Register 3 tokens: 'b'*64 (400 BadDeviceToken -> pruned), 'c'*64 (400 BadCollapseId -> kept), 'd'*64 (500 -> kept)
+      for (const tok of ["b".repeat(64), "c".repeat(64), "d".repeat(64)]) {
+        const regCtx = createExecutionContext();
+        const regRes = await worker.fetch(
+          new Request(`https://relay.test/v1/channel/${CH}/apns`, {
+            method: "POST",
+            headers: AUTH,
+            body: JSON.stringify({ token: tok, sandbox: true }),
+          }),
+          pushEnv,
+          regCtx,
+        );
+        await waitOnExecutionContext(regCtx);
+        expect(regRes.status).toBe(200);
+      }
+
+      const postCtx = createExecutionContext();
+      const postRes = await worker.fetch(
+        new Request(`https://relay.test/v1/channel/${CH}`, {
+          method: "POST",
+          headers: AUTH,
+          body: JSON.stringify({
+            ...envelope(1),
+            push: { body: "Gateway check", category: "insight" },
+          }),
+        }),
+        pushEnv,
+        postCtx,
+      );
+      await waitOnExecutionContext(postCtx);
+      expect(postRes.status).toBe(200);
+
+      const remaining = await env.DB.prepare(
+        "SELECT token FROM push_devices WHERE channel=? ORDER BY token ASC",
+      )
+        .bind(CH)
+        .all();
+      expect(remaining.results.map((r) => r.token)).toEqual([
+        "c".repeat(64),
+        "d".repeat(64),
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+      signSpy.mockRestore();
+      _resetJwtCache();
+    }
+  });
+
+  it("enforces ChannelHub WS cross-channel spoofing rejection, 64/512 KiB size caps, and safe close codes", async () => {
+    await store(1);
+    const deskRes = await call("GET", `/v1/channel/${CH}/ws?role=desktop`, {
+      headers: { authorization: `Bearer ${TOKEN}`, upgrade: "websocket" },
+    });
+    const mobRes = await call("GET", `/v1/channel/${CH}/ws?role=mobile`, {
+      headers: { authorization: `Bearer ${TOKEN}`, upgrade: "websocket" },
+    });
+    expect(deskRes.status).toBe(101);
+    expect(mobRes.status).toBe(101);
+
+    const deskWs = deskRes.webSocket;
+    const mobWs = mobRes.webSocket;
+    deskWs.accept();
+    mobWs.accept();
+
+    const deskInbox = [];
+    const mobInbox = [];
+    deskWs.addEventListener("message", (ev) => deskInbox.push(JSON.parse(ev.data)));
+    mobWs.addEventListener("message", (ev) => mobInbox.push(JSON.parse(ev.data)));
+
+    // 1. Ping -> Pong
+    mobWs.send(JSON.stringify({ type: "ping" }));
+    await new Promise((r) => setTimeout(r, 25));
+    expect(mobInbox.some((m) => m.type === "pong")).toBe(true);
+
+    // 2. Cross-channel spoofing (`ch: "other-chan"`) must be dropped silently
+    mobWs.send(
+      JSON.stringify({
+        kind: "command",
+        envelope: { ...envelope(2), ch: "other-chan" },
+      }),
+    );
+    // 3. Oversized command (> 64 KiB + 2 KiB) must be dropped silently
+    mobWs.send(
+      JSON.stringify({
+        kind: "command",
+        envelope: { ...envelope(3), ct: "x".repeat(70 * 1024) },
+      }),
+    );
+    // 4. Valid command (<= 64 KiB) is relayed to desktop
+    mobWs.send(
+      JSON.stringify({
+        kind: "command",
+        envelope: { ...envelope(4), ct: "dmFsaWRfY21k" },
+      }),
+    );
+
+    // 5. Oversized media (> 512 KiB + 2 KiB) is dropped, valid 100 KiB media is relayed to mobile
+    deskWs.send(
+      JSON.stringify({
+        kind: "media",
+        envelope: { ...envelope(5), ct: "m".repeat(520 * 1024) },
+      }),
+    );
+    deskWs.send(
+      JSON.stringify({
+        kind: "media",
+        envelope: { ...envelope(6), ct: "m".repeat(100 * 1024) },
+      }),
+    );
+
+    await new Promise((r) => setTimeout(r, 40));
+    expect(deskInbox.filter((m) => m.kind === "command").map((m) => m.envelope.seq)).toEqual([4]);
+    expect(mobInbox.filter((m) => m.kind === "media").map((m) => m.envelope.seq)).toEqual([6]);
+
+    deskWs.close(1000, "done");
+    mobWs.close(4001, "custom close");
+  });
+
+  it("drains commands without leaving duplicate or orphaned rows under concurrent GETs", async () => {
+    for (const seq of [1, 2, 3]) {
+      const r = await postCommand(seq);
+      expect(r.status).toBe(200);
+    }
+
+    const [resA, resB] = await Promise.all([drainCommand(), drainCommand()]);
+    expect(resA.status).toBe(200);
+    expect(resB.status).toBe(200);
+    const bodyA = await resA.json();
+    const bodyB = await resB.json();
+    const combinedSeqs = [
+      ...bodyA.envelopes.map((e) => e.seq),
+      ...bodyB.envelopes.map((e) => e.seq),
+    ];
+    expect(new Set(combinedSeqs)).toEqual(new Set([1, 2, 3]));
+    expect(combinedSeqs).toHaveLength(3);
+
+    const after = await (await drainCommand()).json();
+    expect(after.envelopes).toEqual([]);
   });
 });

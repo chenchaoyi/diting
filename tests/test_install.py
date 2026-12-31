@@ -19,6 +19,7 @@ not a Python re-implementation.
 from __future__ import annotations
 
 import subprocess
+import tempfile
 from pathlib import Path
 
 
@@ -33,25 +34,26 @@ def _run(env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess
     SHELL, PATH. Tests override individual entries to exercise
     branches.
     """
-    base_env = {
-        "DITING_INSTALL_TESTONLY": "1",
-        "HOME": "/tmp/diting-install-test-home",
-        "PATH": "/usr/bin:/bin",
-        "SHELL": "/bin/zsh",
-    }
-    if env_extra:
-        base_env.update(env_extra)
-    return subprocess.run(
-        ["bash", str(INSTALL_SCRIPT)],
-        capture_output=True, text=True, env=base_env, check=False,
-    )
+    with tempfile.TemporaryDirectory(prefix="diting-install-home-") as temp_home:
+        base_env = {
+            "DITING_INSTALL_TESTONLY": "1",
+            "HOME": temp_home,
+            "PATH": "/usr/bin:/bin",
+            "SHELL": "/bin/zsh",
+        }
+        if env_extra:
+            base_env.update(env_extra)
+        return subprocess.run(
+            ["bash", str(INSTALL_SCRIPT)],
+            capture_output=True, text=True, env=base_env, check=False,
+        )
 
 
-def test_install_script_refuses_linux():
+def test_install_script_refuses_linux(tmp_path: Path):
     """Script must exit non-zero and name macOS specifically when
     run on a Linux-like uname. We can't actually re-uname the host;
     we shim by injecting a PATH that puts a fake `uname` first."""
-    fake_uname_dir = REPO_ROOT / "build" / "fake-uname-linux"
+    fake_uname_dir = tmp_path / "fake-uname-linux"
     fake_uname_dir.mkdir(parents=True, exist_ok=True)
     fake = fake_uname_dir / "uname"
     fake.write_text("#!/bin/sh\nif [ \"$1\" = \"-s\" ]; then echo Linux; else echo x86_64; fi\n")
@@ -61,11 +63,11 @@ def test_install_script_refuses_linux():
     assert "macOS-only" in proc.stderr
 
 
-def test_install_script_refuses_unknown_uname():
+def test_install_script_refuses_unknown_uname(tmp_path: Path):
     """Some unknown machine arch (or a misconfigured uname) → exit
     non-zero with an arch-specific error rather than partially
     installing for an unsupported arch."""
-    fake_uname_dir = REPO_ROOT / "build" / "fake-uname-weird"
+    fake_uname_dir = tmp_path / "fake-uname-weird"
     fake_uname_dir.mkdir(parents=True, exist_ok=True)
     fake = fake_uname_dir / "uname"
     fake.write_text("#!/bin/sh\nif [ \"$1\" = \"-s\" ]; then echo Darwin; else echo sparc64; fi\n")
@@ -193,12 +195,12 @@ def test_install_script_emits_fish_path_hint():
     assert "fish_add_path $HOME/.local/bin" in proc.stdout
 
 
-def test_install_script_silent_when_already_on_path():
+def test_install_script_silent_when_already_on_path(tmp_path: Path):
     """When ~/.local/bin is already on PATH, the script congratulates
     the user instead of printing a hint."""
     proc = _run({
-        "HOME": "/tmp/diting-install-test-home",
-        "PATH": "/tmp/diting-install-test-home/.local/bin:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "PATH": f"{tmp_path}/.local/bin:/usr/bin:/bin",
         "SHELL": "/bin/zsh",
         "DITING_VERSION": "v0.10.0",
     })
@@ -243,28 +245,29 @@ def _run_via_pty(env_extra: dict[str, str] | None = None) -> tuple[int, str]:
     """
     if not shutil.which("script"):
         pytest.skip("script(1) not available; needed for PTY tier tests")
-    base_env = {
-        "DITING_INSTALL_TESTONLY": "1",
-        "HOME": "/tmp/diting-install-test-home",
-        "PATH": "/usr/bin:/bin",
-        "SHELL": "/bin/zsh",
-        # Default to UTF-8 + xterm so TIER FULL fires unless a test
-        # overrides NO_COLOR / LC_ALL / TERM.
-        "LANG": "en_US.UTF-8",
-        "TERM": "xterm-256color",
-    }
-    if env_extra:
-        base_env.update(env_extra)
-    # `script -q -t 0` (BSD) flushes immediately; on macOS the syntax
-    # is `script -q <outfile> <command...>` — `/dev/null` discards
-    # script's own log file. The command after that runs inside the
-    # PTY that `script` allocates.
-    proc = subprocess.run(
-        ["script", "-q", "/dev/null", "bash", str(INSTALL_SCRIPT)],
-        capture_output=True, text=True, env=base_env, check=False,
-        timeout=15,
-    )
-    return proc.returncode, proc.stdout
+    with tempfile.TemporaryDirectory(prefix="diting-install-pty-") as temp_home:
+        base_env = {
+            "DITING_INSTALL_TESTONLY": "1",
+            "HOME": temp_home,
+            "PATH": "/usr/bin:/bin",
+            "SHELL": "/bin/zsh",
+            # Default to UTF-8 + xterm so TIER FULL fires unless a test
+            # overrides NO_COLOR / LC_ALL / TERM.
+            "LANG": "en_US.UTF-8",
+            "TERM": "xterm-256color",
+        }
+        if env_extra:
+            base_env.update(env_extra)
+        # `script -q -t 0` (BSD) flushes immediately; on macOS the syntax
+        # is `script -q <outfile> <command...>` — `/dev/null` discards
+        # script's own log file. The command after that runs inside the
+        # PTY that `script` allocates.
+        proc = subprocess.run(
+            ["script", "-q", "/dev/null", "bash", str(INSTALL_SCRIPT)],
+            capture_output=True, text=True, env=base_env, check=False,
+            timeout=15,
+        )
+        return proc.returncode, proc.stdout
 
 
 def test_tier_log_byte_identical_under_non_tty():

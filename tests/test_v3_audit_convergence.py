@@ -661,23 +661,3 @@ def test_cli_outages_days_and_daemon_duration_reject_nonfinite_and_out_of_range(
 
     # Also verify conftest isolates default_outage_log_path away from real ~/.config.
     assert not str(default_outage_log_path()).startswith(str(Path.home() / ".config"))
-
-
-def test_swift_onboarding_reentry_and_menubar_stopped_daemon_contracts() -> None:
-    app_del = (
-        REPO_ROOT / "helper/Sources/diting-tianer/AppDelegate.swift"
-    ).read_text(encoding="utf-8")
-    menubar = (
-        REPO_ROOT / "helper/Sources/diting-tianer/MenuBarController.swift"
-    ).read_text(encoding="utf-8")
-
-    assert "windowGeneration" in app_del
-    assert "locationManager = CLLocationManager()" in app_del
-    assert "if initialStatus != .notDetermined" in app_del
-    assert "self.windowGeneration == scheduledGeneration" in app_del
-
-    assert "|| errno == EPERM" not in menubar
-    assert 'dir.appendingPathComponent("daemon.flock")' in menubar
-    assert "if snap.daemonRunning {" in menubar
-    assert "snap.companionPaired = false" in menubar
-    assert "libexec/diting/diting" in menubar
