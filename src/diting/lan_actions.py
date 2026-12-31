@@ -247,6 +247,7 @@ async def quick_ping(
     wait_ms = max(200, min(5000, int(timeout_ms)))
     proc = await asyncio.create_subprocess_exec(
         "/sbin/ping",
+        "-n",
         "-c",
         str(total),
         "-W",

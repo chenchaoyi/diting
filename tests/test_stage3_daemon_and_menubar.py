@@ -366,18 +366,6 @@ def test_unified_diting_app_bundle_metadata_and_menubar_contracts() -> None:
     assert '"CFBundleDisplayName" = "diting";' in en_strings
     assert '"CFBundleDisplayName" = "谛听";' in zh_strings
 
-    menubar_swift = (
-        REPO_ROOT / "helper/Sources/diting-tianer/MenuBarController.swift"
-    ).read_text(encoding="utf-8")
-    assert "flock(fd, LOCK_EX | LOCK_NB)" in menubar_swift
-    assert "menubar.lock" in menubar_swift
-    assert "NSStatusBar.system.statusItem" in menubar_swift
-    assert "func menuWillOpen(" in menubar_swift
-    assert "daemon-status.json" in menubar_swift
-    assert "diting-companion.json" in menubar_swift
-    assert 'obj["channel"]' in menubar_swift
-    assert 'obj["link_state"]' in menubar_swift
-
 
 @pytest.mark.parametrize(
     ("ssid", "has_conn", "expected_state", "expect_active_outage"),

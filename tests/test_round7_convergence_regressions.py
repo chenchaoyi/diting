@@ -6,8 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import re
-from pathlib import Path
 from types import SimpleNamespace
 
 from diting import _helper, gateway_audit, lan, lan_probes
@@ -73,21 +71,26 @@ def test_diting_app_apply_companion_sink_exists_and_detaches_on_revocation():
     assert stub.sub_title == "detached"
 
 
-def test_wifi_associate_swift_outer_exit_codes_match_python_contract():
-    swift_path = (
-        Path(__file__).resolve().parents[1]
-        / "helper"
-        / "Sources"
-        / "diting-tianer"
-        / "WiFiAssociate.swift"
-    )
-    src = swift_path.read_text(encoding="utf-8")
-    # Extract the outer switch mapping `case "<code>":\n exit(<n>)`.
-    pairs = dict(
-        re.findall(r'case\s+"([a-z_]+)":\s*\n\s*exit\((\d+)\)', src)
-    )
-    expected = {code: str(rc) for rc, code in _helper._ASSOCIATE_EXIT_TO_CODE.items()}
-    assert pairs == expected
+def test_wifi_associate_swift_outer_exit_codes_match_python_contract(monkeypatch):
+    """`_helper._ASSOCIATE_EXIT_TO_CODE` maps exit codes 5/6/7/8 deterministically
+    when inner JSON is unreadable, matching `associateExitCode(forJSONCode:)`
+    verified in compiled `HelperCoreTests.swift`."""
+    assert _helper._ASSOCIATE_EXIT_TO_CODE == {
+        5: "enterprise_unsupported",
+        6: "cancelled",
+        7: "auth_failed",
+        8: "ssid_not_found",
+    }
+    for exit_code, expected_code in _helper._ASSOCIATE_EXIT_TO_CODE.items():
+        class _Proc:
+            returncode = exit_code
+            stdout = b""
+            stderr = b"launch failed"
+
+        monkeypatch.setattr(_helper.subprocess, "run", lambda *a, **kw: _Proc())
+        res = _helper.associate("/fake/diting-app", "TestSSID")
+        assert res.ok is False
+        assert res.error_code == expected_code
 
 
 def test_lan_poller_calls_probe_ssdp_with_valid_listen_s_kwarg(monkeypatch):

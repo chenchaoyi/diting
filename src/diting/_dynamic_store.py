@@ -125,10 +125,13 @@ def read_current_identity(interface_name: str) -> CachedAssociation:
     ds = _get_store()
     if ds is None:
         return empty
-    val = SCDynamicStoreCopyValue(
-        ds, f"State:/Network/Interface/{interface_name}/AirPort"
-    )
-    if val is None:
+    try:
+        val = SCDynamicStoreCopyValue(
+            ds, f"State:/Network/Interface/{interface_name}/AirPort"
+        )
+    except Exception:
+        return empty
+    if val is None or not hasattr(val, "get"):
         return empty
 
     # Top-level CHANNEL is reliable; SSID and BSSID at the top level are
@@ -137,7 +140,7 @@ def read_current_identity(interface_name: str) -> CachedAssociation:
     top_channel = val.get("CHANNEL")
     channel = (
         top_channel
-        if isinstance(top_channel, int) and top_channel > 0
+        if type(top_channel) is int and top_channel > 0
         else None
     )
 
@@ -152,14 +155,20 @@ def read_current_identity(interface_name: str) -> CachedAssociation:
             root = None
         if root is not None:
             age_ms = root.get("AGE")
-            stale = isinstance(age_ms, (int, float)) and age_ms > _MAX_AGE_MS
+            stale = (
+                isinstance(age_ms, (int, float))
+                and not isinstance(age_ms, bool)
+                and age_ms > _MAX_AGE_MS
+            )
             if not stale:
                 raw_b = root.get("BSSID")
-                if isinstance(raw_b, str) and raw_b != _REDACTED_BSSID:
-                    # macOS writes these octets un-padded ("…:3c:b");
-                    # normalize so the current connection matches its
-                    # zero-padded scan row downstream.
-                    bssid = normalize_bssid(raw_b)
+                if isinstance(raw_b, str):
+                    # macOS writes these octets un-padded ("…:3c:b" or
+                    # redacted "2:0:0:0:0:0"); normalize FIRST so unpadded
+                    # redacted placeholders never slip past `_REDACTED_BSSID`.
+                    norm_b = normalize_bssid(raw_b)
+                    if norm_b is not None and norm_b != _REDACTED_BSSID:
+                        bssid = norm_b
                 raw_s = root.get("SSID_STR")
                 if isinstance(raw_s, str) and raw_s:
                     ssid = sanitize_text(raw_s) or None
@@ -168,7 +177,7 @@ def read_current_identity(interface_name: str) -> CachedAssociation:
                 # than None.
                 if channel is None:
                     raw_c = root.get("CHANNEL")
-                    if isinstance(raw_c, int) and raw_c > 0:
+                    if type(raw_c) is int and raw_c > 0:
                         channel = raw_c
 
     return CachedAssociation(bssid=bssid, ssid=ssid, channel=channel)
@@ -176,7 +185,9 @@ def read_current_identity(interface_name: str) -> CachedAssociation:
 
 def _resolve(objs, ref):
     if isinstance(ref, plistlib.UID):
-        return objs[ref.data]
+        if isinstance(objs, (list, tuple)) and 0 <= ref.data < len(objs):
+            return objs[ref.data]
+        return None
     return ref
 
 
@@ -185,6 +196,10 @@ def _resolve_ns_dict(objs, ref):
     d = _resolve(objs, ref)
     if not isinstance(d, dict) or "NS.keys" not in d or "NS.objects" not in d:
         return None
-    keys = [_resolve(objs, k) for k in d["NS.keys"]]
-    vals = [_resolve(objs, v) for v in d["NS.objects"]]
-    return dict(zip(keys, vals))
+    raw_keys = d["NS.keys"]
+    raw_objs = d["NS.objects"]
+    if not isinstance(raw_keys, (list, tuple)) or not isinstance(raw_objs, (list, tuple)):
+        return None
+    keys = [_resolve(objs, k) for k in raw_keys]
+    vals = [_resolve(objs, v) for v in raw_objs]
+    return {k: v for k, v in zip(keys, vals) if k is not None}

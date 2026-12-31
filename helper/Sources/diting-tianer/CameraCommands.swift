@@ -20,7 +20,7 @@ private func configureBestCameraPreset(
     }
 }
 
-private func applyRequestedDownscale(
+func applyRequestedDownscale(
     _ image: CGImage,
     wantW: Int?,
     wantH: Int?

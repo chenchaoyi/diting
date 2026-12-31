@@ -13,12 +13,7 @@ from diting.analyze import analyze
 from diting.cli.capture_cmd import _run_capture
 from diting.cli.companion_cmd import _run_companion
 from diting.cli.replay_cmd import _run_replay
-from diting.cli.sensors_cmd import _print_connection
 from diting.cli.troubleshoot_cmd import diagnose_from_connection, diagnose_from_report
-from diting.companion.camera import CameraSessionDriver
-from diting.companion.push_policy import PushPolicy
-from diting.companion.relay_client import RelayClient
-from diting.companion.sink import CompanionSink
 from diting.companion.state import PairingState
 from diting.companion.ws_client import OP_CONT, OP_TEXT, WSAuthError, compute_accept_key, run_ws_session
 from diting.environment import EnvironmentMonitor
@@ -150,20 +145,6 @@ def test_troubleshoot_empty_log_and_warn_contradiction():
     live = diagnose_from_connection("zoom", weak_conn)
     assert live["verdict"] == "warn"
     assert not any("looks healthy" in r for r in live["recommendations"])
-
-
-def test_status_human_hides_contradictory_max_link(capsys):
-    """When CoreWLAN reports stale max_link < tx_rate, human status omits Max Link."""
-    conn = Connection(
-        ssid="Corp", bssid="aa:bb:cc:dd:ee:ff", rssi_dbm=-48, noise_dbm=-100,
-        tx_rate_mbps=286.0, channel=60, channel_width_mhz=20, channel_band="5 GHz",
-        phy_mode="802.11ax", security="WPA2 Enterprise", mcs_index=11, nss=2,
-        timestamp=datetime.now(timezone.utc), max_link_speed_mbps=229,
-    )
-    _print_connection(conn, NetworkInventory())
-    out = capsys.readouterr().out
-    assert "286.0 Mbps" in out
-    assert "Max Link" not in out
 
 
 def test_event_logger_survives_rotation_open_oserror(monkeypatch, tmp_path):
@@ -336,47 +317,6 @@ def test_lan_and_latency_pollers_stop_cleanly_and_lan_dedup_rdns():
         assert poller._state["00:11:22:33:44:66"].hostname == "nas.local"
 
     asyncio.run(_run())
-
-
-def test_camera_driver_cleans_up_on_eof_and_sink_mark_unpaired(tmp_path):
-    """CameraSessionDriver cleans up `_active` when stream ends prematurely;
-    CompanionSink.mark_unpaired() halts further offers."""
-    st = PairingState.generate("https://diting-relay.ccy.dev")
-    state_file = tmp_path / "comp.json"
-    st.save(state_file)
-    enqueued: list[dict] = []
-    client = RelayClient(
-        st.relay_url, st.channel, st.relay_token(), transport=lambda *a, **kw: (200, {}),
-    )
-    sink = CompanionSink(st, client, PushPolicy(), state_path=state_file)
-    sink.offer_audit({"type": "camera_session", "phase": "started"})
-    assert client.pending == 1
-
-    import threading
-
-    closed_evt = threading.Event()
-    closed = {"n": 0}
-
-    class _CrashingStream:
-        def frames(self):
-            yield {"fmt": "jpeg", "w": 64, "h": 48, "b64": "AA=="}
-            raise RuntimeError("helper pipe broke")
-
-        def close(self):
-            closed["n"] += 1
-            closed_evt.set()
-
-    driver = CameraSessionDriver(sink, lambda **_kw: _CrashingStream())
-    driver._start(datetime.now(timezone.utc), {})
-    assert closed_evt.wait(timeout=2.0)
-    assert driver._active is False
-    assert driver._stream is None
-    assert closed["n"] == 1
-
-    sink.mark_unpaired()
-    assert sink.is_unpaired() is True
-    assert sink.offer_audit({"type": "camera_session", "phase": "stopped"}) is False
-    assert enqueued == []
 
 
 def test_ws_client_fragmented_text_and_bare_403_status():

@@ -149,3 +149,12 @@ When `LatencyPoller` uses macOS `/sbin/ping`, it SHALL pass `["-n", "-c", "1", "
 #### Scenario: Mac lid-close sleep and wake re-association
 - **WHEN** an active probe loop resumes with `dt_wall = 3600s` and `dt_mono = 0.2s` followed by `8s` of post-wake Wi-Fi re-association drops
 - **THEN** pre-sleep in-flight streaks are discarded and zero outage downtime is billed for the sleep or `12s` wake grace window
+
+### Requirement: Multi-Day Outage Retention and Cross-Midnight Daily Bucketing
+
+`OutageStore.read_recent()` SHALL retain any outage whose `ended_at` falls on or after the rolling window cutoff, and `build_weekly_report()` SHALL attribute downtime from cross-midnight outages across every calendar day overlapped by the outage interval.
+
+#### Scenario: Overnight outage splits downtime across both calendar days
+
+- **WHEN** an outage starts at `23:30` local time on Day 1 and recovers at `02:30` local time on Day 2
+- **THEN** Day 1's daily bucket records `1800s` of downtime and Day 2's daily bucket records `9000s` of downtime rather than `0s`

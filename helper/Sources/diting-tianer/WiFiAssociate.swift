@@ -60,6 +60,21 @@ private enum AssociateEnv {
     static let outFile   = "DITING_ASSOC_OUT"
 }
 
+func associateExitCode(forJSONCode code: String?) -> Int32 {
+    switch code ?? "unknown" {
+    case "enterprise_unsupported":
+        return 5
+    case "cancelled":
+        return 6
+    case "auth_failed":
+        return 7
+    case "ssid_not_found":
+        return 8
+    default:
+        return 2
+    }
+}
+
 func runAssociateAndExit(args: [String]) -> Never {
     if ProcessInfo.processInfo.environment[AssociateEnv.viaLaunch] == "1" {
         runAssociateInner()
@@ -196,19 +211,7 @@ private func runAssociateOuter(args: [String]) -> Never {
             if (obj["ok"] as? Bool) == true {
                 exit(0)
             }
-            let code = (obj["code"] as? String) ?? "unknown"
-            switch code {
-            case "enterprise_unsupported":
-                exit(5)
-            case "cancelled":
-                exit(6)
-            case "auth_failed":
-                exit(7)
-            case "ssid_not_found":
-                exit(8)
-            default:
-                exit(2)
-            }
+            exit(associateExitCode(forJSONCode: obj["code"] as? String))
         }
         exit(task.terminationStatus != 0 ? task.terminationStatus : 2)
     } else {

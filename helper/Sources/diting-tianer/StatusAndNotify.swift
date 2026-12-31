@@ -225,7 +225,7 @@ func runNotifyAndExit(args: [String]) -> Never {
 
 /// Parse `--title T --body B` out of an arg list. Used by the outer
 /// half to thread the values through env vars to the inner half.
-private func parseNotifyArgs(_ args: [String]) -> (title: String, body: String) {
+func parseNotifyArgs(_ args: [String]) -> (title: String, body: String) {
     var title = ""
     var body = ""
     var i = 0

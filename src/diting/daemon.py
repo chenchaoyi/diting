@@ -497,15 +497,24 @@ def start_daemon(
         existing_scene: str | None = scene
         try:
             plist_doc = plistlib.loads(plist_path.read_bytes())
+            if plist_doc.get("ProcessType") != "Standard":
+                needs_plist_refresh = True
+            if plist_doc.get("AssociatedBundleIdentifiers") != ["dev.ccy.diting.desktop"]:
+                needs_plist_refresh = True
             prog_args = plist_doc.get("ProgramArguments")
             if isinstance(prog_args, list) and prog_args:
                 prog0 = str(prog_args[0])
                 if not Path(prog0).is_file() or "/Caskroom/diting/" in prog0:
                     needs_plist_refresh = True
-                if existing_scene is None and "--scene" in prog_args:
+                plist_scene: str | None = None
+                if "--scene" in prog_args:
                     idx = prog_args.index("--scene")
                     if idx + 1 < len(prog_args):
-                        existing_scene = str(prog_args[idx + 1])
+                        plist_scene = str(prog_args[idx + 1])
+                if existing_scene is None:
+                    existing_scene = plist_scene
+                elif existing_scene != plist_scene:
+                    needs_plist_refresh = True
             else:
                 needs_plist_refresh = True
         except Exception:

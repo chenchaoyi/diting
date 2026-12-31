@@ -151,7 +151,7 @@ class OutageStore:
         days: float = 7.0,
         now: datetime | None = None,
     ) -> list[OutageRecord]:
-        """Return outages whose start falls within the last ``days`` days (newest first)."""
+        """Return outages overlapping the last ``days`` days (newest first)."""
         ref = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         cutoff = ref - timedelta(days=max(0.0, float(days)))
         with self._lock:
@@ -162,7 +162,11 @@ class OutageStore:
                 started = datetime.fromisoformat(r.started_at).astimezone(timezone.utc)
             except ValueError:
                 continue
-            if started >= cutoff:
+            try:
+                ended = datetime.fromisoformat(r.ended_at).astimezone(timezone.utc)
+            except ValueError:
+                ended = started
+            if max(started, ended) >= cutoff:
                 out.append(r)
         out.reverse()
         return out

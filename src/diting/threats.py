@@ -59,12 +59,14 @@ def _security_rank(security: object) -> int | None:
     if not isinstance(security, str):
         return None
     s = security.lower()
-    if "wpa3" in s:
+    if "wpa3" in s or "owe" in s:
         return 4
     if "wpa2" in s:
         return 3
     if "wpa" in s:
         return 2
+    if "enterprise" in s or "personal" in s:
+        return 3
     if "wep" in s:
         return 1
     if "none" in s or "open" in s or s.strip() == "":
