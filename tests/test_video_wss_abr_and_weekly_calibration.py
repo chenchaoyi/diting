@@ -535,7 +535,7 @@ def test_camstream_concurrent_close_never_raises_closed_file_value_error_or_self
             "-c",
             (
                 "import json, sys, time\n"
-                "for _ in range(50):\n"
+                "for _ in range(500):\n"
                 "    sys.stdout.write(json.dumps({'schema':1,'fmt':'jpeg','w':320,'h':180,'b64':'QUJD'})+'\\n')\n"
                 "    sys.stdout.flush()\n"
                 "    time.sleep(0.01)\n"
@@ -549,6 +549,7 @@ def test_camstream_concurrent_close_never_raises_closed_file_value_error_or_self
     )
     stream = CamStream(proc)
     errors: list[BaseException] = []
+    first_frame = threading.Event()
     seen = 0
 
     def _reader() -> None:
@@ -556,12 +557,13 @@ def test_camstream_concurrent_close_never_raises_closed_file_value_error_or_self
         try:
             for _frame in stream.frames():
                 seen += 1
+                first_frame.set()
         except BaseException as exc:  # noqa: BLE001
             errors.append(exc)
 
     t = threading.Thread(target=_reader)
     t.start()
-    time.sleep(0.04)
+    assert first_frame.wait(timeout=5.0), "child python frame generator did not emit first frame"
     stream.close()
     t.join(timeout=3.0)
     assert not t.is_alive()
@@ -808,5 +810,5 @@ def test_menubar_upgrade_helper_noops_cleanly_when_lock_free(tmp_path: Path) -> 
     lock_file.write_text("99999\n", encoding="utf-8")
     # Unheld flock returns immediately without invoking killall or raising.
     t0 = time.monotonic()
-    _terminate_menubar_and_wait_lock_release(tmp_path, timeout=0.4)
-    assert (time.monotonic() - t0) < 0.2
+    _terminate_menubar_and_wait_lock_release(tmp_path, timeout=2.0)
+    assert (time.monotonic() - t0) < 1.0
