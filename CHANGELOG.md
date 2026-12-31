@@ -11,6 +11,25 @@ behaviours between releases.
 
 ## [Unreleased]
 
+## [3.2.1] — 2026-12-31
+
+Patch release. **Full-duplex WebSocket remote-camera streaming with non-blocking command fast-path & closed-loop ABR, HTTP/1.1 Keep-Alive & priority relay lanes, calibrated 7-day health convexity & CoPP filtering, self/gateway/bonded-BLE auto-trust & rotating-beacon exclusion, and bidirectional test architecture governance.**
+
+### Added
+
+- **Full-duplex WebSocket camera data plane, 1-slot latest-frame mailbox, and closed-loop ABR.** `WsSessionBridge` (`ws_client.py`, `sink.py`, `runtime.py`) ingests sealed `{kind: "command"}` frames directly in memory (decoupled from periodic HTTP `/command` fallback polling so cross-border HTTP stalls never delay `camera.start`), deduplicates dual-sent `cmd_id`s across all v3/v4 controls, and streams `{kind: "media"}` frames directly over the open WebSocket with TLS drain backpressure, `0.20s` compact first-frame warmup (`<= 640x360`), self-healing `camera.keepalive` (`args`), and automatic `480x270 @ q=0.38` ABR downshift when consecutive uploads exceed `1.1s`.
+- **Bidirectional `TESTING.md` AST traceability & core behavioral suites.** Upgrades `scripts/check_test_architecture.py` to enforce bidirectional file and `::test_*` AST synchronization across EN/ZH `TESTING.md`, adds compiled Swift `HelperCoreTests.swift`, real D1 migration & `ChannelHub` size/spoofing tests in `relay.test.js`, and 5 new Python core/regression suites.
+
+### Changed
+
+- **Persistent HTTP/1.1 Keep-Alive relay pool, priority control lane, and anonymous BLE churn suppression.** `RelayClient` reuses open TLS sockets across requests via `_KeepAlivePool` (with 1-retry reconnect on idle EOF) and drains a high-priority `command_ack` lane ahead of a bounded 256-slot discovery queue; `PushPolicy` suppresses anonymous low-salience rotating BLE sightings from cloud relay forwarding.
+- **7-day health daily convexity, router CoPP tolerance, and device familiarity hygiene.** `OutageTracker` widens `WAN_HEALTHY_WINDOW_S` to `8.0s` and tolerates single-ping WAN jitter; `weekly_report.py` splits cross-midnight outages across DST-safe daily buckets, filters isolated `< 30s` router `loss_burst` CoPP blips, enforces duration-weighted daily convexity (`score >= min(daily_scores)`), and strips `vn:`/`sd:` prefixes, self-hostnames, and rotating hex keys from `top_unconfirmed`.
+
+### Fixed
+
+- **Self/gateway/bonded-BLE auto-trust & rotating BLE key explosion.** Defaults `is_self`, `is_gateway`, and connected macOS Bluetooth peripherals to `"confirmed"` trust (unless explicitly marked `"suspicious"`), and excludes rotating Microsoft CDP (`0x0006`), Samsung Continuity (`0x0075`), and all-zero payloads from minting unique `ble:<hex>` familiarity keys.
+- **Safe `CamStream.close()`, Menu Bar `menubar.lock` upgrade release, and CoreWLAN/LAN edge cases.** Prevents `ValueError: I/O operation on closed file` and caller-pgid `os.killpg` in `CamStream.close()`, terminates and waits on verified `menubar.lock` holders across `diting update` and `install.sh`, resets `BonjourPoller` on network roam, evicts displaced ARP MACs on DHCP IP reuse, maps CoreWLAN `"Enterprise"`/`"Personal"`/`"OWE"` security ranks, and auto-refreshes legacy `ProcessType=Background` LaunchAgent plists.
+
 ## [3.2.0] — 2026-12-31
 
 Minor release. **Calibrated 7-day stability scoring & familiarity report pipeline, `< 50 ms` pre-import daemon lock & LaunchAgent self-healing, deadlock-free Menu Bar CLI runner & cancelable Checkup, high-precision camera discovery, and guaranteed shutdown telemetry delivery.**

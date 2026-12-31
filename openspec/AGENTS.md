@@ -5,7 +5,7 @@ file under `openspec/`.
 
 ## Tooling
 
-- CLI: `openspec` (npm-installed `@fission-ai/openspec`, currently 1.2.0).
+- CLI: `openspec` (pinned `@fission-ai/openspec@2.2.0` via `scripts/openspec_check.py`).
   Validate, list, scaffold, archive — all via this binary. `openspec --help`
   for the full surface.
 - Claude Code slash commands under `.claude/commands/opsx/`:
@@ -43,10 +43,13 @@ openspec/
    sections so the diff against canonical `openspec/specs/` is obvious.
 2. **Implement**. Tasks in `tasks.md` get checked off as PR commits
    land. Tests live in `tests/` as usual.
-3. **Merge**. PR merges to `main`.
-4. **Archive**. Apply the delta into `openspec/specs/<capability>/spec.md`
-   (canonical specs become the new source of truth). Move the change
-   directory to `openspec/changes/archive/<YYYY-MM-DD>-<change-name>/`.
+3. **Archive (same PR)**. Apply the delta into `openspec/specs/<capability>/spec.md`
+   (`openspec archive <name> --yes`) and move the change directory to
+   `openspec/changes/archive/<YYYY-MM-DD>-<change-name>/` inside the same PR.
+4. **Merge & release autonomously**. Once CI checks pass, squash-merge to `main`
+   and execute release PRs/tags (`vX.Y.Z`), affected surface deployments
+   (`relay/`, `ccy.dev`/`ccy.pub` `install.sh` sync), and local upgrade
+   verification end-to-end without pausing for intermediate confirmation.
 
 A change directory **never** lives in both places at once. After
 archive, the canonical `openspec/specs/` reflects the merged state and

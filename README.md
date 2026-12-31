@@ -94,7 +94,7 @@ diting update             # upgrade in place (delegates to `brew upgrade --cask 
 Pin a specific release or select a GitHub release-asset mirror explicitly:
 
 ```bash
-DITING_VERSION=v3.2.0 curl -fsSL https://ccy.dev/diting/install | bash
+DITING_VERSION=v3.2.1 curl -fsSL https://ccy.dev/diting/install | bash
 DITING_INSTALL_MIRROR=ghproxy curl -fsSL https://ccy.pub/diting/install | bash
 ```
 

@@ -10,6 +10,25 @@
 
 ## [Unreleased]
 
+## [3.2.1] — 2026-12-31
+
+补丁发布。**全双工 WebSocket 远程相机直传与非阻塞指令快通道 + 闭环 ABR 自适应码率、HTTP/1.1 Keep-Alive 连接池与双通道优先队列、7 天网络健康分多日凸性校准与网关 CoPP 过滤、本机/网关/已配对蓝牙默认可信与旋转广播去噪，以及双向测试架构溯源门禁。**
+
+### 新增
+
+- **全双工 WebSocket 相机数据面、单槽最新帧邮箱与闭环 ABR 降档。** `WsSessionBridge`（`ws_client.py`、`sink.py`、`runtime.py`）在内存内直接解封 `{kind: "command"}` 实时控制指令（将后台 HTTP `/command` 兜底轮询解耦为独立协程，消除跨境慢轮询对 `camera.start` 的 10–14s 队头阻塞），对全量 v3/v4 双发指令按 `cmd_id` 幂等去重，并通过已建链 WebSocket 直传 `{kind: "media"}` 视频帧（含 TLS 发送排空背压反馈、`0.20s` 紧凑首帧预热、`camera.keepalive` 带参自愈，以及连续上行 `>= 1.1s` 自动降档至 `480x270 @ q=0.38`）。
+- **双向 `TESTING.md` AST 溯源门禁与核心行为测试套件。** 升级 `scripts/check_test_architecture.py` 强制校验中英文 `TESTING.md` 与磁盘测试文件及 `::test_*` 函数的双向一致性，新增 Swift `HelperCoreTests.swift`、真实 D1 迁移与 `ChannelHub` 跨通道防伪/尺寸边界单测，以及 5 套核心回归测试。
+
+### 变更
+
+- **持久 HTTP/1.1 Keep-Alive 中继连接池、高优控制通道与匿名 BLE 限流。** `RelayClient` 通过 `_KeepAlivePool` 复用 TLS 连接（空闲断连自动单次重连）并优先排空 `command_ack` 快速响应队列；`PushPolicy` 过滤匿名低显著度旋转 BLE 广播，避免密集办公区蓝牙噪声挤占云端中继带宽。
+- **7 天健康分多日凸性一致性、网关 CoPP 容错与熟识度展示清洗。** `OutageTracker` 将外网健康窗口扩至 `8.0s` 并容忍单包 WAN 抖动；`weekly_report.py` 支持跨午夜断网按日切分（兼容夏令时）、过滤孤立 `< 30s` 网关 `loss_burst` CoPP 限流毛刺、保证总分满足 `score >= min(daily_scores)` 凸性不变量，并清洗 `top_unconfirmed` 中的 `vn:`/`sd:` 前缀、本机主机名与旋转十六进制标识。
+
+### 修复
+
+- **本机/网关/已连接蓝牙自动确认可信与旋转信标防膨胀。** `is_self`、`is_gateway` 与系统已连接蓝牙外设默认标记为 `"confirmed"`（显式标为 `"suspicious"` 时仍优先保留），并在 `familiarity_key` 中排除 Microsoft CDP（`0x0006`）、Samsung Continuity（`0x0075`）及全零载荷生成的逐包唯一键。
+- **`CamStream.close()` 并发安全、升级 `menubar.lock` 锁释放与 CoreWLAN/LAN 边界修复。** 修复 `CamStream.close()` 并发关闭 `ValueError` 与同进程组 `os.killpg` 误杀，在 `diting update` 与 `install.sh` 中精确终止旧菜单栏并等待 `menubar.lock` 释放；修复切网时 `BonjourPoller` 缓存重置、同 IP DHCP 换绑旧 MAC 驱逐、CoreWLAN `"Enterprise"`/`"Personal"`/`"OWE"` 安全等级映射及旧版 `ProcessType=Background` LaunchAgent 自动升级。
+
 ## [3.2.0] — 2026-12-31
 
 次版本发布。**校准 7 天网络稳定性评分与熟识度周报链路、`< 50 ms` 守护进程预导入锁与 LaunchAgent 路径自愈、无死锁菜单栏 CLI 并发管道与可取消体检、高精度摄像头识别去误报，以及关停阶段离线/相机审计事件可靠送达。**

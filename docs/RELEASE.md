@@ -48,6 +48,8 @@ diting-X.Y.Z/
 
 ## Cutting a release
 
+> **Autonomous execution**: Agents execute all steps below end-to-end without pausing for intermediate confirmation once CI gates are green (including `relay/` deploys when `relay/src/` or `relay/migrations/` changed and `ccy.dev`/`ccy.pub` installer syncs when `install.sh` changed), while preserving existing access and audience policies.
+
 1. **Prepare the release PR (`chore/release-vX.Y.Z`).**
    - Bump `version = "X.Y.Z"` in `pyproject.toml` and run `uv sync` to update `uv.lock`.
    - Compile user-facing release notes from archived OpenSpec changes (`openspec/changes/archive/`) into `CHANGELOG.md` and `docs/zh/CHANGELOG.md` (`Added` / `Changed` / `Fixed` / `Removed`).

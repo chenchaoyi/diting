@@ -70,12 +70,17 @@ Archiving applies the spec deltas into canonical
 `openspec/specs/<capability>/spec.md` and moves the change record to
 `openspec/changes/archive/<YYYY-MM-DD>-<kebab-name>/`.
 
-### 4. PR, CI & Squash-Merge
+### 4. PR, CI, Squash-Merge & Autonomous Release
 
 Use shell-safe file flags (`git commit -F <path>` and `gh pr create --body-file <path>`),
 filling out `## Surfaces`, `## Regression Guard & Class-Wide Sweep` (mandatory on
 bugfixes), and `## Acceptance`. Once all required CI jobs pass, squash-merge
-(`gh pr merge --squash --delete-branch`) and fast-forward local `main`.
+immediately (`gh pr merge --squash --delete-branch`) and fast-forward local `main`.
+When shipping release-ready work or fulfilling a release/install request, execute
+version bumps, `vX.Y.Z` release tagging, affected surface deployments (`relay/`
+and `ccy.dev`/`ccy.pub` `install.sh` sync), local upgrade verification, and the
+Structured Release Test Report end-to-end without pausing for confirmation
+(preserving existing access/audience policies).
 
 ## Capabilities vs changes
 

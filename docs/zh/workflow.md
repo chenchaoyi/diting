@@ -64,12 +64,14 @@ npx --yes @fission-ai/openspec@2.2.0 archive <kebab-name> --yes
 归档会将增量合并进权威规范 `openspec/specs/<capability>/spec.md`，并将提案移入
 `openspec/changes/archive/<YYYY-MM-DD>-<kebab-name>/`。
 
-### 4. PR、CI 与 Squash 合入
+### 4. PR、CI、Squash 合入与全自动发版交付
 
 使用文件参数安全提交与创建 PR（`git commit -F <path>`、`gh pr create --body-file <path>`），
 完整填写 `## Surfaces`、`## Regression Guard & Class-Wide Sweep`（修 Bug 必填）与
 `## Acceptance`。必需 CI 检查全部绿灯后，立即执行 `gh pr merge --squash --delete-branch`
-并快进更新本地 `main`。
+并快进更新本地 `main`。当交付可发版迭代或响应发版/安装请求时，端到端自动执行版本号升级、
+`vX.Y.Z` 标签推送、受影响端面部署（`relay/` 与 `ccy.dev`/`ccy.pub` `install.sh` 溯源同步）、
+本机升级验收与结构化发版测试报告，沿用既有访问与受众策略，无需中途停顿等待人工确认。
 
 ## Capability 与 Change 的关系
 
