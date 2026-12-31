@@ -31,9 +31,23 @@ from .paths import atomic_write_text, ensure_private_dir
 from .sessions import SessionStore, state_dir
 
 DAEMON_LABEL = "dev.ccy.diting.daemon"
+MENUBAR_LABEL = "dev.ccy.diting.menubar"
 STATUS_INTERVAL_S = 5.0
 TELEMETRY_INTERVAL_S = 300.0
-MAX_DAEMON_LOG_BYTES = 5 * 1024 * 1024
+LOG_ROTATION_CHECK_INTERVAL_S = 60.0
+MAX_DAEMON_LOG_BYTES = 2 * 1024 * 1024
+
+_MALLOC_DEBUG_ENV_KEYS: tuple[str, ...] = (
+    "MallocStackLogging",
+    "MallocStackLoggingNoCompact",
+    "MallocStackLoggingDirectory",
+)
+
+
+def _scrub_malloc_env(env: dict[str, str] | None = None) -> None:
+    target = os.environ if env is None else env
+    for key in _MALLOC_DEBUG_ENV_KEYS:
+        target.pop(key, None)
 
 _HELD_FLOCK_FDS: dict[str, int] = {}
 
@@ -71,6 +85,10 @@ def launch_agents_dir() -> Path:
 
 def launch_agent_plist_path() -> Path:
     return launch_agents_dir() / f"{DAEMON_LABEL}.plist"
+
+
+def menubar_launch_agent_plist_path() -> Path:
+    return launch_agents_dir() / f"{MENUBAR_LABEL}.plist"
 
 
 def read_daemon_lock(root: Path | None = None) -> dict[str, Any] | None:
@@ -239,6 +257,7 @@ def read_daemon_status(root: Path | None = None) -> dict[str, Any]:
     base = Path(root) if root is not None else state_dir()
     running, lock = is_daemon_running(base, exclude_self=False)
     plist_installed = launch_agent_plist_path().is_file()
+    menubar_plist_installed = menubar_launch_agent_plist_path().is_file()
     p = daemon_status_path(base)
     stored: dict[str, Any] = {}
     if p.is_file():
@@ -258,7 +277,9 @@ def read_daemon_status(root: Path | None = None) -> dict[str, Any]:
             else stored.get("started_at")
         ),
         "plist_installed": plist_installed,
+        "menubar_plist_installed": menubar_plist_installed,
         "plist_path": str(launch_agent_plist_path()),
+        "menubar_plist_path": str(menubar_launch_agent_plist_path()),
         "status_path": str(p),
     }
     return out
@@ -320,13 +341,113 @@ def _merged_daemon_path() -> str:
     return ":".join(seen)
 
 
-def _rotate_log_if_needed(path: Path, max_bytes: int = MAX_DAEMON_LOG_BYTES) -> None:
+def _ensure_private_log_file(path: Path) -> None:
+    """Ensure `path` exists with strict `0o600` permissions before `launchd`
+    opens `StandardOutPath` / `StandardErrorPath`."""
     try:
-        if path.is_file() and path.stat().st_size > max_bytes:
-            prev = path.with_suffix(path.suffix + ".1")
-            path.replace(prev)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
     except OSError:
         pass
+
+
+def _rotate_log_if_needed(path: Path, max_bytes: int = MAX_DAEMON_LOG_BYTES) -> None:
+    """Enforce `0o600` on `path` and perform in-place copy-truncate rotation
+    when `path` exceeds `max_bytes`.
+
+    Copy-truncate preserves the active file inode so `launchd`'s open `O_APPEND`
+    `fd 1`/`fd 2` continues writing cleanly from offset 0 instead of writing
+    unbounded data into a renamed `.1` file.
+    """
+    try:
+        if not path.is_file():
+            return
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        if path.stat().st_size <= max_bytes:
+            return
+        prev = path.with_suffix(path.suffix + ".1")
+        tmp_prev = path.with_suffix(path.suffix + ".1.tmp")
+        dst_fd = os.open(
+            str(tmp_prev),
+            os.O_CREAT | os.O_WRONLY | os.O_TRUNC,
+            0o600,
+        )
+        try:
+            os.fchmod(dst_fd, 0o600)
+        except OSError:
+            pass
+        with open(path, "rb") as src_f, os.fdopen(dst_fd, "wb") as dst_f:
+            while True:
+                chunk = src_f.read(65536)
+                if not chunk:
+                    break
+                dst_f.write(chunk)
+        os.replace(tmp_prev, prev)
+        os.truncate(path, 0)
+    except OSError:
+        pass
+
+
+def _resolve_menubar_bundle_and_exe() -> tuple[Path | None, str]:
+    """Resolve the active `diting.app` bundle directory and its `diting-app`
+    executable path for `dev.ccy.diting.menubar.plist`."""
+    from . import _helper
+
+    candidates: list[Path] = [
+        Path("/Applications/diting.app"),
+        Path.home() / "Applications" / "diting.app",
+        Path.home() / "Library" / "Application Support" / "diting" / "diting.app",
+    ]
+    helper_bin = _helper.find_helper()
+    if helper_bin:
+        hp = Path(helper_bin)
+        if hp.parent.name == "MacOS" and hp.parent.parent.name == "Contents":
+            b = hp.parent.parent.parent
+            if b not in candidates:
+                candidates.append(b)
+    for bundle in candidates:
+        exe = bundle / "Contents" / "MacOS" / "diting-app"
+        if exe.is_file() and os.access(exe, os.X_OK):
+            return bundle, str(exe)
+    default_bundle = (
+        Path.home() / "Library" / "Application Support" / "diting" / "diting.app"
+    )
+    return None, str(default_bundle / "Contents" / "MacOS" / "diting-app")
+
+
+def render_menubar_launchd_plist(
+    *,
+    root: Path | None = None,
+    executable: str | None = None,
+) -> bytes:
+    """Serialize the Aqua user-login LaunchAgent plist for `diting.app --menubar`."""
+    base = Path(root) if root is not None else state_dir()
+    exe = executable if executable is not None else _resolve_menubar_bundle_and_exe()[1]
+    env_vars: dict[str, str] = {
+        "PATH": _merged_daemon_path(),
+        "HOME": str(Path.home()),
+    }
+    if root is not None:
+        env_vars["DITING_STATE_DIR"] = str(base)
+    doc: dict[str, Any] = {
+        "Label": MENUBAR_LABEL,
+        "ProgramArguments": [exe, "--menubar"],
+        "RunAtLoad": True,
+        "KeepAlive": False,
+        "ProcessType": "Interactive",
+        "LimitLoadToSessionType": "Aqua",
+        "AssociatedBundleIdentifiers": ["dev.ccy.diting.desktop"],
+        "WorkingDirectory": str(Path.home()),
+        "EnvironmentVariables": env_vars,
+    }
+    return plistlib.dumps(doc, fmt=plistlib.FMT_XML)
 
 
 def _open_private_append(path: Path):
@@ -400,12 +521,23 @@ def install_launch_agent(
     """Write ``dev.ccy.diting.daemon.plist`` and bootstrap it in ``launchd``."""
     base = Path(root) if root is not None else state_dir()
     ensure_private_dir(base, mode=0o700)
-    ensure_private_dir(daemon_logs_dir(base), mode=0o700)
+    logs_dir = daemon_logs_dir(base)
+    ensure_private_dir(logs_dir, mode=0o700)
+    _ensure_private_log_file(logs_dir / "daemon.out.log")
+    _ensure_private_log_file(logs_dir / "daemon.err.log")
+    _rotate_log_if_needed(logs_dir / "daemon.out.log")
+    _rotate_log_if_needed(logs_dir / "daemon.err.log")
     plist_path = launch_agent_plist_path()
+    menubar_plist_path = menubar_launch_agent_plist_path()
     plist_path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(
         plist_path,
         render_launchd_plist(scene=scene, root=root).decode("utf-8"),
+        mode=0o644,
+    )
+    atomic_write_text(
+        menubar_plist_path,
+        render_menubar_launchd_plist(root=root).decode("utf-8"),
         mode=0o644,
     )
     loaded = False
@@ -437,12 +569,31 @@ def install_launch_agent(
             if not running:
                 running, lock = is_daemon_running(base, exclude_self=False)
                 pid = lock.get("pid") if (running and lock) else None
+        # Ensure `diting.app` Menu Bar is active in the current GUI session when
+        # Auto-start is enabled (e.g. post-reboot upgrade), skipping when an
+        # instance already holds `menubar.lock` or under mocked launchctl tests.
+        if _run_launchctl is _DEFAULT_RUN_LAUNCHCTL:
+            from .update import _is_menubar_lock_held
+
+            bundle_dir, _ = _resolve_menubar_bundle_and_exe()
+            if bundle_dir is not None and not _is_menubar_lock_held(base):
+                try:
+                    subprocess.run(
+                        ["/usr/bin/open", "-g", str(bundle_dir)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=8.0,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
     return {
         "installed": True,
         "loaded": loaded,
         "running": running,
         "pid": pid,
         "plist_path": str(plist_path),
+        "menubar_plist_path": str(menubar_plist_path),
         "detail": detail,
     }
 
@@ -451,23 +602,33 @@ def uninstall_launch_agent(
     *,
     root: Path | None = None,
     unload_with_launchctl: bool = True,
+    stop_menubar: bool = False,
 ) -> dict[str, Any]:
     """Unload ``dev.ccy.diting.daemon`` from ``launchd``, stop any running
-    daemon, and delete the plist."""
+    daemon, and delete both daemon and Menu Bar login plists.
+
+    By default `stop_menubar=False` so clicking `Auto-start: Off` inside the
+    Menu Bar disables next-login launch without killing the live UI session.
+    """
     plist_path = launch_agent_plist_path()
+    menubar_plist_path = menubar_launch_agent_plist_path()
     if unload_with_launchctl and sys.platform == "darwin":
         domain = _launchctl_domain()
         _run_launchctl(["bootout", f"{domain}/{DAEMON_LABEL}"])
+        if stop_menubar:
+            _run_launchctl(["bootout", f"{domain}/{MENUBAR_LABEL}"])
     stop_daemon(root=root, use_launchctl=False)
-    existed = plist_path.is_file()
-    try:
-        plist_path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    existed = plist_path.is_file() or menubar_plist_path.is_file()
+    for p in (plist_path, menubar_plist_path):
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
     return {
         "uninstalled": True,
         "had_plist": existed,
         "plist_path": str(plist_path),
+        "menubar_plist_path": str(menubar_plist_path),
     }
 
 
@@ -520,6 +681,16 @@ def start_daemon(
         except Exception:
             needs_plist_refresh = True
         domain = _launchctl_domain()
+        menubar_plist_path = menubar_launch_agent_plist_path()
+        if not menubar_plist_path.is_file():
+            try:
+                atomic_write_text(
+                    menubar_plist_path,
+                    render_menubar_launchd_plist(root=root).decode("utf-8"),
+                    mode=0o644,
+                )
+            except OSError:
+                pass
         if needs_plist_refresh:
             atomic_write_text(
                 plist_path,
@@ -535,6 +706,7 @@ def start_daemon(
     else:
         argv = build_daemon_argv(scene=scene)
         env = dict(os.environ)
+        _scrub_malloc_env(env)
         if root is not None:
             env["DITING_STATE_DIR"] = str(base)
         out_f = _open_private_append(logs / "daemon.out.log")
@@ -707,12 +879,33 @@ async def run_daemon_async(
         status_throttle = DesktopStatusThrottle(steady_interval_s=TELEMETRY_INTERVAL_S)
         weekly_cache = WeeklySummaryCache(ttl_s=60.0)
 
+        _scrub_malloc_env()
+
         def _write_live_status(*, running_flag: bool) -> dict[str, Any]:
+            nonlocal active_scene
             snap = engine.snapshot_status() if engine is not None else {}
+            live_scene = str(snap.get("scene") or active_scene)
+            if live_scene != active_scene:
+                active_scene = live_scene
+                lock_rec["scene"] = active_scene
+                try:
+                    atomic_write_text(
+                        daemon_lock_path(base),
+                        json.dumps(lock_rec, ensure_ascii=False, indent=2) + "\n",
+                        mode=0o600,
+                    )
+                except OSError:
+                    pass
             weekly_summary: dict[str, Any] | None = None
             try:
                 weekly_summary = weekly_cache.get(
                     logs_dirs=[daemon_logs_dir(base)],
+                    active_scene=active_scene,
+                    active_ssid=(
+                        snap.get("ssid")
+                        if isinstance(snap.get("ssid"), str)
+                        else None
+                    ),
                 )
             except Exception:  # noqa: BLE001 — fail-soft
                 weekly_summary = None
@@ -724,8 +917,8 @@ async def run_daemon_async(
                 "updated_at": datetime.now(timezone.utc).astimezone().isoformat(),
                 "version": __version__,
                 "hostname": hostname,
-                "scene": active_scene,
                 **snap,
+                "scene": active_scene,
             }
             if weekly_summary is not None:
                 doc["weekly_summary"] = weekly_summary
@@ -734,6 +927,8 @@ async def run_daemon_async(
 
         logs = daemon_logs_dir(base)
         ensure_private_dir(logs, mode=0o700)
+        _ensure_private_log_file(logs / "daemon.out.log")
+        _ensure_private_log_file(logs / "daemon.err.log")
         _rotate_log_if_needed(logs / "daemon.out.log")
         _rotate_log_if_needed(logs / "daemon.err.log")
 
@@ -800,9 +995,15 @@ async def run_daemon_async(
 
         async def _status_publisher() -> None:
             last_write_mono = 0.0
+            last_log_rotate_mono = time.monotonic()
             while True:
                 try:
                     status_wakeup.clear()
+                    now_mono = time.monotonic()
+                    if (now_mono - last_log_rotate_mono) >= LOG_ROTATION_CHECK_INTERVAL_S:
+                        _rotate_log_if_needed(logs / "daemon.out.log")
+                        _rotate_log_if_needed(logs / "daemon.err.log")
+                        last_log_rotate_mono = now_mono
                     if await engine.reconcile_companion():
                         status_throttle.reset()
                     doc = _write_live_status(running_flag=True)

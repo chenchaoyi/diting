@@ -258,10 +258,8 @@ class MacOSWiFiBackend(WiFiBackend):
         iface = self._interface()
         if iface is None:
             return None
-        # `wlanChannel()` is the reliable "associated?" signal — it's None
-        # when not connected, populated when connected. SSID/BSSID alone
-        # cannot be used: macOS 14.4+ redacts both to None when the host
-        # process lacks Location Services permission, even mid-connection.
+        if _safe_call(iface, "powerOn") is False:
+            return None
         channel = iface.wlanChannel()
         if channel is None:
             return None
@@ -310,24 +308,42 @@ class MacOSWiFiBackend(WiFiBackend):
         mcs = _safe_call(iface, "mcsIndex")
         nss = _safe_call(iface, "numberOfSpatialStreams")
         max_link = _safe_call(iface, "maximumLinkSpeed")
-        tx_rate_mbps, tx_rate_idle = self._resolve_tx_rate(
-            ssid=ssid, bssid=bssid,
-            observed=_maybe_float(iface.transmitRate()),
-        )
+        obs_tx = _maybe_float(iface.transmitRate())
+        rssi_dbm = _maybe_int(iface.rssiValue())
+        phy_raw_val = _safe_call(iface, "activePHYMode")
+        phy_raw = int(phy_raw_val) if phy_raw_val is not None else 0
         iface_name = iface.interfaceName() or ""
         ip_address, router_ip = _get_ipv4_and_router(iface_name)
+        # Apple Silicon CoreWLAN keeps `wlanChannel()` non-None on an idle
+        # AWDL/scan channel when unassociated (`activePHYMode == 0`, `rssi == 0`,
+        # `txRate == 0`, no SSID/BSSID, no IPv4/router). TCC-redacted associated
+        # links retain non-zero RSSI, active PHY, Tx rate, or IPv4 routing.
+        if (
+            ssid is None
+            and bssid is None
+            and rssi_dbm is None
+            and phy_raw == 0
+            and obs_tx is None
+            and ip_address is None
+            and router_ip is None
+        ):
+            return None
+        tx_rate_mbps, tx_rate_idle = self._resolve_tx_rate(
+            ssid=ssid, bssid=bssid,
+            observed=obs_tx,
+        )
         return Connection(
             ssid=ssid,
             bssid=bssid,
-            rssi_dbm=_maybe_int(iface.rssiValue()),
+            rssi_dbm=rssi_dbm,
             noise_dbm=_maybe_int(iface.noiseMeasurement()),
             tx_rate_mbps=tx_rate_mbps,
             tx_rate_idle=tx_rate_idle,
             channel=ch_num,
             channel_width_mhz=ch_width,
             channel_band=ch_band,
-            phy_mode=_PHY_MODE.get(int(iface.activePHYMode())),
-            security=_SECURITY.get(int(iface.security())),
+            phy_mode=_PHY_MODE.get(phy_raw),
+            security=_SECURITY.get(int(_safe_call(iface, "security") or 0)),
             mcs_index=_maybe_int(mcs),
             nss=_maybe_int(nss),
             timestamp=datetime.now().astimezone(),
@@ -477,7 +493,7 @@ class MacOSWiFiBackend(WiFiBackend):
         #   Helper bundle returns BSSID        -> "granted"
         #   All redacted                       -> "denied"
         iface = self._interface()
-        if iface is None or iface.wlanChannel() is None:
+        if iface is None or _safe_call(iface, "powerOn") is False or iface.wlanChannel() is None:
             return "unknown"
         if iface.bssid():
             return "granted"

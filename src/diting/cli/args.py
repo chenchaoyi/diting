@@ -282,6 +282,51 @@ def _resolve_scene_at_startup(
     return inferred, _scene_mod.SOURCE_AUTO, banner
 
 
+def _resolve_dynamic_scene_for_connection(
+    connection: object | None,
+    *,
+    visible_bssid_count: int = 0,
+    current_scene: str | None = None,
+    same_network: bool = False,
+) -> tuple[str, str] | None:
+    """Re-evaluate unpinned scene on Wi-Fi transitions (`scenes.yaml` > heuristic).
+
+    Applies BSSID-density hysteresis (`>=30` to enter `office`, `<20` to leave
+    `office`) when `same_network=True` on a non-Enterprise SSID so fluctuating
+    neighbor scan counts do not flap scenes mid-session.
+    """
+    if connection is None:
+        return None
+    from .. import scene as _scene_mod
+    from .. import scenes_config
+
+    registry = scenes_config.load_scenes_registry()
+    gateway_mac = _gateway_mac_for_router_ip(
+        getattr(connection, "router_ip", None),
+    )
+    ssid = getattr(connection, "ssid", None)
+    security = getattr(connection, "security", None)
+    hit = registry.lookup(ssid=ssid, gateway_mac=gateway_mac)
+    if hit is not None:
+        return hit.scene, _scene_mod.SOURCE_YAML
+
+    is_enterprise = bool(security and "enterprise" in str(security).lower())
+    if (
+        same_network
+        and not is_enterprise
+        and current_scene == _scene_mod.OFFICE
+        and 20 <= visible_bssid_count < 30
+    ):
+        return _scene_mod.OFFICE, _scene_mod.SOURCE_AUTO
+
+    inferred, _reason = _scene_mod.classify_environment(
+        security, visible_bssid_count, ssid,
+    )
+    if not ssid and inferred == _scene_mod.HOME:
+        return _scene_mod.HOME, _scene_mod.SOURCE_DEFAULT
+    return inferred, _scene_mod.SOURCE_AUTO
+
+
 def _emit_scene_banner(banner_text: str | None) -> None:
     """Print the resolution banner to stderr — unless suppressed.
 

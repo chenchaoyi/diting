@@ -112,6 +112,12 @@ func launchAgentPlistURL() -> URL {
         .appendingPathComponent("Library/LaunchAgents/dev.ccy.diting.daemon.plist")
 }
 
+func menubarLaunchAgentPlistURL() -> URL {
+    launchAgentPlistURL()
+        .deletingLastPathComponent()
+        .appendingPathComponent("dev.ccy.diting.menubar.plist")
+}
+
 /// Acquire a non-blocking advisory lock on `<stateDir>/menubar.lock`.
 /// Returns the open file descriptor if this process is the sole Menu Bar
 /// instance, or `nil` when another Menu Bar GUI instance already holds it.
@@ -408,7 +414,13 @@ func dotStateForSnapshot(_ snap: MenuSnapshot) -> StatusBarDotState {
     if !snap.isAssociated { return .alert }
     if let loss = snap.wanLossPct, loss >= 20.0 { return .alert }
     if snap.isSSIDRedacted { return .warning }
-    if let unconf = snap.weekly?.unconfirmedLanCount, unconf > 0 { return .warning }
+    // Unconfirmed LAN peers are expected on shared office/public networks; only
+    // warn on the Menu Bar status dot when operating in `home` (or unset) scene.
+    let activeScene = (snap.scene ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let isSharedScene = activeScene == "office" || activeScene == "public"
+    if !isSharedScene, let unconf = snap.weekly?.unconfirmedLanCount, unconf > 0 {
+        return .warning
+    }
     return .healthy
 }
 
@@ -647,6 +659,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
     private let terminalOpener: (URL) -> Bool
     private var activeCheckupProcess: Process?
     private var activeCheckupGeneration: Int = 0
+    private var isReportCopyBusy = false
     private var refreshTimer: Timer?
     private var fileWatchers: [DirectoryFileWatcher] = []
     private var systemSleeping = false
@@ -1031,6 +1044,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
             task.arguments = subargs
             var env = ProcessInfo.processInfo.environment
             env["DITING_LANG"] = lang
+            env.removeValue(forKey: "MallocStackLogging")
+            env.removeValue(forKey: "MallocStackLoggingNoCompact")
+            env.removeValue(forKey: "MallocStackLoggingDirectory")
             task.environment = env
             let outPipe = Pipe()
             let errPipe = Pipe()
@@ -1242,8 +1258,11 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
     }
 
     func copyWeeklyReportMarkdown() {
+        guard !isReportCopyBusy else { return }
+        isReportCopyBusy = true
         runDitingCapture(["report", "--markdown"]) { [weak self] code, out, err in
             guard let self else { return }
+            self.isReportCopyBusy = false
             let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
             guard code == 0, !trimmed.isEmpty else {
                 self.viewModel.inlineIsError = true
@@ -1260,12 +1279,32 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         }
     }
 
+    private func sweepStaleLaunchCommandScripts(in dir: URL, maxAgeSeconds: TimeInterval = 300) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-maxAgeSeconds)
+        for url in entries where url.lastPathComponent.hasPrefix("launch-") && url.pathExtension == "command" {
+            if let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+               mtime < cutoff {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
     /// Launch an interactive `diting` command in Terminal.app via a self-cleaning
     /// `0700` `.command` script — avoids AppleEvents Automation TCC prompts.
     @discardableResult
     func launchInTerminal(_ subargs: [String], holdOnExit: Bool) -> URL? {
-        guard let cli = resolveDitingCLI() else { return nil }
-        let zh = detectHelperLang() == .zh
+        let zh = viewModel.zh || (detectHelperLang() == .zh)
+        guard let cli = resolveDitingCLI() else {
+            viewModel.inlineIsError = true
+            viewModel.inlineNotice = zh ? "未找到 diting 命令行工具" : "diting CLI not found"
+            return nil
+        }
         let dir = ditingStateDirURL()
         try? FileManager.default.createDirectory(
             at: dir,
@@ -1276,6 +1315,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
             [.posixPermissions: NSNumber(value: 0o700)],
             ofItemAtPath: dir.path
         )
+        sweepStaleLaunchCommandScripts(in: dir)
         let scriptURL = dir.appendingPathComponent("launch-\(UUID().uuidString).command")
         let script = buildTerminalLaunchScript(
             cliPath: cli,
@@ -1291,6 +1331,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         ) else { return nil }
         if !terminalOpener(scriptURL) {
             try? FileManager.default.removeItem(at: scriptURL)
+            viewModel.inlineIsError = true
+            viewModel.inlineNotice = zh ? "无法启动终端窗口" : "Failed to open Terminal"
             return nil
         }
         return scriptURL

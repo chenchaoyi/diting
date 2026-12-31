@@ -94,7 +94,10 @@ cask "diting" do
     run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{{{appdir}}}}/diting.app"]
   end
 
-  uninstall launchctl: "dev.ccy.diting.daemon",
+  uninstall launchctl: [
+              "dev.ccy.diting.daemon",
+              "dev.ccy.diting.menubar",
+            ],
             quit:      "dev.ccy.diting.desktop"
 
   zap trash: [
@@ -102,6 +105,7 @@ cask "diting" do
     "~/.diting",
     "~/Library/Application Support/diting",
     "~/Library/LaunchAgents/dev.ccy.diting.daemon.plist",
+    "~/Library/LaunchAgents/dev.ccy.diting.menubar.plist",
     "~/Library/Preferences/dev.ccy.diting.desktop.plist",
   ]
 end

@@ -444,6 +444,18 @@ final class ConnectionWorker: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    private static func isInterfaceAssociated(_ iface: CWInterface) -> Bool {
+        if !iface.powerOn() { return false }
+        guard iface.wlanChannel() != nil else { return false }
+        if let s = iface.ssid(), !s.isEmpty { return true }
+        if let b = iface.bssid(), !b.isEmpty { return true }
+        let rssi = iface.rssiValue()
+        if rssi < 0 && rssi >= -110 { return true }
+        if iface.activePHYMode() != .modeNone { return true }
+        if iface.transmitRate() > 0 { return true }
+        return false
+    }
+
     private func attemptRead(attempt: Int) {
         guard !done else { return }
         let client = CWWiFiClient.shared()
@@ -452,7 +464,7 @@ final class ConnectionWorker: NSObject, CLLocationManagerDelegate {
             emitError("no Wi-Fi interface")
         }
         // Not associated or already unredacted or out of retries: emit immediately.
-        if iface.wlanChannel() == nil || iface.bssid() != nil || attempt >= 6 {
+        if !Self.isInterfaceAssociated(iface) || iface.bssid() != nil || attempt >= 6 {
             emitCurrentConnection(iface: iface)
             return
         }
@@ -470,7 +482,7 @@ final class ConnectionWorker: NSObject, CLLocationManagerDelegate {
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let payload: [String: Any] = [
             "schema": 1,
-            "associated": iface.wlanChannel() != nil,
+            "associated": Self.isInterfaceAssociated(iface),
             "interface": buildInterfaceMeta(iface),
             "timestamp": timestamp,
         ]

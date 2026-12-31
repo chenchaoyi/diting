@@ -719,6 +719,11 @@ finally:
   elif /usr/bin/pgrep -f '/diting-app([[:space:]]+(--menubar|--setup|-AppleLanguages).*)?$' >/dev/null 2>&1; then
     WAS_MENUBAR_RUNNING=1
   fi
+  HAD_PLIST=0
+  LAUNCH_AGENTS_DIR="${DITING_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}"
+  if [ -f "${LAUNCH_AGENTS_DIR}/dev.ccy.diting.daemon.plist" ]; then
+    HAD_PLIST=1
+  fi
   WAS_DAEMON_RUNNING=0
   if [ -x "${BIN_DIR}/diting" ] && "${BIN_DIR}/diting" daemon status --json 2>/dev/null | grep -q '"running":[[:space:]]*true'; then
     WAS_DAEMON_RUNNING=1
@@ -786,10 +791,12 @@ finally:
       "${BIN_DIR}/diting" setup || true
   fi
   # Restore active daemon & Menu Bar with the newly installed binary/bundle.
-  if [ "${WAS_DAEMON_RUNNING:-0}" -eq 1 ] && [ -x "${BIN_DIR}/diting" ]; then
+  if [ "${HAD_PLIST:-0}" -eq 1 ] && [ -x "${BIN_DIR}/diting" ]; then
+    "${BIN_DIR}/diting" daemon install >/dev/null 2>&1 || true
+  elif [ "${WAS_DAEMON_RUNNING:-0}" -eq 1 ] && [ -x "${BIN_DIR}/diting" ]; then
     "${BIN_DIR}/diting" daemon restart >/dev/null 2>&1 || true
   fi
-  if [ "${WAS_MENUBAR_RUNNING:-0}" -eq 1 ] && [ -d "${DST_BUNDLE}" ]; then
+  if { [ "${WAS_MENUBAR_RUNNING:-0}" -eq 1 ] || [ "${HAD_PLIST:-0}" -eq 1 ]; } && [ -d "${DST_BUNDLE}" ]; then
     /usr/bin/open -g -n "${DST_BUNDLE}" >/dev/null 2>&1 || true
   fi
 fi

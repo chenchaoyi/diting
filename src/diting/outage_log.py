@@ -182,6 +182,12 @@ class _ActiveOutage:
     gateway_ip: str | None = None
     lost_count: int = 0
     total_count: int = 0
+    last_loss_ts: datetime | None = None
+    last_loss_mono: float | None = None
+    had_overlapping_wan_outage: bool = False
+
+
+UNPROBED_GAP_MAX_S = 15.0
 
 
 class OutageTracker:
@@ -328,6 +334,26 @@ class OutageTracker:
         self._cached_recent_mono = now_mono
         return count
 
+    def observe_network_change(
+        self,
+        *,
+        ts: datetime | None = None,
+        ssid: str | None = None,
+        gateway_ip: str | None = None,
+    ) -> None:
+        """Discard in-flight router/WAN loss streaks from a previous network.
+
+        Prevents an unrouted commute or network transition from closing a
+        prior gateway's open loss streak against a newly joined router's ping.
+        """
+        _ = (ts, ssid, gateway_ip)
+        for sub in ("router", "wan"):
+            self._active.pop(sub, None)
+            self._consec_losses.pop(sub, None)
+            self._first_loss_ts.pop(sub, None)
+        self._last_wan_ok_mono = None
+        self._last_wan_ok_ts = None
+
     def observe_sample(
         self,
         *,
@@ -344,9 +370,52 @@ class OutageTracker:
         otherwise ``None``.
         """
         now_mono, in_grace = self._check_suspend_and_update_clocks()
+        existing = self._active.get(target)
+        if existing is not None:
+            # Fence across network/gateway switches so Network B never closes
+            # an open streak from Network A.
+            if (
+                gateway_ip
+                and existing.gateway_ip
+                and existing.gateway_ip != gateway_ip
+            ):
+                self._active.pop(target, None)
+                self._consec_losses.pop(target, None)
+                self._first_loss_ts.pop(target, None)
+                existing = None
+            elif (
+                existing.last_loss_mono is not None
+                and (now_mono - existing.last_loss_mono) > UNPROBED_GAP_MAX_S
+            ):
+                # An unprobed DarkWake / unrouted gap (>15s between 1 Hz ticks)
+                # must not stretch `ended_at - started_at` across unprobed time.
+                clamp_end = existing.last_loss_ts or existing.started_at
+                closed_prev = None
+                if (
+                    clamp_end.astimezone(timezone.utc)
+                    - existing.started_at.astimezone(timezone.utc)
+                ).total_seconds() >= max(1.0, float(self._loss_threshold - 1)):
+                    closed_prev = self._finish(target, clamp_end)
+                else:
+                    self._active.pop(target, None)
+                self._consec_losses.pop(target, None)
+                self._first_loss_ts.pop(target, None)
+                if not lost:
+                    if target == "wan":
+                        self._last_wan_ok_mono = now_mono
+                        self._last_wan_ok_ts = ts
+                    return closed_prev
+                existing = None
+
+        wan_in_loss = (
+            "wan" in self._active
+            or self._consec_losses.get("wan", 0) >= self._loss_threshold
+        )
         if lost:
             if in_grace:
                 return None
+            if target == "wan" and "router" in self._active:
+                self._active["router"].had_overlapping_wan_outage = True
             if target == "router" and self.is_wan_healthy(now_mono=now_mono, ts=ts):
                 # Enterprise/home router ICMP CoPP: WAN packets are transiting
                 # through the gateway cleanly, so control-plane ICMP drops are
@@ -365,8 +434,13 @@ class OutageTracker:
             if streak == 1:
                 self._first_loss_ts[target] = ts
             if target in self._active:
-                self._active[target].lost_count += 1
-                self._active[target].total_count += 1
+                act = self._active[target]
+                act.lost_count += 1
+                act.total_count += 1
+                act.last_loss_ts = ts
+                act.last_loss_mono = now_mono
+                if target == "router" and wan_in_loss:
+                    act.had_overlapping_wan_outage = True
             elif streak >= self._loss_threshold:
                 self._active[target] = _ActiveOutage(
                     started_at=self._first_loss_ts.get(target, ts),
@@ -377,26 +451,31 @@ class OutageTracker:
                     gateway_ip=gateway_ip,
                     lost_count=streak,
                     total_count=streak,
+                    last_loss_ts=ts,
+                    last_loss_mono=now_mono,
+                    had_overlapping_wan_outage=(target == "router" and wan_in_loss),
                 )
             return None
 
         # Successful reply resets loss streak and closes any active outage.
-        wan_was_in_outage = target == "wan" and (
-            "wan" in self._active
-            or self._consec_losses.get("wan", 0) >= self._loss_threshold
-        )
+        wan_was_in_outage = target == "wan" and wan_in_loss
+        if wan_was_in_outage and "router" in self._active:
+            self._active["router"].had_overlapping_wan_outage = True
         self._consec_losses[target] = 0
         self._first_loss_ts.pop(target, None)
         if target == "wan":
             self._last_wan_ok_mono = now_mono
             self._last_wan_ok_ts = ts
             # A live WAN reply while WAN itself was continuously healthy proves
-            # gateway forwarding is up (CoPP-only router ICMP drop). If WAN was
-            # ALSO in an active outage (simultaneous router + WAN failure),
-            # preserve router's active outage so its recovery records properly.
+            # gateway forwarding is up (CoPP-only router ICMP drop). If router
+            # co-failed alongside a genuine WAN outage, close router cleanly at
+            # `ts` instead of erasing the co-outage on the subsequent WAN tick.
             if not wan_was_in_outage:
                 if "router" in self._active and self._active["router"].cause == "loss_burst":
-                    self._active.pop("router", None)
+                    if self._active["router"].had_overlapping_wan_outage:
+                        self._finish("router", ts)
+                    else:
+                        self._active.pop("router", None)
                 self._consec_losses.pop("router", None)
                 self._first_loss_ts.pop("router", None)
         if target in self._active:

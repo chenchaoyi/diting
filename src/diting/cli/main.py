@@ -189,6 +189,17 @@ _COMMAND_HANDLERS: dict[str, Callable[[list[str], str | None], None]] = {
 }
 
 
+def _scrub_malloc_stack_logging_env() -> None:
+    """Strip inherited macOS MallocStackLogging debug vars so child `/sbin/ping`
+    and frozen helper subprocesses never spam `daemon.err.log`."""
+    for key in (
+        "MallocStackLogging",
+        "MallocStackLoggingNoCompact",
+        "MallocStackLoggingDirectory",
+    ):
+        os.environ.pop(key, None)
+
+
 def main() -> None:
     """Top-level entry — a safety net so an agent (or a frozen binary)
     never sees a Python traceback.
@@ -199,6 +210,7 @@ def main() -> None:
     on stderr (or a JSON error object under `--json`) and exits 1.
     `DITING_DEBUG=1` re-raises so developers still get the traceback.
     """
+    _scrub_malloc_stack_logging_env()
     try:
         _dispatch()
     except SystemExit:

@@ -2606,4 +2606,6 @@ _ZH: dict[str, str] = {
         "查看历史断网时间线与合并可用率",
     "(loading 7-day network report)":
         "（正在加载最近 7 天网络报告）",
+    "Private Wi-Fi Device":
+        "随机 MAC 设备",
 }

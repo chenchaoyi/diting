@@ -717,10 +717,21 @@ class EventLogger:
         self._emit(payload)
 
     def emit_lan_host_seen(self, event: LANHostSeenEvent) -> None:
+        from . import scene as _scene_mod
+
         key = familiarity_key("lan", mac=event.mac)
         fam = event.familiarity
         if fam is None:
             fam = self._classify_seen(key, "lan", event.timestamp)
+        store = self._familiarity
+        if store is not None and key is not None:
+            best_label = event.bonjour_name or event.hostname
+            store.enrich_lan_host(
+                key,
+                label=best_label,
+                ip=event.ip,
+                scene=_scene_mod.get_scene(),
+            )
         if not self._can_write_file() and not self._observers:
             return
         payload: dict[str, Any] = {

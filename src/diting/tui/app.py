@@ -1134,10 +1134,15 @@ class DitingApp(App):
                 # the current AP picks up live RSSI / channel changes
                 # between scans (1 Hz vs 7 Hz).
                 self._refresh_scan_panel()
+                self._maybe_refresh_dynamic_scene(same_network=False)
             elif isinstance(event, ScanUpdate):
                 if event.results:
                     self._cached_scan = event.results
                     self._last_successful_scan_at = time.monotonic()
+                self._maybe_refresh_dynamic_scene(
+                    same_network=True,
+                    visible_bssid_count=len(event.results),
+                )
                 # capture-sampling: throttled neighborhood summary (local-only).
                 _ch = (
                     self._latest_connection.channel
@@ -1520,6 +1525,22 @@ class DitingApp(App):
         except Exception:
             pass
         self._event_logger.emit_network_change(ev)
+        self._outage_tracker.observe_network_change(
+            ts=ev.timestamp,
+            ssid=new_ssid,
+            gateway_ip=new_router_ip,
+        )
+        # Clear stale previous-subnet LAN hosts so old-network inventory never
+        # lingers after commuting across networks; trigger an immediate sweep.
+        self._latest_lan = None
+        self._lan_selected_mac = None
+        if self._lan_inventory_poller is not None and callable(
+            getattr(self._lan_inventory_poller, "force_now", None)
+        ):
+            self._lan_inventory_poller.force_now()
+        if self._view_mode == "lan":
+            self._refresh_lan_panel()
+        self._maybe_refresh_dynamic_scene(same_network=False)
         # Re-record currently-active BLE devices in the new location epoch so a
         # continuously carried tracker triggers `follows_you` without needing
         # to TTL-expire and re-appear.
@@ -1561,6 +1582,57 @@ class DitingApp(App):
         self._last_event_at.clear()
         if self._mdns_poller is not None:
             self._mdns_poller.reset_network()
+
+    def _maybe_refresh_dynamic_scene(
+        self,
+        *,
+        same_network: bool = False,
+        visible_bssid_count: int | None = None,
+    ) -> bool:
+        """Re-evaluate unpinned scene on Wi-Fi transitions in the live TUI."""
+        from .. import lan_probes as _lan_probes
+        from .. import scene as _scene_mod
+        from ..cli import args as _cli_args
+
+        if self._scene_source in (_scene_mod.SOURCE_CLI, _scene_mod.SOURCE_ENV):
+            return False
+        conn = self._latest_connection
+        if conn is None:
+            return False
+        bssid_n = (
+            visible_bssid_count
+            if visible_bssid_count is not None
+            else len(getattr(self, "_cached_scan", None) or ())
+        )
+        resolved = _cli_args._resolve_dynamic_scene_for_connection(
+            conn,
+            visible_bssid_count=bssid_n,
+            current_scene=self._scene,
+            same_network=same_network,
+        )
+        if resolved is None:
+            return False
+        new_scene, new_source = resolved
+        self._scene_source = new_source
+        if new_scene == self._scene:
+            return False
+        self._scene = new_scene
+        _scene_mod.set_scene(new_scene)
+        defaults = _scene_mod.scene_defaults(new_scene)
+        if not (os.environ.get("DITING_BLE_PRESENCE_GATE") or "").strip():
+            new_gate = float(defaults.get("ble_presence_gate_s", 5.0))
+            if self._ble_poller is not None and hasattr(self._ble_poller, "_presence_gate_s"):
+                self._ble_poller._presence_gate_s = new_gate
+        if not (os.environ.get("DITING_LAN_PROBE") or "").strip():
+            new_probe = _lan_probes.resolve_lan_active_probe(
+                scene_default=bool(defaults.get("lan_active_probe", True)),
+            )
+            self._lan_active_probe = new_probe
+            if self._lan_inventory_poller is not None and hasattr(
+                self._lan_inventory_poller, "_active_probe_enabled"
+            ):
+                self._lan_inventory_poller._active_probe_enabled = new_probe
+        return True
 
     async def _consume_ble_events(self) -> None:
         """Drain BLE snapshots from the poller into the BLE panel.

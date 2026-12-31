@@ -37,36 +37,74 @@ _RETURNING_GAP_DAYS = 7  # was habitual, absent > this, now back -> returning
 
 # Bounds so the store can't grow without limit.
 _MAX_ENTITIES = 5000
+_MAX_BLE_ENTITIES = 1200
 _AGE_OUT_DAYS = 30
+_TRANSIENT_BLE_AGE_OUT_DAYS = 3
 
-# Apple Continuity, Microsoft CDP / Swift Pair, and Samsung Continuity
-# manufacturer payloads carry rotating random tokens/salts or generic shared
-# frames, so raw `manufacturer_hex` is NOT a stable per-device key — fall back
-# to `service_data_id`, `(vendor_id, name)`, or coarse vendor group (`ble:vg:`).
+# Rotating Continuity/CDP/Nearby, AP radio telemetry, mutating frame-counter,
+# and reserved/test company IDs whose raw `manufacturer_hex` is NOT a stable
+# per-device key — fall back to `service_data_id`, `(vendor_id, name)`, or
+# coarse vendor group (`ble:vg:<vendor>`).
 _COMPANY_APPLE = 0x004C
 _COMPANY_MICROSOFT = 0x0006
 _COMPANY_SAMSUNG = 0x0075
+_COMPANY_GOOGLE = 0x00E0
+_COMPANY_ARUBA = 0x011B
+_COMPANY_SONY = 0x012D
+_COMPANY_HUAWEI = 0x027D
+_COMPANY_XIAOMI = 0x038F
+_COMPANY_OPPO = 0x079A
+_COMPANY_HONOR = 0x09C6
+_COMPANY_RESERVED_TEST = 0xFFFF
 _ROTATING_MFG_VENDORS: frozenset[int] = frozenset({
     _COMPANY_APPLE,
     _COMPANY_MICROSOFT,
     _COMPANY_SAMSUNG,
+    _COMPANY_GOOGLE,
+    _COMPANY_ARUBA,
+    _COMPANY_SONY,
+    _COMPANY_HUAWEI,
+    _COMPANY_XIAOMI,
+    _COMPANY_OPPO,
+    _COMPANY_HONOR,
+    _COMPANY_RESERVED_TEST,
 })
 _PAYLOAD_KEY_MIN_HEXLEN = 8
 
 
 def _is_non_identifying_mfg_hex(mfg: str) -> bool:
-    """Return True when `mfg` is malformed, all-zero, or carries a rotating
-    Continuity/CDP little-endian company ID prefix (`4c00`, `0600`, `7500`)."""
+    """Return True when `mfg` is malformed, constant/sparse-zero, or carries a
+    rotating Continuity/CDP/telemetry/test little-endian company ID prefix."""
     try:
         blob = bytes.fromhex(mfg)
     except ValueError:
         return True
     if len(blob) < 4:
         return True
-    if all(b == 0 for b in blob) or all(b == 0 for b in blob[2:]):
+    body = blob[2:]
+    if len(set(body)) <= 1:
+        return True
+    if len(body) >= 6 and sum(1 for b in body if b != 0) <= 1:
         return True
     le_cid = blob[0] | (blob[1] << 8)
     return le_cid in _ROTATING_MFG_VENDORS
+
+
+def _is_stale_raw_ble_key(key: str) -> bool:
+    """Return True if `key` is a persisted raw `ble:<hex>` key whose payload is
+    now recognized as rotating/non-identifying bloat."""
+    if not key.startswith("ble:"):
+        return False
+    ident = key[4:]
+    if ident.startswith(("ruuvi:", "ibeacon:", "sd:", "vn:", "vg:")):
+        return False
+    if len(ident) < _PAYLOAD_KEY_MIN_HEXLEN or (len(ident) % 2) != 0:
+        return False
+    try:
+        bytes.fromhex(ident)
+    except ValueError:
+        return False
+    return _is_non_identifying_mfg_hex(ident)
 
 FIRST_TIME = "first_time"
 OCCASIONAL = "occasional"
@@ -259,6 +297,11 @@ class _Record:
     muted_until: str | None = None
     alias: str | None = None
     trust_state: str | None = None
+    label: str | None = None
+    device_class: str | None = None
+    last_ip: str | None = None
+    scenes_seen: set[str] = field(default_factory=set)
+    last_ssid: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -277,6 +320,16 @@ class _Record:
             out["alias"] = self.alias
         if self.trust_state in VALID_TRUST_STATES:
             out["trust_state"] = self.trust_state
+        if self.label:
+            out["label"] = self.label
+        if self.device_class:
+            out["device_class"] = self.device_class
+        if self.last_ip:
+            out["last_ip"] = self.last_ip
+        if self.scenes_seen:
+            out["scenes_seen"] = sorted(self.scenes_seen)
+        if self.last_ssid:
+            out["last_ssid"] = self.last_ssid
         return out
 
     @classmethod
@@ -309,6 +362,12 @@ class _Record:
             else None
         )
         trusted = bool(o.get("trusted", False)) or trust_state == "confirmed"
+        raw_scenes = o.get("scenes_seen")
+        scenes_seen = (
+            {s.strip() for s in raw_scenes if isinstance(s, str) and s.strip()}
+            if isinstance(raw_scenes, list)
+            else set()
+        )
         return cls(
             kind=str(o["kind"]),
             first_seen_ever=str(o["first_seen_ever"]),
@@ -324,6 +383,27 @@ class _Record:
             ),
             alias=alias,
             trust_state=trust_state,
+            label=(
+                o["label"].strip()
+                if isinstance(o.get("label"), str) and o["label"].strip()
+                else None
+            ),
+            device_class=(
+                o["device_class"].strip()
+                if isinstance(o.get("device_class"), str) and o["device_class"].strip()
+                else None
+            ),
+            last_ip=(
+                o["last_ip"].strip()
+                if isinstance(o.get("last_ip"), str) and o["last_ip"].strip()
+                else None
+            ),
+            scenes_seen=scenes_seen,
+            last_ssid=(
+                o["last_ssid"].strip()
+                if isinstance(o.get("last_ssid"), str) and o["last_ssid"].strip()
+                else None
+            ),
         )
 
 
@@ -367,6 +447,7 @@ class FamiliarityStore:
         self._lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._records: dict[str, _Record] = {}
+        self._dirty: bool = False
         self._dirty_meta_keys: set[str] = set()
         self._deleted_keys: set[str] = set()
         self._loaded_mtime_ns: int | None = None
@@ -404,6 +485,10 @@ class FamiliarityStore:
                 self._records[key] = _Record.from_json(obj)
             except (KeyError, TypeError, ValueError):
                 continue  # skip the corrupt record, keep the rest
+        before_n = len(self._records)
+        self._prune_legacy_ble_unlocked()
+        if len(self._records) != before_n:
+            self._dirty = True
 
     def reload_if_changed(self) -> bool:
         """Merge newer peer-process mutations (aliases, trust states, mutes)
@@ -461,7 +546,35 @@ class FamiliarityStore:
                 cur.trust_state = disk_rec.trust_state
                 cur.trusted = disk_rec.trusted
                 cur.muted_until = disk_rec.muted_until
+            if not cur.label and disk_rec.label:
+                cur.label = disk_rec.label
+            if not cur.device_class and disk_rec.device_class:
+                cur.device_class = disk_rec.device_class
+            if not cur.last_ip and disk_rec.last_ip:
+                cur.last_ip = disk_rec.last_ip
+            cur.scenes_seen.update(disk_rec.scenes_seen)
+            if not cur.last_ssid and disk_rec.last_ssid:
+                cur.last_ssid = disk_rec.last_ssid
+        # Self-heal legacy rotating BLE raw-hex records on load so in-memory
+        # entity counts and the next flush compact any bloated store.
+        before_n = len(self._records)
+        self._prune_legacy_ble_unlocked()
+        if len(self._records) != before_n:
+            self._dirty = True
         return True
+
+    def _prune_legacy_ble_unlocked(self) -> None:
+        drop = [
+            k
+            for k, r in self._records.items()
+            if _is_stale_raw_ble_key(k)
+            and not r.trusted
+            and not r.alias
+            and r.trust_state not in VALID_TRUST_STATES
+            and not r.muted_until
+        ]
+        for k in drop:
+            self._records.pop(k, None)
 
     # ---- observe ----
 
@@ -488,7 +601,62 @@ class FamiliarityStore:
                 rec.last_seen = ts
                 rec.total_sightings += 1
                 rec.days.add(day)
+            self._dirty = True
             return cls
+
+    def enrich_lan_host(
+        self,
+        key: str | None,
+        *,
+        label: str | None = None,
+        device_class: str | None = None,
+        ip: str | None = None,
+        scene: str | None = None,
+        ssid: str | None = None,
+    ) -> None:
+        """Attach non-spoofed context (hostname/Bonjour, class, IP, active scene)
+        to an observed LAN familiarity record for weekly report readability."""
+        if not key:
+            return
+        with self._lock:
+            rec = self._records.get(key)
+            if rec is None:
+                return
+            changed = False
+            clean_label = label.strip() if isinstance(label, str) and label.strip() else None
+            if clean_label and clean_label != "—" and rec.label != clean_label:
+                rec.label = clean_label
+                changed = True
+            clean_cls = (
+                device_class.strip()
+                if isinstance(device_class, str) and device_class.strip()
+                else None
+            )
+            if clean_cls and rec.device_class != clean_cls:
+                rec.device_class = clean_cls
+                changed = True
+            clean_ip = ip.strip() if isinstance(ip, str) and ip.strip() else None
+            if clean_ip and rec.last_ip != clean_ip:
+                rec.last_ip = clean_ip
+                changed = True
+            clean_scene = (
+                scene.strip()
+                if isinstance(scene, str) and scene.strip()
+                else None
+            )
+            if clean_scene and clean_scene not in rec.scenes_seen:
+                rec.scenes_seen.add(clean_scene)
+                changed = True
+            clean_ssid = (
+                ssid.strip()
+                if isinstance(ssid, str) and ssid.strip()
+                else None
+            )
+            if clean_ssid and rec.last_ssid != clean_ssid:
+                rec.last_ssid = clean_ssid
+                changed = True
+            if changed:
+                self._dirty = True
 
     def observe_left(self, key: str | None, dwell_s: float) -> None:
         """Fold an observed dwell (seen→left span) into the entity's EWMA."""
@@ -508,6 +676,7 @@ class FamiliarityStore:
                 dwell_s if rec.dwell_ewma_s is None
                 else 0.3 * dwell_s + 0.7 * rec.dwell_ewma_s
             )
+            self._dirty = True
 
     # ---- user feedback (trust / mute) ----
 
@@ -718,13 +887,39 @@ class FamiliarityStore:
     def flush(self, now: datetime | None = None) -> None:
         import fcntl
 
+        explicit_now = now is not None
         now = _aware(now) if now is not None else datetime.now().astimezone()
         with self._io_lock:
+            with self._lock:
+                disk_changed = False
+                if self._path.exists():
+                    try:
+                        disk_changed = self._path.stat().st_mtime_ns != self._loaded_mtime_ns
+                    except OSError:
+                        disk_changed = False
+                if (
+                    not explicit_now
+                    and not self._dirty
+                    and not self._dirty_meta_keys
+                    and not self._deleted_keys
+                    and not disk_changed
+                    and (not self._records or self._path.exists())
+                ):
+                    return
             lock_fd = None
             try:
                 self._path.parent.mkdir(parents=True, exist_ok=True)
                 lock_path = self._path.with_name(self._path.name + ".lock")
-                lock_fd = open(lock_path, "a+", encoding="utf-8")
+                raw_fd = os.open(
+                    str(lock_path),
+                    os.O_CREAT | os.O_RDWR,
+                    0o600,
+                )
+                try:
+                    os.fchmod(raw_fd, 0o600)
+                except OSError:
+                    pass
+                lock_fd = os.fdopen(raw_fd, "a+", encoding="utf-8")
                 fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
             except OSError:
                 if lock_fd is not None:
@@ -751,6 +946,7 @@ class FamiliarityStore:
                         self._loaded_mtime_ns = self._path.stat().st_mtime_ns
                     except OSError:
                         pass
+                    self._dirty = False
                     self._dirty_meta_keys.clear()
                     self._deleted_keys.clear()
             except OSError:
@@ -777,14 +973,47 @@ class FamiliarityStore:
                         return True
                 return False
 
+            # Purge legacy rotating/non-identifying raw-hex BLE records first.
+            self._prune_legacy_ble_unlocked()
+
             # Age out stale entities, preserving trusted + actively muted rows.
-            # Unparseable last_seen falls back to epoch-0 (expired), never `now`.
+            # Transient single-day BLE passers-by (`<=1 day, <=2 sightings`)
+            # age out after 3 days instead of 30 days to prevent street bloat.
             epoch0 = datetime(1970, 1, 1, tzinfo=timezone.utc)
             cutoff = now - timedelta(days=_AGE_OUT_DAYS)
+            transient_ble_cutoff = now - timedelta(days=_TRANSIENT_BLE_AGE_OUT_DAYS)
+
+            def _is_live(key: str, rec: _Record) -> bool:
+                if _is_pinned(rec):
+                    return True
+                last = _parse(rec.last_seen) or epoch0
+                if (
+                    rec.kind == "ble"
+                    and not key.startswith("ble:vg:")
+                    and len(rec.days) <= 1
+                    and rec.total_sightings <= 2
+                ):
+                    return last >= transient_ble_cutoff
+                return last >= cutoff
+
             live = {
                 k: r for k, r in self._records.items()
-                if _is_pinned(r) or (_parse(r.last_seen) or epoch0) >= cutoff
+                if _is_live(k, r)
             }
+            # Per-kind BLE quota so noisy RF streets never evict LAN/AP/Bonjour.
+            unpinned_ble = [
+                (k, r)
+                for k, r in live.items()
+                if r.kind == "ble" and not _is_pinned(r)
+            ]
+            if len(unpinned_ble) > _MAX_BLE_ENTITIES:
+                unpinned_ble.sort(
+                    key=lambda kv: _parse(kv[1].last_seen) or epoch0,
+                    reverse=True,
+                )
+                for drop_k, _ in unpinned_ble[_MAX_BLE_ENTITIES:]:
+                    live.pop(drop_k, None)
+
             if len(live) > _MAX_ENTITIES:
                 pinned = {k: r for k, r in live.items() if _is_pinned(r)}
                 unpinned = [

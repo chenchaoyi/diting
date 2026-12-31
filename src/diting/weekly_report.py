@@ -205,21 +205,22 @@ def _read_recent_log_events(
 
 
 _ISOLATED_ROUTER_COPP_MAX_S = 30.0
+_ISOLATED_ROUTER_UNROUTED_MIN_S = 300.0
 _OUTAGE_OVERLAP_PAD_S = 15.0
 
 
-def _filter_isolated_router_copp_blips(
+def _split_isolated_router_artifacts(
     outages: list[OutageRecord],
-) -> list[OutageRecord]:
-    """Exclude short (<30s) isolated `router` `loss_burst` intervals that have
-    zero overlapping `wan` or `wifi` outage.
-
-    When upstream WAN forwarding and Wi-Fi association stayed continuously up,
-    a brief gateway-only ICMP drop is control-plane CoPP rate limiting (common
-    on enterprise gateways), not a data-plane connectivity outage.
+) -> tuple[list[OutageRecord], list[tuple[float, float]]]:
+    """Separate real data-plane outages from isolated `router` `loss_burst`
+    artifacts that have zero overlapping `wan` or `wifi` outage:
+    - brief `< 30 s` gateway ICMP CoPP rate-limiting blips, and
+    - sustained `> 300 s` unassociated commute / stealth-ICMP spans where
+      upstream WAN/Wi-Fi never recorded an outage.
+    Returns `(kept_outages, filtered_windows_utc)`.
     """
     if not outages:
-        return []
+        return [], []
     non_router_spans: list[tuple[float, float]] = []
     for rec in outages:
         if rec.target == "router":
@@ -233,11 +234,16 @@ def _filter_isolated_router_copp_blips(
         non_router_spans.append((st_s - _OUTAGE_OVERLAP_PAD_S, en_s + _OUTAGE_OVERLAP_PAD_S))
 
     kept: list[OutageRecord] = []
+    filtered_windows: list[tuple[float, float]] = []
     for rec in outages:
+        dur_s = float(rec.duration_s)
         if (
             rec.target == "router"
             and rec.cause == "loss_burst"
-            and float(rec.duration_s) < _ISOLATED_ROUTER_COPP_MAX_S
+            and (
+                dur_s < _ISOLATED_ROUTER_COPP_MAX_S
+                or dur_s > _ISOLATED_ROUTER_UNROUTED_MIN_S
+            )
         ):
             st = _parse_iso_utc(rec.started_at)
             if st is not None:
@@ -246,15 +252,23 @@ def _filter_isolated_router_copp_blips(
                 en_s = (
                     en.timestamp()
                     if en is not None
-                    else (st_s + max(0.0, float(rec.duration_s)))
+                    else (st_s + max(0.0, dur_s))
                 )
                 overlaps = any(
                     not (en_s < w_st or st_s > w_en)
                     for (w_st, w_en) in non_router_spans
                 )
                 if not overlaps:
+                    filtered_windows.append((st_s - 5.0, en_s + 5.0))
                     continue
         kept.append(rec)
+    return kept, filtered_windows
+
+
+def _filter_isolated_router_copp_blips(
+    outages: list[OutageRecord],
+) -> list[OutageRecord]:
+    kept, _ = _split_isolated_router_artifacts(outages)
     return kept
 
 
@@ -374,12 +388,28 @@ def _detect_peak_issue_window(hour_weights: list[float]) -> str | None:
     return f"{best_h:02d}:00-{end_h:02d}:00"
 
 
+def _is_locally_administered_mac(mac: str) -> bool:
+    parts = mac.strip().lower().split(":")
+    if len(parts) != 6:
+        return False
+    try:
+        first_octet = int(parts[0], 16)
+    except ValueError:
+        return False
+    return bool(first_octet & 0x02) and not bool(first_octet & 0x01)
+
+
 def _analyze_familiarity_devices(
     path: Path,
     *,
     cutoff_local: datetime,
     ref_local: datetime,
+    active_scene: str | None = None,
+    active_ssid: str | None = None,
 ) -> dict[str, Any]:
+    from .familiarity import _is_stale_raw_ble_key
+    from .i18n import t
+
     empty = {
         "new_lan_count": 0,
         "new_ble_count": 0,
@@ -406,12 +436,16 @@ def _analyze_familiarity_devices(
     new_ble = 0
     active_lan = 0
     unconfirmed_lan = 0
-    candidates: list[tuple[tuple[int, float, int], dict[str, Any]]] = []
+    candidates: list[tuple[tuple[int, int, int, int, float, int], dict[str, Any]]] = []
 
     for key, raw in records.items():
         if not isinstance(key, str) or not isinstance(raw, dict):
             continue
-        if key.startswith("alert:") or key.startswith("ble:vg:"):
+        if (
+            key.startswith("alert:")
+            or key.startswith("ble:vg:")
+            or _is_stale_raw_ble_key(key)
+        ):
             continue
         kind = str(raw.get("kind") or "")
         if kind not in ("lan", "ble"):
@@ -454,21 +488,6 @@ def _analyze_familiarity_devices(
             except ValueError:
                 is_new = False
 
-        if kind == "lan":
-            active_lan += 1
-            if is_new:
-                new_lan += 1
-        elif kind == "ble" and is_new:
-            new_ble += 1
-
-        trust_state = raw.get("trust_state")
-        trusted = bool(raw.get("trusted", False)) or trust_state == "confirmed"
-        if kind == "lan" and not trusted:
-            unconfirmed_lan += 1
-
-        if trusted:
-            continue
-        # Only rank LAN hosts or suspicious/multi-day BLE entities in dwell list.
         raw_days = raw.get("days")
         days_in_win = (
             sorted(
@@ -479,9 +498,6 @@ def _analyze_familiarity_devices(
             else []
         )
         days_seen = max(1, len(days_in_win))
-        if kind == "ble" and days_seen < 2 and trust_state != "suspicious":
-            continue
-
         raw_dwell = raw.get("dwell_ewma_s")
         dwell_s = (
             round(float(raw_dwell), 1)
@@ -492,15 +508,101 @@ def _analyze_familiarity_devices(
             else 0.0
         )
         sightings = int(raw.get("total_sightings") or 0)
+
+        # Scope home LAN warnings away from foreign office/public peers when
+        # scene/SSID provenance is recorded on the LAN entity.
+        raw_scenes = raw.get("scenes_seen")
+        scenes_seen = (
+            {s for s in raw_scenes if isinstance(s, str) and s}
+            if isinstance(raw_scenes, list)
+            else set()
+        )
+        rec_ssid = (
+            raw.get("last_ssid").strip()
+            if isinstance(raw.get("last_ssid"), str) and raw.get("last_ssid").strip()
+            else None
+        )
+        if kind == "lan" and active_scene == "home":
+            if scenes_seen and "home" not in scenes_seen:
+                continue
+            if (
+                not scenes_seen
+                and active_ssid
+                and rec_ssid
+                and rec_ssid != active_ssid
+            ):
+                continue
+
+        if kind == "lan":
+            active_lan += 1
+            if is_new:
+                new_lan += 1
+        elif kind == "ble" and is_new:
+            # Exclude single-sighting transient iBeacon / raw-hex street beacons
+            # from inflating `new_ble_count` while counting named/decoded BLE devices.
+            is_raw_hex_ident = (
+                len(ident) >= 8
+                and (len(ident) % 2) == 0
+                and all(ch in "0123456789abcdefABCDEF" for ch in ident)
+            )
+            if (
+                (ident.startswith("ibeacon:") or is_raw_hex_ident)
+                and days_seen < 2
+                and dwell_s < 60.0
+                and sightings < 3
+            ):
+                pass
+            else:
+                new_ble += 1
+
+        trust_state = raw.get("trust_state")
+        trusted = bool(raw.get("trusted", False)) or trust_state == "confirmed"
+        if kind == "lan" and not trusted:
+            unconfirmed_lan += 1
+
+        if trusted:
+            continue
+        if kind == "ble" and days_seen < 2 and trust_state != "suspicious":
+            continue
+
         alias = (
             raw.get("alias").strip()
             if isinstance(raw.get("alias"), str) and raw.get("alias").strip()
             else None
         )
+        label = (
+            raw.get("label").strip()
+            if isinstance(raw.get("label"), str) and raw.get("label").strip()
+            else None
+        )
+        device_class = (
+            raw.get("device_class").strip()
+            if isinstance(raw.get("device_class"), str) and raw.get("device_class").strip()
+            else None
+        )
+        last_ip = (
+            raw.get("last_ip").strip()
+            if isinstance(raw.get("last_ip"), str) and raw.get("last_ip").strip()
+            else None
+        )
         vendor: str | None = None
+        is_random_mac = False
+        has_named_context = bool(alias or label)
         if kind == "lan":
+            is_random_mac = _is_locally_administered_mac(ident)
             vendor = lookup_oui_vendor(ident, ma_l=ma_l, ma_m=ma_m, ma_s=ma_s)
-            display_id = ident
+            if is_random_mac and vendor is None and not alias:
+                short_mac = (
+                    f"{ident[:5]}…{ident[-5:]}" if len(ident) >= 17 else ident
+                )
+                if label:
+                    display_id = f"{label} ({short_mac})"
+                else:
+                    display_id = f"{t('Private Wi-Fi Device')} ({short_mac})"
+            elif label and not alias:
+                display_id = f"{label} ({ident})"
+            else:
+                display_id = ident
         else:
             assert ble_label is not None
             display_id = ble_label[:16] + "…" if len(ble_label) > 18 else ble_label
@@ -508,6 +610,7 @@ def _analyze_familiarity_devices(
         entry: dict[str, Any] = {
             "kind": kind,
             "id": display_id,
+            "raw_id": ident,
             "trust_state": (
                 trust_state
                 if trust_state in ("unconfirmed", "suspicious")
@@ -521,6 +624,14 @@ def _analyze_familiarity_devices(
         }
         if alias:
             entry["alias"] = alias
+        if label:
+            entry["label"] = label
+        if device_class:
+            entry["device_class"] = device_class
+        if last_ip:
+            entry["last_ip"] = last_ip
+        if is_random_mac:
+            entry["is_randomised_mac"] = True
         if vendor:
             entry["vendor"] = vendor
         if isinstance(first_str, str):
@@ -529,6 +640,7 @@ def _analyze_familiarity_devices(
             1 if entry["trust_state"] == "suspicious" else 0,
             1 if kind == "lan" else 0,
             days_seen,
+            1 if (has_named_context or vendor) else 0,
             dwell_s,
             sightings,
         )
@@ -551,6 +663,8 @@ def build_weekly_report(
     outage_store: OutageStore | None = None,
     familiarity_path: Path | None = None,
     logs_dirs: list[Path] | None = None,
+    active_scene: str | None = None,
+    active_ssid: str | None = None,
 ) -> dict[str, Any]:
     """Build a structured 7x24 network stability & unfamiliar device report."""
     if now is None:
@@ -568,7 +682,7 @@ def build_weekly_report(
 
     store = outage_store if outage_store is not None else OutageStore()
     raw_outages: list[OutageRecord] = store.read_recent(days=clean_days, now=ref_utc)
-    outages: list[OutageRecord] = _filter_isolated_router_copp_blips(raw_outages)
+    outages, filtered_router_windows_utc = _split_isolated_router_artifacts(raw_outages)
     overall = summarize_outages(outages, days=clean_days, now=ref_utc)
 
     by_target: dict[str, list[OutageRecord]] = {"wan": [], "router": [], "wifi": []}
@@ -615,6 +729,9 @@ def build_weekly_report(
     def _overlaps_recorded_outage(ev_epoch: float) -> bool:
         return any(ws <= ev_epoch <= we for ws, we in outage_windows_utc)
 
+    def _overlaps_filtered_router_artifact(ev_epoch: float) -> bool:
+        return any(ws <= ev_epoch <= we for ws, we in filtered_router_windows_utc)
+
     spike_count = 0
     burst_count = 0
     standalone_burst_count = 0
@@ -635,8 +752,14 @@ def build_weekly_report(
             spikes_by_day[day_key] = spikes_by_day.get(day_key, 0) + 1
             hour_weights[h] += 1.0
         elif ev_type == "loss_burst":
+            ev_ts = dt_utc.timestamp()
+            if (
+                ev.get("target") == "router"
+                and _overlaps_filtered_router_artifact(ev_ts)
+            ):
+                continue
             burst_count += 1
-            if not _overlaps_recorded_outage(dt_utc.timestamp()):
+            if not _overlaps_recorded_outage(ev_ts):
                 standalone_burst_count += 1
                 standalone_bursts_by_day[day_key] = (
                     standalone_bursts_by_day.get(day_key, 0) + 1
@@ -807,6 +930,8 @@ def build_weekly_report(
         fam_file,
         cutoff_local=cutoff_local,
         ref_local=ref_local,
+        active_scene=active_scene,
+        active_ssid=active_ssid,
     )
 
     dominant_fault: str = "none"
@@ -878,7 +1003,12 @@ def compact_weekly_summary(report: dict[str, Any]) -> dict[str, Any]:
             {
                 "kind": d.get("kind"),
                 "id": d.get("id"),
+                "raw_id": d.get("raw_id") or d.get("id"),
                 "alias": d.get("alias"),
+                "label": d.get("label"),
+                "device_class": d.get("device_class"),
+                "last_ip": d.get("last_ip"),
+                "is_randomised_mac": bool(d.get("is_randomised_mac", False)),
                 "vendor": d.get("vendor"),
                 "trust_state": d.get("trust_state"),
                 "days_seen": d.get("days_seen"),
@@ -897,22 +1027,27 @@ class WeeklySummaryCache:
         self._ttl_s = max(1.0, float(ttl_s))
         self._monotonic = monotonic
         self._cached_at: float | None = None
+        self._cached_ctx: tuple[str | None, str | None] | None = None
         self._cached: dict[str, Any] | None = None
 
     def invalidate(self) -> None:
         self._cached_at = None
+        self._cached_ctx = None
         self._cached = None
 
     def get(self, **kwargs: Any) -> dict[str, Any]:
         now_m = self._monotonic()
+        ctx = (kwargs.get("active_scene"), kwargs.get("active_ssid"))
         if (
             self._cached is not None
             and self._cached_at is not None
+            and self._cached_ctx == ctx
             and (now_m - self._cached_at) < self._ttl_s
         ):
             return self._cached
         summary = compact_weekly_summary(build_weekly_report(**kwargs))
         self._cached = summary
+        self._cached_ctx = ctx
         self._cached_at = now_m
         return summary
 
