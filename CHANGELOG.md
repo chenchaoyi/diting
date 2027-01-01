@@ -11,6 +11,25 @@ behaviours between releases.
 
 ## [Unreleased]
 
+## [3.3.0] — 2027-01-01
+
+Minor release. **Closed-loop Menu Bar `Device Review` & `Activity & Outage Log` drawers, actionable `Security Checkup` UPnP rule breakdown & remediation playbooks, warm `daemon-inventory.json` LAN/BLE checkup fusion, `diting devices` & `diting history` CLIs + TUI startup history pre-seeding, encrypted `companion.hello` mobile peer identity, and stale Menu Bar version-skew self-healing.**
+
+### Added
+
+- **Closed-loop Menu Bar `Device Review` & `Activity & Outage Log` drawers (`diting.app`).** Clicking the `N unconfirmed` warning pill or any `[LAN]` preview row opens an inline `Device Review` drawer (`Active now` vs `Past 7d`) with one-click `Trust`, `Flag`, and `Trust All Active (N)` actions backed by instant `st_mtime_ns` 7-day report invalidation; clicking `Outages N` or the footer `History` button opens a filterable `Activity & Outage Log` drawer (`All` / `Outages` / `Network` / `Security`) with timestamps, durations, fault attribution, `Copy Log`, and 7-day daily bar tooltips, plus explicit `Copy 7d Report` button copy.
+- **`diting devices` & `diting history` CLIs (18 canonical verbs) and TUI `EventRing` startup pre-seeding.** Adds `diting devices [list|trust|flag|reset|trust-active]` for LAN/BLE trust triage and `diting history [--category all|outages|network|security] [--since 24h|7d] [--limit N] [--json]` merging `daemon-outages.jsonl` with high-signal `daemon-events.jsonl` entries; pre-seeds the TUI live `EventRing` (`e` / `Log` tab) with recent persisted daemon history on launch.
+- **Encrypted `companion.hello` mobile peer identity (`companion-protocol` v4).** Paired phones announce their end-to-end encrypted device identity (`peer_id`, `device_name`, `model`, `platform`, `os_version`, `app_version`), persisted locally in `0o600` `~/.diting/diting-companion-peers.json` (never visible in plaintext to the blind relay) and surfaced across the Menu Bar `Mobile Companion` card, `diting companion status [--json]`, and `daemon-status.json`.
+
+### Changed
+
+- **Actionable `Security Checkup` UPnP rule breakdown, per-plane remediation playbooks, and warm daemon inventory fusion.** Enriches UPnP IGD port-forwarding findings with mapped internal LAN host labels (`proto ext_port -> client_ip:int_port (Host Name) — "desc"`), attaches localized `Next step` remediation guidance across all 4 checkup planes plus a strict RFC 1918 private-IPv4 `Open Router Admin` button, and fuses warm (`<= 30s`, same gateway/SSID) `0o600` `~/.diting/daemon-inventory.json` LAN + BLE snapshots into `diting checkup` so 8-second standalone checkups inherit continuous BLE advertisements and quiet Wi-Fi hosts without competing for a second CoreBluetooth session.
+- **Active-subnet home unconfirmed scoping & aligned `diting outages` filtering.** Excludes legacy unattributed (`scenes_seen == []` and `last_ssid == ""`) office MAC ghosts from `home` unconfirmed counts unless active on the current subnet (`active_unconfirmed_lan_count`), and filters `< 30s` router CoPP blips and `> 300s` isolated unrouted commute artifacts by default in `diting outages` (with `--raw` for unfiltered inspection) so CLI counts match the 7-day health report and Menu Bar.
+
+### Fixed
+
+- **Automatic stale Menu Bar version-skew detection & self-relaunch.** Both `diting daemon` (`_refresh_stale_menubar_only`, `_ensure_fresh_menubar_running`) and `MenuBarController` (`maybeRelaunchIfBundleUpgradedOnDisk`) detect when an in-memory `diting-app` process lags behind the upgraded bundle/CLI version on disk and cleanly restart it so legacy pre-upgrade Menu Bar binaries never linger in memory across upgrades.
+
 ## [3.2.2] — 2026-12-31
 
 Patch release. **CoreWLAN idle-AWDL disassociation & 45-minute commute false-outage elimination, companion Menu Bar LaunchAgent auto-start & `.command` launcher hygiene, dynamic unpinned scene re-evaluation (`office` → `home`), familiarity BLE compaction & home-scoped LAN warning hygiene, in-place copy-truncate daemon log rotation, and non-blocking companion control execution.**
