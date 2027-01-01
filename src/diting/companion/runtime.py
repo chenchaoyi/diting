@@ -703,6 +703,41 @@ def apply_control_command(
         )
 
 
+def _record_peer_from_sink(
+    sink: Any,
+    peer_info: Any,
+    *,
+    now=None,
+) -> dict[str, Any] | None:
+    if not isinstance(peer_info, dict):
+        return None
+    channel = getattr(sink, "channel", None)
+    if not isinstance(channel, str) or not channel:
+        st_obj = getattr(sink, "_state", None)
+        channel = getattr(st_obj, "channel", None)
+    state_path = getattr(sink, "_state_path", None)
+    from .state import default_state_path, load_state, record_paired_peer
+
+    eff_path = state_path if isinstance(state_path, Path) else default_state_path()
+    if not isinstance(channel, str) or not channel:
+        try:
+            loaded = load_state(eff_path)
+            channel = loaded.channel if loaded is not None else None
+        except Exception:
+            channel = None
+    if not isinstance(channel, str) or not channel:
+        return None
+    try:
+        return record_paired_peer(
+            channel,
+            peer_info,
+            state_path=eff_path,
+            now=now,
+        )
+    except Exception:
+        return None
+
+
 def _apply_control_command_inner(
     cmd: dict[str, Any],
     *,
@@ -719,6 +754,30 @@ def _apply_control_command_inner(
     port_scanner: Any,
     now=None,
 ) -> dict[str, Any]:
+    if isinstance(args.get("_client"), dict):
+        _record_peer_from_sink(sink, args["_client"], now=now)
+
+    if name == "companion.hello":
+        rec = _record_peer_from_sink(sink, args, now=now)
+        if rec is None:
+            return _emit_ack(
+                sink,
+                cmd_id=cmd_id,
+                cmd=name,
+                ok=False,
+                message="missing peer identity or pairing state",
+                now=now,
+            )
+        return _emit_ack(
+            sink,
+            cmd_id=cmd_id,
+            cmd=name,
+            ok=True,
+            message="peer registered",
+            detail={"peer_id": rec["peer_id"]},
+            now=now,
+        )
+
     if name in ("familiarity.trust", "alert.mute"):
         changed = apply_feedback_command(cmd, familiarity=familiarity, now=now)
         if changed and name == "familiarity.trust" and callable(on_lan_dirty):

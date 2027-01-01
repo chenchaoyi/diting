@@ -670,6 +670,124 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
                 )
                 assertVisibleOCR(r, "v3.1.1", scenario: name)
             }
+
+            // 4. Device Review drawer + History & Outage Log drawer + Paired Peer Identity
+            //    + UPnP Port-Forwarding Rules render with zero visual truncation in EN & ZH.
+            do {
+                let vm = MenuBarViewModel()
+                var s = MenuSnapshot()
+                s.daemonRunning = true
+                s.daemonPid = 50930
+                s.version = "3.3.0"
+                s.linkState = "associated"
+                s.ssid = "Home-5G"
+                s.rssiDbm = -50
+                s.gatewayRttMs = 2.5
+                s.wanRttMs = 12.1
+                s.lanCount = 8
+                s.bleCount = 32
+                s.companionPaired = true
+                s.companionAwaitingScan = false
+                s.companionPeers = [
+                    CompanionPeerItem(
+                        peerId: "a1b2c3d4e5f60718",
+                        deviceName: "iPhone 16 Pro",
+                        deviceModel: "iPhone 16 Pro",
+                        platform: "iOS",
+                        osVersion: "26.2",
+                        appVersion: "0.9.3+35",
+                        lastSeen: ISO8601DateFormatter().string(from: Date())
+                    )
+                ]
+                s.weekly = sampleWeekly(withIssues: true)
+                vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
+                vm.devicesExpanded = true
+                vm.devicesItems = [
+                    DeviceReviewItem(
+                        key: "lan:dc:a6:32:11:22:33",
+                        kind: "lan",
+                        rawId: "dc:a6:32:11:22:33",
+                        displayName: "DiskStation-NAS",
+                        vendor: "Synology",
+                        ip: "192.168.3.28",
+                        activeNow: true,
+                        trustState: "unconfirmed",
+                        daysSeen: 5,
+                        dwellEwmaS: 7200,
+                        todoHint: zh ? "若属于自有设备请点确认已知。" : "Confirm if this belongs to your household."
+                    )
+                ]
+                let devName = "\(langTag)-15-devices-drawer"
+                let rDev = try renderPopover(vm, artifactName: devName)
+                assertWidthAndNoVisualTruncation(rDev, scenario: devName)
+                assertVisibleOCR(rDev, zh ? "设备核查" : "Device Review", scenario: devName)
+                assertVisibleOCR(rDev, "iPhone 16 Pro", scenario: devName)
+
+                // Switch accordion to History & Outage Log drawer with expanded outage item.
+                vm.devicesExpanded = false
+                vm.historyExpanded = true
+                vm.historyCategory = "outages"
+                vm.historySince = "7d"
+                vm.historyCounts = ["all": 6, "outages": 6]
+                vm.historyItems = [
+                    HistoryTimelineItem(
+                        id: "out:1",
+                        ts: "2027-01-01T11:20:00+08:00",
+                        category: "outages",
+                        eventType: "outage",
+                        severity: "critical",
+                        target: "wan",
+                        durationS: 24.0,
+                        ssid: "Home-5G",
+                        gatewayIP: "192.168.3.1",
+                        title: zh ? "运营商外网中断 (24.0s)" : "ISP / WAN outage (24.0s)",
+                        summary: zh ? "路由器可达，上游超时" : "Router reachable, upstream timed out",
+                        todo: zh ? "请检查光猫链路。" : "Check optical modem link."
+                    )
+                ]
+                vm.historyExpandedItemID = "out:1"
+                let histName = "\(langTag)-16-history-drawer"
+                let rHist = try renderPopover(vm, artifactName: histName)
+                assertWidthAndNoVisualTruncation(rHist, scenario: histName)
+                assertVisibleOCR(rHist, zh ? "历史活动与断网日志" : "Activity & Outage Log", scenario: histName)
+
+                // Switch accordion to Checkup with UPnP port-forwarding rules + Open Router Admin.
+                vm.historyExpanded = false
+                vm.checkupExpanded = true
+                var upnpRep = sampleCheckup(withFindings: false)
+                upnpRep.verdict = "findings"
+                var gw = CheckupGatewaySnapshot()
+                gw.gatewayIP = "192.168.3.1"
+                gw.verdict = "findings"
+                gw.upnpCount = 2
+                gw.upnpRules = [
+                    CheckupUpnpRuleItem(
+                        id: "u1",
+                        proto: "TCP",
+                        externalPort: 51413,
+                        internalClient: "192.168.3.28",
+                        internalPort: 51413,
+                        descriptionText: "Transmission",
+                        hostLabel: "DiskStation"
+                    ),
+                    CheckupUpnpRuleItem(
+                        id: "u2",
+                        proto: "UDP",
+                        externalPort: 32400,
+                        internalClient: "192.168.3.28",
+                        internalPort: 32400,
+                        descriptionText: "Plex",
+                        hostLabel: "DiskStation"
+                    ),
+                ]
+                gw.findings = ["UPnP IGD has 2 active port-forwarding rule(s)"]
+                upnpRep.gateway = gw
+                vm.checkupReport = upnpRep
+                let upnpName = "\(langTag)-17-checkup-upnp-rules"
+                let rUpnp = try renderPopover(vm, artifactName: upnpName)
+                assertWidthAndNoVisualTruncation(rUpnp, scenario: upnpName)
+                assertVisibleOCR(rUpnp, zh ? "打开路由器后台" : "Open Router Admin", scenario: upnpName)
+            }
         }
     }
 }

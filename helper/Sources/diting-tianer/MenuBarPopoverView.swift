@@ -146,7 +146,150 @@ func formatWeeklyDwellShort(_ seconds: Double) -> String {
     return String(format: "%.0fs", s)
 }
 
-// MARK: - Snapshot, Weekly Summary & Inline Checkup Models
+/// Strictly validate that `raw` is a private RFC 1918 unicast router IPv4 address
+/// (`10.0.0.0/8`, `172.16.0.0/12`, or `192.168.0.0/16`) before offering `http://<ip>/`.
+func isPrivateRouterIPv4(_ raw: String?) -> Bool {
+    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
+        return false
+    }
+    let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 4 else { return false }
+    var octets: [Int] = []
+    for p in parts {
+        guard !p.isEmpty, p.allSatisfy(\.isNumber), let v = Int(p), (0...255).contains(v) else {
+            return false
+        }
+        octets.append(v)
+    }
+    if octets[3] == 0 || octets[3] == 255 {
+        return false
+    }
+    if octets[0] == 10 { return true }
+    if octets[0] == 172 && (16...31).contains(octets[1]) { return true }
+    if octets[0] == 192 && octets[1] == 168 { return true }
+    return false
+}
+
+func formatRelativeAgeShort(_ iso: String, zh: Bool, nowEpoch: Double = Date().timeIntervalSince1970) -> String? {
+    guard let ts = parseISO8601EpochSeconds(iso) else { return nil }
+    let delta = max(0.0, nowEpoch - ts)
+    if delta < 60.0 {
+        return zh ? "刚刚" : "just now"
+    }
+    if delta < 3600.0 {
+        let m = max(1, Int(delta / 60.0))
+        return zh ? "\(m)分钟前" : "\(m)m ago"
+    }
+    if delta < 86400.0 {
+        let h = max(1, Int(delta / 3600.0))
+        return zh ? "\(h)小时前" : "\(h)h ago"
+    }
+    let d = max(1, Int(delta / 86400.0))
+    return zh ? "\(d)天前" : "\(d)d ago"
+}
+
+// MARK: - Snapshot, Weekly Summary, Peer Identity, Devices, History & Checkup Models
+
+struct CompanionPeerItem: Equatable, Identifiable {
+    var peerId: String
+    var deviceName: String? = nil
+    var deviceModel: String? = nil
+    var platform: String? = nil
+    var osVersion: String? = nil
+    var appVersion: String? = nil
+    var firstSeen: String = ""
+    var lastSeen: String = ""
+
+    var id: String { peerId }
+
+    func primaryDisplayName(zh: Bool) -> String {
+        let name = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let model = deviceModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let genericNames: Set<String> = ["iphone", "ipad", "android", "mobile", "diting-mobile"]
+        if !name.isEmpty && !genericNames.contains(name.lowercased()) {
+            return name
+        }
+        if !model.isEmpty {
+            return model
+        }
+        if !name.isEmpty {
+            return name
+        }
+        return zh ? "已绑定手机" : "Paired Phone"
+    }
+
+    func compactVersionBadge() -> String? {
+        guard let rawVer = appVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawVer.isEmpty else {
+            return nil
+        }
+        // Strip `+build` suffix for compact Menu Bar subtitle (`0.9.3+35` -> `v0.9.3`).
+        let short = rawVer.split(separator: "+", maxSplits: 1).first.map(String.init) ?? rawVer
+        return short.hasPrefix("v") ? short : "v\(short)"
+    }
+
+    func detailLine(zh: Bool, nowEpoch: Double = Date().timeIntervalSince1970) -> String {
+        var parts: [String] = []
+        if let model = deviceModel?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !model.isEmpty,
+           model != primaryDisplayName(zh: zh) {
+            parts.append(model)
+        }
+        let plat = platform?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let osVer = osVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !plat.isEmpty && !osVer.isEmpty {
+            parts.append("\(plat) \(osVer)")
+        } else if !plat.isEmpty {
+            parts.append(plat)
+        }
+        if let v = compactVersionBadge() {
+            parts.append(v)
+        }
+        if let age = formatRelativeAgeShort(lastSeen, zh: zh, nowEpoch: nowEpoch) {
+            parts.append(age)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    static func parseList(_ data: Data, expectedChannel: String? = nil) -> [CompanionPeerItem] {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let arr = obj["peers"] as? [[String: Any]] else {
+            return []
+        }
+        if let expectedChannel, !expectedChannel.isEmpty,
+           let docChan = obj["channel"] as? String, !docChan.isEmpty,
+           docChan != expectedChannel {
+            return []
+        }
+        return arr.compactMap { raw in
+            guard let pid = (raw["peer_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !pid.isEmpty else {
+                return nil
+            }
+            return CompanionPeerItem(
+                peerId: pid,
+                deviceName: raw["device_name"] as? String,
+                deviceModel: raw["device_model"] as? String,
+                platform: raw["platform"] as? String,
+                osVersion: raw["os_version"] as? String,
+                appVersion: raw["app_version"] as? String,
+                firstSeen: (raw["first_seen"] as? String) ?? "",
+                lastSeen: (raw["last_seen"] as? String) ?? ""
+            )
+        }
+    }
+}
+
+struct WeeklyDailyBucketItem: Equatable, Identifiable {
+    var date: String
+    var score: Int?
+    var outages: Int = 0
+    var downtimeS: Double = 0.0
+    var spikes: Int = 0
+    var monitored: Bool = true
+
+    var id: String { date }
+}
 
 struct WeeklyDeviceDwellItem: Equatable, Identifiable {
     var id: String
@@ -156,6 +299,10 @@ struct WeeklyDeviceDwellItem: Equatable, Identifiable {
     var trustState: String
     var daysSeen: Int
     var dwellEwmaS: Double
+    var rawId: String? = nil
+    var label: String? = nil
+    var lastIp: String? = nil
+    var activeNow: Bool = false
 }
 
 struct WeeklySummarySnapshot: Equatable {
@@ -173,9 +320,11 @@ struct WeeklySummarySnapshot: Equatable {
     var peakIssueWindow: String? = nil
     var sparkline: String = ""
     var dailyScores: [Int] = []
+    var dailyBuckets: [WeeklyDailyBucketItem] = []
     var newLanCount: Int = 0
     var newBleCount: Int = 0
     var unconfirmedLanCount: Int = 0
+    var activeUnconfirmedLanCount: Int = 0
     var topUnconfirmed: [WeeklyDeviceDwellItem] = []
 
     static func parse(_ raw: [String: Any]?) -> WeeklySummarySnapshot? {
@@ -202,9 +351,28 @@ struct WeeklySummarySnapshot: Equatable {
         } else if let dsAny = raw["daily_scores"] as? [Any] {
             w.dailyScores = dsAny.compactMap { ($0 as? NSNumber)?.intValue }.map { max(0, min(100, $0)) }
         }
+        if let dbArr = raw["daily_buckets"] as? [[String: Any]] {
+            w.dailyBuckets = dbArr.compactMap { b in
+                guard let dt = b["date"] as? String, !dt.isEmpty else { return nil }
+                let sc = (b["score"] as? NSNumber)?.intValue.clamped(to: 0...100)
+                let out = (b["outages"] as? NSNumber)?.intValue ?? 0
+                let down = (b["downtime_s"] as? NSNumber)?.doubleValue ?? 0.0
+                let spk = (b["spikes"] as? NSNumber)?.intValue ?? 0
+                let mon = (b["monitored"] as? Bool) ?? true
+                return WeeklyDailyBucketItem(
+                    date: dt,
+                    score: sc,
+                    outages: out,
+                    downtimeS: down,
+                    spikes: spk,
+                    monitored: mon
+                )
+            }
+        }
         if let nl = raw["new_lan_count"] as? Int { w.newLanCount = nl }
         if let nb = raw["new_ble_count"] as? Int { w.newBleCount = nb }
         if let ul = raw["unconfirmed_lan_count"] as? Int { w.unconfirmedLanCount = ul }
+        if let aul = raw["active_unconfirmed_lan_count"] as? Int { w.activeUnconfirmedLanCount = aul }
         if let topArr = raw["top_unconfirmed"] as? [[String: Any]] {
             w.topUnconfirmed = topArr.compactMap { item in
                 guard let ident = item["id"] as? String, !ident.isEmpty else { return nil }
@@ -215,11 +383,194 @@ struct WeeklySummarySnapshot: Equatable {
                     vendor: item["vendor"] as? String,
                     trustState: (item["trust_state"] as? String) ?? "unconfirmed",
                     daysSeen: (item["days_seen"] as? Int) ?? 1,
-                    dwellEwmaS: (item["dwell_ewma_s"] as? Double) ?? 0.0
+                    dwellEwmaS: (item["dwell_ewma_s"] as? Double) ?? 0.0,
+                    rawId: item["raw_id"] as? String,
+                    label: item["label"] as? String,
+                    lastIp: item["last_ip"] as? String,
+                    activeNow: (item["active_now"] as? Bool) ?? false
                 )
             }
         }
         return w
+    }
+}
+
+private extension Int {
+    func clamped(to range: ClosedRange<Int>) -> Int {
+        Swift.min(range.upperBound, Swift.max(range.lowerBound, self))
+    }
+}
+
+enum DeviceReviewFilter: String, Equatable, CaseIterable {
+    case unconfirmed
+    case online
+    case suspicious
+    case all
+}
+
+struct DeviceReviewItem: Equatable, Identifiable {
+    var key: String
+    var kind: String
+    var rawId: String
+    var displayName: String
+    var alias: String? = nil
+    var label: String? = nil
+    var vendor: String? = nil
+    var deviceClass: String? = nil
+    var ip: String? = nil
+    var activeNow: Bool = false
+    var isNew: Bool = false
+    var isRandomisedMac: Bool = false
+    var isGateway: Bool = false
+    var isSelf: Bool = false
+    var trustState: String = "unconfirmed"
+    var daysSeen: Int = 1
+    var dwellEwmaS: Double = 0.0
+    var todoHint: String? = nil
+
+    var id: String { key }
+
+    /// Clean display name guaranteed free of Unicode `…` so OCR truncation guards
+    /// never mistake middle-shortened MAC hints for text clipping.
+    var cleanTitle: String {
+        let base = displayName.replacingOccurrences(of: "…", with: "..")
+        return base.isEmpty ? rawId : base
+    }
+
+    static func parseResponse(_ data: Data) -> (
+        items: [DeviceReviewItem],
+        onlineLan: Int,
+        unconfirmedLan: Int,
+        activeUnconfirmedLan: Int,
+        suspicious: Int
+    )? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let arr = obj["devices"] as? [[String: Any]] else {
+            return nil
+        }
+        let counts = (obj["counts"] as? [String: Any]) ?? [:]
+        let items: [DeviceReviewItem] = arr.compactMap { d in
+            guard let key = d["key"] as? String, !key.isEmpty else { return nil }
+            let rawId = (d["raw_id"] as? String) ?? key
+            let disp = (d["display_name"] as? String) ?? rawId
+            return DeviceReviewItem(
+                key: key,
+                kind: (d["kind"] as? String) ?? "lan",
+                rawId: rawId,
+                displayName: disp,
+                alias: d["alias"] as? String,
+                label: d["label"] as? String,
+                vendor: d["vendor"] as? String,
+                deviceClass: d["device_class"] as? String,
+                ip: d["ip"] as? String,
+                activeNow: (d["active_now"] as? Bool) ?? false,
+                isNew: (d["is_new"] as? Bool) ?? false,
+                isRandomisedMac: (d["is_randomised_mac"] as? Bool) ?? false,
+                isGateway: (d["is_gateway"] as? Bool) ?? false,
+                isSelf: (d["is_self"] as? Bool) ?? false,
+                trustState: (d["trust_state"] as? String) ?? "unconfirmed",
+                daysSeen: (d["days_seen"] as? NSNumber)?.intValue ?? 1,
+                dwellEwmaS: (d["dwell_ewma_s"] as? NSNumber)?.doubleValue ?? 0.0,
+                todoHint: d["todo_hint"] as? String
+            )
+        }
+        return (
+            items: items,
+            onlineLan: (counts["online_lan"] as? NSNumber)?.intValue ?? 0,
+            unconfirmedLan: (counts["unconfirmed_lan"] as? NSNumber)?.intValue ?? 0,
+            activeUnconfirmedLan: (counts["active_unconfirmed_lan"] as? NSNumber)?.intValue ?? 0,
+            suspicious: (counts["suspicious"] as? NSNumber)?.intValue ?? 0
+        )
+    }
+}
+
+struct HistoryTimelineItem: Equatable, Identifiable {
+    var id: String
+    var ts: String
+    var endedAt: String? = nil
+    var category: String
+    var eventType: String
+    var severity: String
+    var target: String? = nil
+    var durationS: Double? = nil
+    var ssid: String? = nil
+    var bssid: String? = nil
+    var gatewayIP: String? = nil
+    var ip: String? = nil
+    var mac: String? = nil
+    var title: String
+    var summary: String
+    var todo: String? = nil
+
+    var shortTimestamp: String {
+        if let epoch = parseISO8601EpochSeconds(ts) {
+            let dt = Date(timeIntervalSince1970: epoch)
+            let fmt = DateFormatter()
+            fmt.dateFormat = "MM-dd HH:mm:ss"
+            return fmt.string(from: dt)
+        }
+        return String(ts.prefix(19))
+    }
+
+    static func parseResponse(_ data: Data) -> (items: [HistoryTimelineItem], counts: [String: Int])? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let arr = obj["entries"] as? [[String: Any]] else {
+            return nil
+        }
+        var counts: [String: Int] = [:]
+        if let rawCounts = obj["counts"] as? [String: Any] {
+            for (k, v) in rawCounts {
+                if let n = (v as? NSNumber)?.intValue {
+                    counts[k] = n
+                }
+            }
+        }
+        let items: [HistoryTimelineItem] = arr.enumerated().compactMap { idx, e in
+            let title = ((e["title"] as? String) ?? "").replacingOccurrences(of: "…", with: "..")
+            guard !title.isEmpty else { return nil }
+            let eid = (e["id"] as? String) ?? "hist:\(idx)"
+            return HistoryTimelineItem(
+                id: eid,
+                ts: (e["ts"] as? String) ?? "",
+                endedAt: e["ended_at"] as? String,
+                category: (e["category"] as? String) ?? "network",
+                eventType: (e["event_type"] as? String) ?? "event",
+                severity: (e["severity"] as? String) ?? "info",
+                target: e["target"] as? String,
+                durationS: (e["duration_s"] as? NSNumber)?.doubleValue,
+                ssid: e["ssid"] as? String,
+                bssid: e["bssid"] as? String,
+                gatewayIP: e["gateway_ip"] as? String,
+                ip: e["ip"] as? String,
+                mac: e["mac"] as? String,
+                title: title,
+                summary: ((e["summary"] as? String) ?? "").replacingOccurrences(of: "…", with: ".."),
+                todo: (e["todo"] as? String)?.replacingOccurrences(of: "…", with: "..")
+            )
+        }
+        return (items: items, counts: counts)
+    }
+}
+
+struct CheckupUpnpRuleItem: Equatable, Identifiable {
+    var id: String
+    var proto: String
+    var externalPort: Int
+    var internalClient: String
+    var internalPort: Int
+    var descriptionText: String
+    var hostLabel: String? = nil
+
+    func formattedLine() -> String {
+        var line = "\(proto) :\(externalPort) -> \(internalClient):\(internalPort)"
+        if let host = hostLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty {
+            line += " · \(host)"
+        }
+        let cleanDesc = descriptionText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanDesc.isEmpty {
+            line += " (\(cleanDesc))"
+        }
+        return line.replacingOccurrences(of: "…", with: "..")
     }
 }
 
@@ -230,6 +581,8 @@ struct CheckupFindingItem: Equatable, Identifiable {
     var subtitle: String?
     var confidence: String // "high" | "medium" | "low"
     var reasons: [String]
+    var hostIP: String? = nil
+    var hostMAC: String? = nil
 }
 
 /// Localize checkup fallback / BLE tracker titles when `zh == true`.
@@ -260,6 +613,7 @@ struct CheckupGatewaySnapshot: Equatable {
     var gatewayIP: String? = nil
     var verdict: String = "unavailable" // "clear" | "findings" | "unavailable"
     var upnpCount: Int = 0
+    var upnpRules: [CheckupUpnpRuleItem] = []
     var natPmpEnabled: Bool = false
     var riskyPorts: [Int] = []
     var dnsHijacked: Bool = false
@@ -302,14 +656,15 @@ struct CheckupReportSnapshot: Equatable {
                     title: gw.gatewayIP ?? "Router / Gateway",
                     subtitle: nil,
                     confidence: (!gw.riskyPorts.isEmpty || gw.dnsHijacked) ? "high" : "medium",
-                    reasons: reasons
+                    reasons: reasons,
+                    hostIP: gw.gatewayIP
                 )
             )
         }
         return out
     }
 
-    static func parse(_ data: Data) -> CheckupReportSnapshot? {
+    static func parse(_ data: Data, hostLabelsByIP: [String: String] = [:]) -> CheckupReportSnapshot? {
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let verdict = obj["verdict"] as? String, !verdict.isEmpty else {
             return nil
@@ -329,9 +684,11 @@ struct CheckupReportSnapshot: Equatable {
         if let lanArr = obj["lan_findings"] as? [[String: Any]] {
             snap.lanFindings = lanArr.enumerated().map { idx, item in
                 let ip = (item["ip"] as? String) ?? ""
+                let mac = (item["mac"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let label = (item["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let vendor = (item["vendor"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let title = (label?.isEmpty == false ? label! : (vendor?.isEmpty == false ? vendor! : ip))
+                let knownLabel = hostLabelsByIP[ip]
+                let title = (label?.isEmpty == false ? label! : (knownLabel?.isEmpty == false ? knownLabel! : (vendor?.isEmpty == false ? vendor! : ip)))
                 let sub = (title == ip || ip.isEmpty) ? nil : ip
                 return CheckupFindingItem(
                     id: "lan:\(idx):\(ip)",
@@ -339,7 +696,9 @@ struct CheckupReportSnapshot: Equatable {
                     title: title.isEmpty ? "LAN Host" : title,
                     subtitle: sub,
                     confidence: (item["confidence"] as? String) ?? "medium",
-                    reasons: (item["reasons"] as? [String]) ?? []
+                    reasons: (item["reasons"] as? [String]) ?? [],
+                    hostIP: ip.isEmpty ? nil : ip,
+                    hostMAC: (mac?.isEmpty == false) ? mac : nil
                 )
             }
         }
@@ -389,6 +748,23 @@ struct CheckupReportSnapshot: Equatable {
             gw.verdict = (gwObj["verdict"] as? String) ?? "unavailable"
             if let maps = gwObj["upnp_mappings"] as? [[String: Any]] {
                 gw.upnpCount = maps.count
+                gw.upnpRules = maps.enumerated().compactMap { idx, m in
+                    let ext = (m["external_port"] as? NSNumber)?.intValue ?? 0
+                    guard ext > 0 else { return nil }
+                    let proto = ((m["protocol"] as? String) ?? "TCP").uppercased()
+                    let client = ((m["internal_client"] as? String) ?? "?").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let intPort = (m["internal_port"] as? NSNumber)?.intValue ?? ext
+                    let desc = ((m["description"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    return CheckupUpnpRuleItem(
+                        id: "upnp:\(idx):\(proto):\(ext)",
+                        proto: proto,
+                        externalPort: ext,
+                        internalClient: client,
+                        internalPort: intPort,
+                        descriptionText: desc,
+                        hostLabel: hostLabelsByIP[client]
+                    )
+                }
             }
             gw.natPmpEnabled = (gwObj["nat_pmp_enabled"] as? Bool) ?? false
             if let rp = gwObj["risky_ports"] as? [Int] {
@@ -470,6 +846,13 @@ struct CheckupReportSnapshot: Equatable {
                 lines.append("- **[\(confLabel)] \(dispTitle)\(sub)**\(reason.isEmpty ? "" : " — \(reason)")")
             }
         }
+        if let gw = gateway, !gw.upnpRules.isEmpty {
+            lines.append("")
+            lines.append(zh ? "## UPnP 端口映射规则" : "## UPnP Port-Forwarding Rules")
+            for rule in gw.upnpRules {
+                lines.append("- `\(rule.formattedLine())`")
+            }
+        }
         lines.append("")
         lines.append(zh
             ? "> 物理边界说明：离线 SD 卡或 4G/5G 摄像头不产生本地网络信号，请结合肉眼与光学排查。"
@@ -494,6 +877,8 @@ struct MenuSnapshot: Equatable {
     var recentOutages: Int = 0
     var scene: String? = nil
     var companionPaired: Bool = false
+    var companionAwaitingScan: Bool = false
+    var companionPeers: [CompanionPeerItem] = []
     var cameraEnabled: Bool = false
     var companionChannel: String? = nil
     var companionRelayURL: String? = nil
@@ -588,9 +973,31 @@ final class MenuBarViewModel: ObservableObject {
     @Published var checkupReport: CheckupReportSnapshot? = nil
     @Published var checkupError: String? = nil
 
+    @Published var devicesExpanded: Bool = false
+    @Published var devicesLoading: Bool = false
+    @Published var devicesMutatingKey: String? = nil
+    @Published var devicesFilter: DeviceReviewFilter = .unconfirmed
+    @Published var devicesItems: [DeviceReviewItem] = []
+    @Published var devicesError: String? = nil
+    @Published var confirmTrustActive: Bool = false
+    @Published var copiedDeviceKey: String? = nil
+
+    @Published var historyExpanded: Bool = false
+    @Published var historyLoading: Bool = false
+    @Published var historyCategory: String = "all"
+    @Published var historySince: String = "24h"
+    @Published var historySearch: String = ""
+    @Published var historyItems: [HistoryTimelineItem] = []
+    @Published var historyCounts: [String: Int] = [:]
+    @Published var historyExpandedItemID: String? = nil
+    @Published var historyError: String? = nil
+    @Published var copiedHistory: Bool = false
+    @Published var copiedHistoryItemID: String? = nil
+
     @Published var copiedLink: Bool = false
     @Published var copiedReport: Bool = false
     @Published var copiedCheckup: Bool = false
+    @Published var copiedUpnpRules: Bool = false
     @Published var confirmRotate: Bool = false
     @Published var confirmUnpair: Bool = false
 
@@ -605,6 +1012,12 @@ final class MenuBarViewModel: ObservableObject {
     var onRunCheckup: (() -> Void)?
     var onCancelCheckup: ((Bool) -> Void)?
     var onCopyCheckupReport: (() -> Void)?
+    var onLoadDevices: (() -> Void)?
+    var onSetDeviceTrust: ((_ target: String, _ action: String) -> Void)?
+    var onTrustActiveDevices: (() -> Void)?
+    var onLoadHistory: ((_ since: String, _ category: String) -> Void)?
+    var onCopyHistoryMarkdown: ((_ since: String, _ category: String, _ search: String) -> Void)?
+    var onOpenRouterAdmin: ((_ gatewayIP: String) -> Void)?
     var onOpenPermissions: (() -> Void)?
     var onQuit: (() -> Void)?
 
@@ -634,6 +1047,23 @@ final class MenuBarViewModel: ObservableObject {
         }
     }
 
+    private func collapseOtherDrawers(except target: String) {
+        if target != "pairing" {
+            pairingExpanded = false
+            probeTask?.cancel()
+        }
+        if target != "checkup" && !checkupRunning {
+            checkupExpanded = false
+        }
+        if target != "devices" {
+            devicesExpanded = false
+            confirmTrustActive = false
+        }
+        if target != "history" {
+            historyExpanded = false
+        }
+    }
+
     func togglePairingDrawer() {
         confirmRotate = false
         confirmUnpair = false
@@ -643,9 +1073,7 @@ final class MenuBarViewModel: ObservableObject {
             probeTask?.cancel()
             return
         }
-        if !checkupRunning {
-            checkupExpanded = false
-        }
+        collapseOtherDrawers(except: "pairing")
         pairingExpanded = true
         if snapshot.companionPaired {
             if let uri = activeQRURI ?? snapshot.companionQRURI {
@@ -666,12 +1094,76 @@ final class MenuBarViewModel: ObservableObject {
             checkupExpanded = false
             return
         }
-        pairingExpanded = false
-        probeTask?.cancel()
+        collapseOtherDrawers(except: "checkup")
         checkupExpanded = true
         if !checkupRunning && checkupReport == nil {
             checkupCancelled = false
             onRunCheckup?()
+        }
+    }
+
+    func toggleDevicesDrawer(filter: DeviceReviewFilter = .unconfirmed) {
+        confirmTrustActive = false
+        if devicesExpanded && devicesFilter == filter {
+            devicesExpanded = false
+            return
+        }
+        collapseOtherDrawers(except: "devices")
+        devicesFilter = filter
+        devicesExpanded = true
+        onLoadDevices?()
+    }
+
+    func toggleHistoryDrawer(preferredCategory: String? = nil, preferredSince: String? = nil) {
+        if let cat = preferredCategory {
+            if historyExpanded && historyCategory == cat && (preferredSince == nil || historySince == preferredSince) {
+                historyExpanded = false
+                return
+            }
+            historyCategory = cat
+            if let s = preferredSince {
+                historySince = s
+            }
+        } else if historyExpanded {
+            historyExpanded = false
+            return
+        }
+        collapseOtherDrawers(except: "history")
+        historyExpanded = true
+        onLoadHistory?(historySince, historyCategory)
+    }
+
+    func selectHistoryFilter(category: String? = nil, since: String? = nil) {
+        if let category { historyCategory = category }
+        if let since { historySince = since }
+        historyExpandedItemID = nil
+        onLoadHistory?(historySince, historyCategory)
+    }
+
+    var filteredDeviceItems: [DeviceReviewItem] {
+        switch devicesFilter {
+        case .unconfirmed:
+            return devicesItems.filter { $0.trustState != "confirmed" && !$0.isGateway && !$0.isSelf }
+        case .online:
+            return devicesItems.filter { $0.activeNow }
+        case .suspicious:
+            return devicesItems.filter { $0.trustState == "suspicious" }
+        case .all:
+            return devicesItems
+        }
+    }
+
+    var filteredHistoryItems: [HistoryTimelineItem] {
+        let q = historySearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return historyItems }
+        return historyItems.filter { item in
+            item.title.lowercased().contains(q)
+                || item.summary.lowercased().contains(q)
+                || (item.ssid?.lowercased().contains(q) == true)
+                || (item.ip?.lowercased().contains(q) == true)
+                || (item.mac?.lowercased().contains(q) == true)
+                || (item.gatewayIP?.lowercased().contains(q) == true)
+                || item.category.lowercased().contains(q)
         }
     }
 
@@ -890,8 +1382,16 @@ struct MenuBarPopoverView: View {
             headerBar
             dividerLine
             liveLinkSection
+            if vm.devicesExpanded {
+                dividerLine
+                devicesSection
+            }
             dividerLine
             weeklyHealthSection
+            if vm.historyExpanded {
+                dividerLine
+                historySection
+            }
             dividerLine
             companionSection
             if vm.checkupExpanded {
@@ -1131,22 +1631,37 @@ struct MenuBarPopoverView: View {
 
                 // Environment Inventory Strip + Daemon PID
                 HStack(spacing: 6) {
-                    inventoryBadge(
+                    interactiveInventoryBadge(
                         symbol: "network",
                         text: tr("LAN \(vm.snapshot.lanCount)", "局域网 \(vm.snapshot.lanCount) 台"),
-                        tint: DitingPopoverTheme.fgSecondary
-                    )
+                        tint: DitingPopoverTheme.fgSecondary,
+                        active: vm.devicesExpanded && vm.devicesFilter == .online,
+                        helpText: tr(
+                            "Inspect active LAN hosts and manage device trust",
+                            "查看当前在线局域网设备并管理信任状态"
+                        )
+                    ) {
+                        vm.toggleDevicesDrawer(filter: .online)
+                    }
                     inventoryBadge(
                         symbol: "dot.radiowaves.left.and.right",
                         text: tr("BLE \(vm.snapshot.bleCount)", "蓝牙 \(vm.snapshot.bleCount) 个"),
                         tint: DitingPopoverTheme.fgSecondary
                     )
                     if let unconf = vm.snapshot.weekly?.unconfirmedLanCount, unconf > 0 {
-                        inventoryBadge(
+                        interactiveInventoryBadge(
                             symbol: "exclamationmark.shield",
                             text: tr("\(unconf) unconfirmed", "未确认 \(unconf) 台"),
-                            tint: DitingPopoverTheme.brandOrange
-                        )
+                            tint: DitingPopoverTheme.brandOrange,
+                            active: vm.devicesExpanded && vm.devicesFilter == .unconfirmed,
+                            chevron: vm.devicesExpanded && vm.devicesFilter == .unconfirmed ? "chevron.up" : "chevron.down",
+                            helpText: tr(
+                                "Review unconfirmed devices — confirm known household devices or flag unknown peers",
+                                "核查未确认设备 — 确认自家已知设备或标记可疑终端"
+                            )
+                        ) {
+                            vm.toggleDevicesDrawer(filter: .unconfirmed)
+                        }
                     }
                     Spacer(minLength: 4)
                     if let pid = vm.snapshot.daemonPid {
@@ -1205,6 +1720,48 @@ struct MenuBarPopoverView: View {
         )
     }
 
+    private func interactiveInventoryBadge(
+        symbol: String,
+        text: String,
+        tint: Color,
+        active: Bool,
+        chevron: String? = nil,
+        helpText: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .medium))
+                Text(text)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                if let chevron {
+                    Image(systemName: chevron)
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(active ? DitingPopoverTheme.brandOrange : tint)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(active ? DitingPopoverTheme.brandOrange.opacity(0.16) : DitingPopoverTheme.bgPanel)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 4)
+                    .strokeBorder(
+                        active ? DitingPopoverTheme.brandOrange.opacity(0.45) : Color.white.opacity(0.08),
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!vm.cliAvailable)
+        .help(helpText)
+    }
+
     // MARK: Zone 3 — 7-Day Stability & Newcomer Insights (Direction B)
 
     @ViewBuilder
@@ -1220,7 +1777,7 @@ struct MenuBarPopoverView: View {
                         .lineLimit(1)
 
                     if !w.dailyScores.isEmpty {
-                        dailyStabilityBars(w.dailyScores)
+                        dailyStabilityBars(w.dailyScores, buckets: w.dailyBuckets)
                     }
 
                     Spacer(minLength: 4)
@@ -1241,7 +1798,7 @@ struct MenuBarPopoverView: View {
                     }
                 }
 
-                // Uptime + Fault Attribution line
+                // Uptime + Clickable Outage Attribution drill-down line
                 HStack(spacing: 6) {
                     Text(String(
                         format: tr("Uptime %.2f%%", "可用率 %.2f%%"),
@@ -1254,24 +1811,44 @@ struct MenuBarPopoverView: View {
                     Text("·")
                         .foregroundStyle(DitingPopoverTheme.fgTertiary)
 
-                    if w.outageCount == 0 {
-                        Text(tr("0 outages", "0 次持续断网"))
-                            .font(.system(size: 11))
-                            .foregroundStyle(DitingPopoverTheme.fgSecondary)
-                            .lineLimit(1)
-                    } else {
-                        Text(tr(
-                            "Outages \(w.outageCount) (ISP \(w.wanOutages) · GW \(w.routerOutages) · Wi-Fi \(w.wifiOutages))",
-                            "断网 \(w.outageCount) 次（外网 \(w.wanOutages) · 网关 \(w.routerOutages) · Wi-Fi \(w.wifiOutages)）"
-                        ))
-                        .font(.system(size: 11))
-                        .foregroundStyle(DitingPopoverTheme.fgSecondary)
-                        .lineLimit(1)
+                    Button {
+                        vm.toggleHistoryDrawer(preferredCategory: "outages", preferredSince: "7d")
+                    } label: {
+                        HStack(spacing: 4) {
+                            if w.outageCount == 0 {
+                                Text(tr("0 outages", "0 次持续断网"))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text(tr(
+                                    "Outages \(w.outageCount) (ISP \(w.wanOutages) · GW \(w.routerOutages) · Wi-Fi \(w.wifiOutages))",
+                                    "断网 \(w.outageCount) 次（外网 \(w.wanOutages) · 网关 \(w.routerOutages) · Wi-Fi \(w.wifiOutages)）"
+                                ))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(
+                                    vm.historyExpanded && vm.historyCategory == "outages"
+                                        ? DitingPopoverTheme.brandOrange
+                                        : DitingPopoverTheme.fgSecondary
+                                )
+                                .lineLimit(1)
+                            }
+                            Image(systemName: (vm.historyExpanded && vm.historyCategory == "outages") ? "chevron.up" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .disabled(!vm.cliAvailable)
+                    .help(tr(
+                        "Click to inspect 7-day outage timestamps, durations, and fault diagnosis",
+                        "点击查看最近 7 天每次断网的起止时间、持续时长与故障归因"
+                    ))
+
                     Spacer(minLength: 0)
                 }
 
-                // Jitter pattern + newcomer summary + Copy digest button
+                // Jitter pattern + newcomer summary + clear Copy 7d Report button
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         if let peak = w.peakIssueWindow {
@@ -1280,7 +1857,7 @@ struct MenuBarPopoverView: View {
                                 .foregroundStyle(DitingPopoverTheme.brandOrange)
                                 .lineLimit(1)
                         } else {
-                            Text(tr("Jitter: no recurring peak window", "抖动规律：未见周期性异常时段"))
+                            Text(tr("Jitter: no recurring peak", "抖动规律：无周期性高峰"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(DitingPopoverTheme.fgTertiary)
                                 .lineLimit(1)
@@ -1288,7 +1865,7 @@ struct MenuBarPopoverView: View {
 
                         Text(tr(
                             "7d newcomers: +\(w.newLanCount) LAN · +\(w.newBleCount) BLE",
-                            "7天新出现：局域网 +\(w.newLanCount) · 蓝牙 +\(w.newBleCount)"
+                            "7天新出现：LAN +\(w.newLanCount) · BLE +\(w.newBleCount)"
                         ))
                         .font(.system(size: 11))
                         .foregroundStyle(DitingPopoverTheme.fgTertiary)
@@ -1299,11 +1876,15 @@ struct MenuBarPopoverView: View {
 
                     PopoverPillButton(
                         title: vm.copiedReport
-                            ? tr("Copied", "已复制")
-                            : tr("Copy 7d", "复制周报"),
+                            ? tr("Copied Report", "已复制报告")
+                            : tr("Copy 7d Report", "复制 7 天报告"),
                         symbol: vm.copiedReport ? "checkmark" : "doc.on.doc",
                         tint: vm.copiedReport ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgSecondary,
-                        disabled: !vm.cliAvailable
+                        disabled: !vm.cliAvailable,
+                        helpText: tr(
+                            "Copy 7-day Markdown network stability & newcomer report to clipboard",
+                            "将最近 7 天网络稳定性与新设备 Markdown 报告复制到剪贴板"
+                        )
                     ) {
                         vm.onCopyWeeklyReport?()
                     }
@@ -1354,63 +1935,685 @@ struct MenuBarPopoverView: View {
     private func weeklyUnconfirmedRow(_ dev: WeeklyDeviceDwellItem) -> some View {
         let isSuspicious = dev.trustState == "suspicious"
         let tagColor = isSuspicious ? DitingPopoverTheme.alertRed : DitingPopoverTheme.brandOrange
+        let cleanId = dev.id.replacingOccurrences(of: "…", with: "..")
         let label: String = {
             if let alias = dev.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
-                return alias
+                return alias.replacingOccurrences(of: "…", with: "..")
+            }
+            if let lbl = dev.label?.trimmingCharacters(in: .whitespacesAndNewlines), !lbl.isEmpty {
+                return lbl.replacingOccurrences(of: "…", with: "..")
             }
             if let vendor = dev.vendor?.trimmingCharacters(in: .whitespacesAndNewlines), !vendor.isEmpty {
-                return "\(vendor) (\(dev.id))"
+                return "\(vendor) (\(dev.lastIp ?? cleanId))"
             }
-            return dev.id
+            return cleanId
         }()
         let dwell = formatWeeklyDwellShort(dev.dwellEwmaS)
         let meta = tr("\(dev.daysSeen)d · \(dwell)", "\(dev.daysSeen)天 · \(dwell)")
 
-        return HStack(spacing: 6) {
-            Text("[\(dev.kind.uppercased())]")
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(tagColor)
-                .fixedSize(horizontal: true, vertical: false)
+        return Button {
+            vm.toggleDevicesDrawer(filter: .unconfirmed)
+        } label: {
+            HStack(spacing: 6) {
+                Text("[\(dev.kind.uppercased())]")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(tagColor)
+                    .fixedSize(horizontal: true, vertical: false)
 
-            Text(label)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(DitingPopoverTheme.fgSecondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
 
-            Spacer(minLength: 4)
+                Spacer(minLength: 4)
 
-            Text(meta)
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(DitingPopoverTheme.fgTertiary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                Text(meta)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
+            }
         }
+        .buttonStyle(.plain)
+        .disabled(!vm.cliAvailable)
+        .help(tr("Click to review, confirm, or flag this device", "点击核查此设备，可确认已知或标记可疑"))
     }
 
-    private func dailyStabilityBars(_ scores: [Int]) -> some View {
-        HStack(alignment: .bottom, spacing: 2.5) {
-            ForEach(Array(scores.suffix(7).enumerated()), id: \.offset) { _, s in
+    private func dailyStabilityBars(_ scores: [Int], buckets: [WeeklyDailyBucketItem]) -> some View {
+        let tailScores = Array(scores.suffix(7))
+        let tailBuckets = Array(buckets.filter { $0.score != nil }.suffix(7))
+        return HStack(alignment: .bottom, spacing: 2.5) {
+            ForEach(Array(tailScores.enumerated()), id: \.offset) { idx, s in
                 let h = max(4.0, CGFloat(s) / 100.0 * 13.0)
                 let c: Color = s >= 90
                     ? DitingPopoverTheme.okGreen
                     : (s >= 70 ? DitingPopoverTheme.brandOrange : DitingPopoverTheme.alertRed)
+                let tip: String = {
+                    guard idx < tailBuckets.count else {
+                        return tr("Daily stability: \(s)/100", "当日稳定性：\(s)/100")
+                    }
+                    let b = tailBuckets[idx]
+                    return tr(
+                        "\(b.date) · \(s)/100 · outages \(b.outages) (\(Int(b.downtimeS.rounded()))s) · spikes \(b.spikes)",
+                        "\(b.date) · \(s)/100 · 断网 \(b.outages) 次 (\(Int(b.downtimeS.rounded()))秒) · 延迟尖峰 \(b.spikes) 次"
+                    )
+                }()
                 RoundedRectangle(cornerRadius: 1)
                     .fill(c)
                     .frame(width: 4, height: h)
+                    .help(tip)
             }
         }
         .frame(height: 14, alignment: .bottom)
         .padding(.leading, 4)
     }
 
+    // MARK: Zone 2B — Inline Device Review & Trust Drawer
+
+    private var devicesSection: some View {
+        let items = vm.filteredDeviceItems
+        let unconfTotal = vm.devicesItems.filter { $0.trustState != "confirmed" && !$0.isGateway && !$0.isSelf }.count
+        let onlineUnconfCount = vm.devicesItems.filter {
+            $0.kind == "lan" && $0.activeNow && $0.trustState != "confirmed" && !$0.isGateway && !$0.isSelf
+        }.count
+        let onlineTotal = vm.devicesItems.filter { $0.activeNow }.count
+        let suspTotal = vm.devicesItems.filter { $0.trustState == "suspicious" }.count
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "shield.checkered")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(DitingPopoverTheme.brandOrange)
+
+                Text(tr("Device Review", "设备核查"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DitingPopoverTheme.fgPrimary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                PopoverIconButton(
+                    symbol: "arrow.clockwise",
+                    help: tr("Refresh device list", "刷新设备列表"),
+                    disabled: !vm.cliAvailable || vm.devicesLoading
+                ) {
+                    vm.onLoadDevices?()
+                }
+
+                PopoverIconButton(
+                    symbol: "xmark",
+                    help: tr("Close device review", "收起设备核查")
+                ) {
+                    vm.devicesExpanded = false
+                    vm.confirmTrustActive = false
+                }
+            }
+
+            // Filter chips
+            HStack(spacing: 5) {
+                deviceFilterChip(.unconfirmed, title: tr("Unconfirmed (\(unconfTotal))", "未确认 (\(unconfTotal))"))
+                deviceFilterChip(.online, title: tr("Online (\(onlineTotal))", "在线 (\(onlineTotal))"))
+                if suspTotal > 0 || vm.devicesFilter == .suspicious {
+                    deviceFilterChip(.suspicious, title: tr("Flagged (\(suspTotal))", "可疑 (\(suspTotal))"))
+                }
+                deviceFilterChip(.all, title: tr("All (\(vm.devicesItems.count))", "全部 (\(vm.devicesItems.count))"))
+                Spacer(minLength: 0)
+            }
+
+            // Guidance To-Do banner + 2-click household baseline onboarding
+            VStack(alignment: .leading, spacing: 6) {
+                Text(tr(
+                    "Confirm devices you recognize so diting only warns on genuine newcomers. Flag unknown peers to track them.",
+                    "确认自家已知设备后不再重复提醒；遇到陌生终端可标记可疑并前往路由器后台核对 MAC。"
+                ))
+                .font(.system(size: 10.5))
+                .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+                if onlineUnconfCount > 0 {
+                    HStack(spacing: 6) {
+                        PopoverPillButton(
+                            title: vm.confirmTrustActive
+                                ? tr("Confirm Baseline (\(onlineUnconfCount))", "再次点击确认 (\(onlineUnconfCount))")
+                                : tr("Confirm Online (\(onlineUnconfCount))", "确认当前在线 (\(onlineUnconfCount))"),
+                            symbol: "checkmark.shield",
+                            tint: vm.confirmTrustActive ? DitingPopoverTheme.brandOrange : DitingPopoverTheme.okGreen,
+                            disabled: vm.devicesLoading || vm.devicesMutatingKey != nil,
+                            helpText: tr(
+                                "Mark all currently online LAN devices on this subnet as confirmed household baseline",
+                                "将当前子网在线的全部局域网设备一键设为已知家庭基线"
+                            )
+                        ) {
+                            if !vm.confirmTrustActive {
+                                vm.confirmTrustActive = true
+                            } else {
+                                vm.confirmTrustActive = false
+                                vm.onTrustActiveDevices?()
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+            .padding(8)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(DitingPopoverTheme.bgPanel)
+            )
+
+            if vm.devicesLoading && vm.devicesItems.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(tr("Loading device inventory…", "正在加载设备清单…"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 6).fill(DitingPopoverTheme.bgPanel))
+            } else if let err = vm.devicesError, !err.isEmpty {
+                Text(err)
+                    .font(.system(size: 11))
+                    .foregroundStyle(DitingPopoverTheme.alertRed)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(DitingPopoverTheme.bgPanel))
+            } else if items.isEmpty {
+                Text(tr("(no devices in this filter)", "（当前筛选下无设备）"))
+                    .font(.system(size: 11))
+                    .italic()
+                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(DitingPopoverTheme.bgPanel))
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(items) { item in
+                            deviceReviewRow(item)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 220)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func deviceFilterChip(_ filter: DeviceReviewFilter, title: String) -> some View {
+        let selected = vm.devicesFilter == filter
+        return Button {
+            vm.devicesFilter = filter
+            vm.confirmTrustActive = false
+        } label: {
+            Text(title)
+                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? DitingPopoverTheme.brandOrange : DitingPopoverTheme.fgSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(selected ? DitingPopoverTheme.brandOrange.opacity(0.16) : DitingPopoverTheme.bgPanel)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(
+                            selected ? DitingPopoverTheme.brandOrange.opacity(0.45) : Color.white.opacity(0.07),
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func deviceReviewRow(_ item: DeviceReviewItem) -> some View {
+        let isConfirmed = item.trustState == "confirmed"
+        let isSuspicious = item.trustState == "suspicious"
+        let busy = vm.devicesMutatingKey == item.key
+        let statusTag = item.activeNow ? tr("ONLINE", "在线") : "\(item.daysSeen)d"
+        let statusColor = item.activeNow ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgTertiary
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(statusTag)
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(statusColor)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 2.5).fill(statusColor.opacity(0.14)))
+                    .fixedSize(horizontal: true, vertical: false)
+
+                Text(item.cleanTitle)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DitingPopoverTheme.fgPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Spacer(minLength: 4)
+
+                if isSuspicious {
+                    Text(tr("FLAGGED", "已标可疑"))
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(DitingPopoverTheme.alertRed)
+                        .fixedSize(horizontal: true, vertical: false)
+                } else if isConfirmed {
+                    Text(tr("KNOWN", "已确认"))
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(DitingPopoverTheme.okGreen)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+
+            HStack(spacing: 6) {
+                let metaParts: [String] = {
+                    var p: [String] = []
+                    if let ip = item.ip, !ip.isEmpty { p.append(ip) }
+                    p.append(item.rawId.replacingOccurrences(of: "…", with: ".."))
+                    if let v = item.vendor, !v.isEmpty { p.append(v) }
+                    if item.dwellEwmaS >= 60 {
+                        p.append(formatWeeklyDwellShort(item.dwellEwmaS))
+                    }
+                    return p
+                }()
+                Text(metaParts.joined(separator: " · "))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let hint = item.todoHint, !hint.isEmpty, !isConfirmed {
+                Text(hint.replacingOccurrences(of: "…", with: ".."))
+                    .font(.system(size: 10))
+                    .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !item.isSelf && !item.isGateway {
+                HStack(spacing: 6) {
+                    if !isConfirmed {
+                        PopoverPillButton(
+                            title: tr("Confirm", "确认已知"),
+                            symbol: "checkmark",
+                            tint: DitingPopoverTheme.okGreen,
+                            disabled: busy
+                        ) {
+                            vm.onSetDeviceTrust?(item.key, "trust")
+                        }
+                    } else {
+                        PopoverPillButton(
+                            title: tr("Unconfirm", "设回未确认"),
+                            symbol: "arrow.uturn.backward",
+                            tint: DitingPopoverTheme.fgTertiary,
+                            disabled: busy
+                        ) {
+                            vm.onSetDeviceTrust?(item.key, "reset")
+                        }
+                    }
+
+                    if !isSuspicious {
+                        PopoverPillButton(
+                            title: tr("Flag", "标记可疑"),
+                            symbol: "flag",
+                            tint: DitingPopoverTheme.brandOrange,
+                            disabled: busy
+                        ) {
+                            vm.onSetDeviceTrust?(item.key, "flag")
+                        }
+                    } else {
+                        PopoverPillButton(
+                            title: tr("Clear Flag", "取消可疑"),
+                            symbol: "flag.slash",
+                            tint: DitingPopoverTheme.fgSecondary,
+                            disabled: busy
+                        ) {
+                            vm.onSetDeviceTrust?(item.key, "reset")
+                        }
+                    }
+
+                    PopoverPillButton(
+                        title: vm.copiedDeviceKey == item.key
+                            ? tr("Copied", "已复制")
+                            : tr("Copy", "复制"),
+                        symbol: vm.copiedDeviceKey == item.key ? "checkmark" : "doc.on.doc",
+                        tint: vm.copiedDeviceKey == item.key ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgTertiary
+                    ) {
+                        var parts = [item.cleanTitle]
+                        if let ip = item.ip, !ip.isEmpty { parts.append(ip) }
+                        parts.append(item.rawId)
+                        if let v = item.vendor, !v.isEmpty { parts.append(v) }
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(parts.joined(separator: " · "), forType: .string)
+                        vm.copiedDeviceKey = item.key
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            if vm.copiedDeviceKey == item.key {
+                                vm.copiedDeviceKey = nil
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 1)
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 5).fill(DitingPopoverTheme.bgPanel))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(
+                    isSuspicious
+                        ? DitingPopoverTheme.alertRed.opacity(0.42)
+                        : Color.white.opacity(0.07),
+                    lineWidth: 1
+                )
+        )
+    }
+
+    // MARK: Zone 3B — Inline Activity & Outage History Drawer
+
+    private var historySection: some View {
+        let visibleItems = vm.filteredHistoryItems
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(DitingPopoverTheme.infoCyan)
+
+                Text(tr("Activity & Outage Log", "历史活动与断网日志"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DitingPopoverTheme.fgPrimary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                historyWindowPill("24h")
+                historyWindowPill("7d")
+
+                PopoverIconButton(
+                    symbol: vm.copiedHistory ? "checkmark" : "doc.on.doc",
+                    help: vm.copiedHistory
+                        ? tr("Copied history Markdown", "已复制历史日志")
+                        : tr("Copy history as Markdown", "复制历史日志 Markdown"),
+                    active: vm.copiedHistory,
+                    disabled: !vm.cliAvailable
+                ) {
+                    vm.onCopyHistoryMarkdown?(vm.historySince, vm.historyCategory, vm.historySearch)
+                }
+
+                PopoverIconButton(
+                    symbol: "arrow.clockwise",
+                    help: tr("Refresh history", "刷新历史日志"),
+                    disabled: !vm.cliAvailable || vm.historyLoading
+                ) {
+                    vm.onLoadHistory?(vm.historySince, vm.historyCategory)
+                }
+
+                PopoverIconButton(
+                    symbol: "xmark",
+                    help: tr("Close history", "收起历史日志")
+                ) {
+                    vm.historyExpanded = false
+                }
+            }
+
+            // Category chips
+            HStack(spacing: 5) {
+                historyCategoryChip("all", label: tr("All", "全部"))
+                historyCategoryChip("outages", label: tr("Outages", "断网"))
+                historyCategoryChip("network", label: tr("Network", "网络"))
+                historyCategoryChip("devices", label: tr("Devices", "设备"))
+                historyCategoryChip("security", label: tr("Security", "安全"))
+                Spacer(minLength: 0)
+            }
+
+            // Search bar
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                TextField(
+                    tr("Filter SSID, IP, MAC, or event", "按 SSID、IP、MAC 或事件过滤"),
+                    text: $vm.historySearch
+                )
+                .textFieldStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(DitingPopoverTheme.fgPrimary)
+
+                if !vm.historySearch.isEmpty {
+                    Button {
+                        vm.historySearch = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 5).fill(DitingPopoverTheme.bgPanel))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+            )
+
+            if vm.historyLoading && vm.historyItems.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(tr("Loading historical activity…", "正在加载历史记录…"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 6).fill(DitingPopoverTheme.bgPanel))
+            } else if let err = vm.historyError, !err.isEmpty {
+                Text(err)
+                    .font(.system(size: 11))
+                    .foregroundStyle(DitingPopoverTheme.alertRed)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(DitingPopoverTheme.bgPanel))
+            } else if visibleItems.isEmpty {
+                Text(tr("(no historical events in selected window)", "（所选时间与筛选范围内无历史记录）"))
+                    .font(.system(size: 11))
+                    .italic()
+                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(DitingPopoverTheme.bgPanel))
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(visibleItems) { item in
+                            historyEventRow(item)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 220)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func historyWindowPill(_ since: String) -> some View {
+        let selected = vm.historySince == since
+        return Button {
+            vm.selectHistoryFilter(since: since)
+        } label: {
+            Text(since)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(selected ? DitingPopoverTheme.infoCyan : DitingPopoverTheme.fgTertiary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(selected ? DitingPopoverTheme.infoCyan.opacity(0.16) : DitingPopoverTheme.bgPanel)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func historyCategoryChip(_ cat: String, label: String) -> some View {
+        let selected = vm.historyCategory == cat
+        let countSuffix: String = {
+            if let n = vm.historyCounts[cat], n > 0 {
+                return " \(n)"
+            }
+            return ""
+        }()
+        return Button {
+            vm.selectHistoryFilter(category: cat)
+        } label: {
+            Text("\(label)\(countSuffix)")
+                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? DitingPopoverTheme.brandOrange : DitingPopoverTheme.fgSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(selected ? DitingPopoverTheme.brandOrange.opacity(0.16) : DitingPopoverTheme.bgPanel)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(
+                            selected ? DitingPopoverTheme.brandOrange.opacity(0.45) : Color.white.opacity(0.07),
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func historyEventRow(_ item: HistoryTimelineItem) -> some View {
+        let expanded = vm.historyExpandedItemID == item.id
+        let sevColor: Color = {
+            switch item.severity {
+            case "critical": return DitingPopoverTheme.alertRed
+            case "warn": return DitingPopoverTheme.brandOrange
+            default: return DitingPopoverTheme.infoCyan
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 3) {
+            Button {
+                vm.historyExpandedItemID = expanded ? nil : item.id
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(sevColor)
+                            .frame(width: 6, height: 6)
+                        Text(item.shortTimestamp)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text(item.title)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(DitingPopoverTheme.fgPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 2)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                    }
+                    if !item.summary.isEmpty {
+                        Text(item.summary)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let todo = item.todo, !todo.isEmpty {
+                        Text("\(tr("Next step", "处置建议")): \(todo)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(DitingPopoverTheme.brandOrange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    let techParts: [String] = {
+                        var p: [String] = []
+                        if let ssid = item.ssid, !ssid.isEmpty { p.append("SSID \(ssid)") }
+                        if let gw = item.gatewayIP, !gw.isEmpty { p.append("GW \(gw)") }
+                        if let ip = item.ip, !ip.isEmpty { p.append("IP \(ip)") }
+                        if let mac = item.mac, !mac.isEmpty { p.append("MAC \(mac)") }
+                        if let bssid = item.bssid, !bssid.isEmpty { p.append("BSSID \(bssid)") }
+                        if let dur = item.durationS { p.append(String(format: "%.1fs", dur)) }
+                        return p
+                    }()
+                    if !techParts.isEmpty {
+                        Text(techParts.joined(separator: " · "))
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 6) {
+                        PopoverPillButton(
+                            title: vm.copiedHistoryItemID == item.id
+                                ? tr("Copied", "已复制")
+                                : tr("Copy Event", "复制记录"),
+                            symbol: vm.copiedHistoryItemID == item.id ? "checkmark" : "doc.on.doc",
+                            tint: vm.copiedHistoryItemID == item.id ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgSecondary
+                        ) {
+                            var lines = ["[\(item.shortTimestamp)] \(item.title)"]
+                            if !item.summary.isEmpty { lines.append(item.summary) }
+                            if !techParts.isEmpty { lines.append(techParts.joined(separator: " · ")) }
+                            if let todo = item.todo, !todo.isEmpty { lines.append(todo) }
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+                            vm.copiedHistoryItemID = item.id
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                if vm.copiedHistoryItemID == item.id {
+                                    vm.copiedHistoryItemID = nil
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(7)
+        .background(RoundedRectangle(cornerRadius: 5).fill(DitingPopoverTheme.bgPanel))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(Color.white.opacity(0.07), lineWidth: 1)
+        )
+    }
+
     // MARK: Zone 4 — Mobile Companion & Native Inline QR Pairing
 
     private var companionSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let dotColor: Color = {
+            guard vm.snapshot.companionPaired else { return DitingPopoverTheme.fgTertiary }
+            if vm.snapshot.companionAwaitingScan { return DitingPopoverTheme.brandOrange }
+            return DitingPopoverTheme.okGreen
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Circle()
-                    .fill(vm.snapshot.companionPaired ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgTertiary)
+                    .fill(dotColor)
                     .frame(width: 7, height: 7)
 
                 VStack(alignment: .leading, spacing: 1) {
@@ -1420,9 +2623,12 @@ struct MenuBarPopoverView: View {
                         .lineLimit(1)
                     Text(companionSubtitle)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                        .foregroundStyle(
+                            vm.snapshot.companionAwaitingScan
+                                ? DitingPopoverTheme.brandOrange
+                                : DitingPopoverTheme.fgTertiary
+                        )
                         .lineLimit(1)
-                        .truncationMode(.middle)
                 }
 
                 Spacer(minLength: 4)
@@ -1482,6 +2688,32 @@ struct MenuBarPopoverView: View {
     @ViewBuilder
     private var pairingDrawerView: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !vm.snapshot.companionPeers.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(tr("Paired Devices", "已连接手机"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                    ForEach(vm.snapshot.companionPeers.prefix(3)) { peer in
+                        HStack(spacing: 6) {
+                            Image(systemName: "iphone")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(DitingPopoverTheme.okGreen)
+                            Text(peer.primaryDisplayName(zh: vm.zh).replacingOccurrences(of: "…", with: ".."))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(DitingPopoverTheme.fgPrimary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(peer.detailLine(zh: vm.zh))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(DitingPopoverTheme.bgElevated))
+                    }
+                }
+            }
             if vm.pairingBusy && vm.qrImage == nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -1892,8 +3124,13 @@ struct MenuBarPopoverView: View {
             .map { localizeCheckupReason($0, zh: vm.zh) }
             .filter { !$0.isEmpty }
             .joined(separator: vm.zh ? " · " : " · ")
+        let upnpRules: [CheckupUpnpRuleItem] = (item.plane == "gateway")
+            ? (vm.checkupReport?.gateway?.upnpRules ?? [])
+            : []
+        let gwIP = (item.plane == "gateway") ? vm.checkupReport?.gateway?.gatewayIP : nil
+        let canOpenRouter = isPrivateRouterIPv4(gwIP)
 
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Text(badgeLabel)
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
@@ -1903,11 +3140,10 @@ struct MenuBarPopoverView: View {
                     .background(RoundedRectangle(cornerRadius: 2.5).fill(badgeColor))
                     .fixedSize(horizontal: true, vertical: false)
 
-                Text(localizeCheckupTitle(item.title, zh: vm.zh))
+                Text(localizeCheckupTitle(item.title, zh: vm.zh).replacingOccurrences(of: "…", with: ".."))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(DitingPopoverTheme.fgPrimary)
                     .lineLimit(1)
-                    .truncationMode(.tail)
 
                 if let sub = item.subtitle, !sub.isEmpty {
                     Spacer(minLength: 4)
@@ -1923,8 +3159,151 @@ struct MenuBarPopoverView: View {
                     .foregroundStyle(DitingPopoverTheme.fgSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            if !upnpRules.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(upnpRules.prefix(8)) { rule in
+                        Text(rule.formattedLine())
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .foregroundStyle(DitingPopoverTheme.infoCyan)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if upnpRules.count > 8 {
+                        Text(tr("+\(upnpRules.count - 8) more UPnP rule(s) in copied report", "其余 \(upnpRules.count - 8) 条规则可点击右上角复制完整报告查看"))
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                    }
+                }
+                .padding(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 4).fill(DitingPopoverTheme.bgElevated))
+            }
+
+            Text(checkupNextStepGuidance(for: item, hasUpnpRules: !upnpRules.isEmpty))
+                .font(.system(size: 10))
+                .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            checkupFindingActionsRow(item, gwIP: gwIP, canOpenRouter: canOpenRouter, upnpRules: upnpRules)
         }
-        .padding(.vertical, 2)
+        .padding(7)
+        .background(RoundedRectangle(cornerRadius: 5).fill(DitingPopoverTheme.bgCanvas.opacity(0.65)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
+        )
+    }
+
+    private func checkupNextStepGuidance(for item: CheckupFindingItem, hasUpnpRules: Bool) -> String {
+        switch item.plane {
+        case "gateway":
+            if hasUpnpRules {
+                return tr(
+                    "Next step: verify each internal host above; disable UPnP in router admin if external port-forwarding is unneeded.",
+                    "处置建议：核对上方映射的内网设备；若无需公网直连，建议进入路由器后台关闭 UPnP。"
+                )
+            }
+            return tr(
+                "Next step: close exposed router management ports / NAT-PMP and verify custom DNS settings in router admin.",
+                "处置建议：进入路由器管理后台关闭暴露的高危端口或 NAT-PMP，并检查 DNS 设置。"
+            )
+        case "lan":
+            return tr(
+                "Next step: confirm if this is your own camera/NAS, or flag it and block its MAC on your router.",
+                "处置建议：若属自有监控/NAS 可点确认已知，若不认识请标记可疑并在路由器后台断网排查。"
+            )
+        case "wifi":
+            return tr(
+                "Next step: standalone camera hotspot nearby; open TUI Wi-Fi meter to walk closer by RSSI.",
+                "处置建议：附近存在独立摄像头直连热点，可打开终端面板根据信号强度走近定位。"
+            )
+        case "ble":
+            return tr(
+                "Next step: separated tracker nearby; play sound in system Find My or open TUI BLE meter to locate.",
+                "处置建议：检测到离群防丢器信标，可通过系统「查找」播放声音或打开终端按信号定位。"
+            )
+        default:
+            return ""
+        }
+    }
+
+    @ViewBuilder
+    private func checkupFindingActionsRow(
+        _ item: CheckupFindingItem,
+        gwIP: String?,
+        canOpenRouter: Bool,
+        upnpRules: [CheckupUpnpRuleItem]
+    ) -> some View {
+        switch item.plane {
+        case "gateway":
+            if canOpenRouter || !upnpRules.isEmpty {
+                HStack(spacing: 6) {
+                    if canOpenRouter, let gwIP {
+                        PopoverPillButton(
+                            title: tr("Open Router Admin", "打开路由器后台"),
+                            symbol: "arrow.up.right.square",
+                            tint: DitingPopoverTheme.brandOrange
+                        ) {
+                            vm.onOpenRouterAdmin?(gwIP)
+                        }
+                    }
+                    if !upnpRules.isEmpty {
+                        PopoverPillButton(
+                            title: vm.copiedUpnpRules
+                                ? tr("Copied Rules", "已复制规则")
+                                : tr("Copy Rules", "复制规则"),
+                            symbol: vm.copiedUpnpRules ? "checkmark" : "doc.on.doc",
+                            tint: vm.copiedUpnpRules ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgSecondary
+                        ) {
+                            let text = upnpRules.map { $0.formattedLine() }.joined(separator: "\n")
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                            vm.copiedUpnpRules = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                vm.copiedUpnpRules = false
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        case "lan":
+            if let target = item.hostMAC ?? item.hostIP, !target.isEmpty {
+                HStack(spacing: 6) {
+                    PopoverPillButton(
+                        title: tr("Confirm Known", "确认已知"),
+                        symbol: "checkmark",
+                        tint: DitingPopoverTheme.okGreen,
+                        disabled: !vm.cliAvailable
+                    ) {
+                        vm.onSetDeviceTrust?(target, "trust")
+                    }
+                    PopoverPillButton(
+                        title: tr("Flag", "标记可疑"),
+                        symbol: "flag",
+                        tint: DitingPopoverTheme.brandOrange,
+                        disabled: !vm.cliAvailable
+                    ) {
+                        vm.onSetDeviceTrust?(target, "flag")
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        case "wifi", "ble":
+            HStack(spacing: 6) {
+                PopoverPillButton(
+                    title: tr("Locate in TUI", "打开终端定位"),
+                    symbol: "terminal",
+                    tint: DitingPopoverTheme.infoCyan,
+                    disabled: !vm.cliAvailable
+                ) {
+                    vm.onOpenTUI?()
+                }
+                Spacer(minLength: 0)
+            }
+        default:
+            EmptyView()
+        }
     }
 
     private func gatewayAuditStatus(_ gw: CheckupGatewaySnapshot?) -> CheckupRowState {
@@ -1967,7 +3346,7 @@ struct MenuBarPopoverView: View {
     // MARK: Zone 5 — Pinned Action Footer (symmetrical 10pt vertical padding)
 
     private var footerBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             PopoverPillButton(
                 title: tr("TUI", "终端面板"),
                 symbol: "terminal",
@@ -1975,6 +3354,19 @@ struct MenuBarPopoverView: View {
                 helpText: tr("Open engineer TUI dashboard in Terminal", "在终端中打开工程师 TUI 实时面板")
             ) {
                 vm.onOpenTUI?()
+            }
+
+            PopoverPillButton(
+                title: tr("History", "历史"),
+                symbol: "clock.arrow.circlepath",
+                active: vm.historyExpanded,
+                disabled: !vm.cliAvailable,
+                helpText: tr(
+                    "Browse historical outages, network, device & security activity",
+                    "浏览历史断网、网络波动、设备上下线与安全告警日志"
+                )
+            ) {
+                vm.toggleHistoryDrawer()
             }
 
             PopoverPillButton(
@@ -1992,7 +3384,7 @@ struct MenuBarPopoverView: View {
                 vm.toggleCheckupDrawer()
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
 
             if !vm.snapshot.version.isEmpty {
                 Text("v\(vm.snapshot.version)")
@@ -2026,6 +3418,26 @@ struct MenuBarPopoverView: View {
     private var companionSubtitle: String {
         guard vm.snapshot.companionPaired else {
             return tr("Not paired · pair to view Mac remotely", "未配对 · 扫码即可在手机查看此 Mac")
+        }
+        if let primary = vm.snapshot.companionPeers.first {
+            var parts: [String] = [primary.primaryDisplayName(zh: vm.zh).replacingOccurrences(of: "…", with: "..")]
+            if let v = primary.compactVersionBadge() {
+                parts.append(v)
+            }
+            if let age = formatRelativeAgeShort(primary.lastSeen, zh: vm.zh) {
+                parts.append(age)
+            }
+            if vm.snapshot.companionPeers.count > 1 {
+                parts.append("+\(vm.snapshot.companionPeers.count - 1)")
+            }
+            return parts.joined(separator: " · ")
+        }
+        if vm.snapshot.companionAwaitingScan {
+            if let raw = vm.snapshot.companionRelayURL,
+               let host = URL(string: raw)?.host, !host.isEmpty {
+                return tr("Awaiting phone scan · \(host)", "等待手机扫码连接 · \(host)")
+            }
+            return tr("Awaiting phone QR scan", "等待手机扫码完成连接")
         }
         if let raw = vm.snapshot.companionRelayURL,
            let host = URL(string: raw)?.host, !host.isEmpty {

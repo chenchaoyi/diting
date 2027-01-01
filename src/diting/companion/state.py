@@ -46,6 +46,156 @@ def _seq_lock_path_for(seq_path: Path) -> Path:
     return Path(f"{seq_path}.lock")
 
 
+def peers_path_for(state_path: Path) -> Path:
+    """Dedicated channel-scoped sibling file for decrypted paired mobile peers."""
+    if state_path.suffix:
+        return state_path.with_suffix(".peers.json")
+    return Path(f"{state_path}.peers.json")
+
+
+def _peers_lock_path_for(peers_path: Path) -> Path:
+    return Path(f"{peers_path}.lock")
+
+
+_MAX_PAIRED_PEERS = 8
+
+
+def _clean_peer_field(raw: object, *, max_len: int = 80) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    from ..sanitize import sanitize_text
+
+    cleaned = sanitize_text(raw).strip()
+    if not cleaned:
+        return None
+    return cleaned[:max_len]
+
+
+def load_paired_peers(
+    channel: str,
+    *,
+    state_path: Path | None = None,
+) -> list[dict]:
+    """Return decrypted paired mobile peers for ``channel``, newest ``last_seen`` first."""
+    base_path = state_path or default_state_path()
+    pp = peers_path_for(base_path)
+    if not pp.is_file():
+        return []
+    try:
+        doc = json.loads(pp.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(doc, dict) or doc.get("channel") != channel:
+        return []
+    raw_peers = doc.get("peers")
+    if not isinstance(raw_peers, list):
+        return []
+    out: list[dict] = []
+    for item in raw_peers:
+        if not isinstance(item, dict):
+            continue
+        pid = _clean_peer_field(item.get("peer_id"), max_len=64)
+        if not pid:
+            continue
+        out.append(
+            {
+                "peer_id": pid,
+                "device_name": _clean_peer_field(item.get("device_name")),
+                "device_model": _clean_peer_field(item.get("device_model")),
+                "platform": _clean_peer_field(item.get("platform"), max_len=32),
+                "os_version": _clean_peer_field(item.get("os_version"), max_len=32),
+                "app_version": _clean_peer_field(item.get("app_version"), max_len=32),
+                "first_seen": _clean_peer_field(item.get("first_seen"), max_len=48),
+                "last_seen": _clean_peer_field(item.get("last_seen"), max_len=48),
+            }
+        )
+    out.sort(key=lambda r: str(r.get("last_seen") or ""), reverse=True)
+    return out[:_MAX_PAIRED_PEERS]
+
+
+def record_paired_peer(
+    channel: str,
+    peer_info: dict,
+    *,
+    state_path: Path | None = None,
+    now: datetime | None = None,
+) -> dict | None:
+    """Upsert a decrypted mobile peer identity in ``diting-companion.peers.json`` (0600)."""
+    if not channel or not isinstance(peer_info, dict):
+        return None
+    base_path = state_path or default_state_path()
+    if not base_path.exists():
+        return None
+    device_name = _clean_peer_field(peer_info.get("device_name"))
+    device_model = _clean_peer_field(peer_info.get("device_model"))
+    platform = _clean_peer_field(peer_info.get("platform"), max_len=32)
+    os_version = _clean_peer_field(peer_info.get("os_version"), max_len=32)
+    app_version = _clean_peer_field(peer_info.get("app_version"), max_len=32)
+    peer_id = _clean_peer_field(peer_info.get("peer_id"), max_len=64)
+    if not peer_id:
+        fallback = "|".join(
+            p for p in (platform or "", device_model or "", device_name or "") if p
+        )
+        if not fallback:
+            return None
+        peer_id = f"peer:{fallback[:48]}"
+
+    ts_iso = (now or datetime.now().astimezone()).astimezone().isoformat()
+    pp = peers_path_for(base_path)
+    pp.parent.mkdir(parents=True, exist_ok=True)
+    lp = _peers_lock_path_for(pp)
+    lock_fd = os.open(os.fspath(lp), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            os.fchmod(lock_fd, 0o600)
+        except OSError:
+            pass
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        try:
+            if not base_path.exists():
+                return None
+            existing = load_paired_peers(channel, state_path=base_path)
+            by_id: dict[str, dict] = {
+                str(item["peer_id"]): dict(item) for item in existing if item.get("peer_id")
+            }
+            prev = by_id.get(peer_id)
+            updated = {
+                "peer_id": peer_id,
+                "device_name": device_name or (prev.get("device_name") if prev else None),
+                "device_model": device_model or (prev.get("device_model") if prev else None),
+                "platform": platform or (prev.get("platform") if prev else None),
+                "os_version": os_version or (prev.get("os_version") if prev else None),
+                "app_version": app_version or (prev.get("app_version") if prev else None),
+                "first_seen": (
+                    prev["first_seen"]
+                    if prev and prev.get("first_seen")
+                    else ts_iso
+                ),
+                "last_seen": ts_iso,
+            }
+            by_id[peer_id] = updated
+            merged = sorted(
+                by_id.values(),
+                key=lambda r: str(r.get("last_seen") or ""),
+                reverse=True,
+            )[:_MAX_PAIRED_PEERS]
+            atomic_write_text(
+                pp,
+                json.dumps(
+                    {"channel": channel, "peers": merged},
+                    indent=2,
+                    ensure_ascii=False,
+                )
+                + "\n",
+                mode=0o600,
+            )
+            return updated
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+    finally:
+        os.close(lock_fd)
+
+
 def _read_seq_cursor(seq_path: Path, channel: str) -> int:
     """Read persisted seq for ``channel`` from ``seq_path``, or 0 if absent/mismatched."""
     if not seq_path.exists():
@@ -246,7 +396,7 @@ def load_state(path: Path | None = None) -> PairingState | None:
 
 
 def clear_state(path: Path | None = None) -> bool:
-    """Remove the pairing-state file and its sibling ``.seq`` cursor.
+    """Remove the pairing-state file and its sibling ``.seq`` and ``.peers.json`` files.
     Returns True if the state file existed."""
     path = path or default_state_path()
     existed = False
@@ -254,7 +404,8 @@ def clear_state(path: Path | None = None) -> bool:
         path.unlink()
         existed = True
     sp = seq_path_for(path)
-    for extra in (sp, _seq_lock_path_for(sp)):
+    pp = peers_path_for(path)
+    for extra in (sp, _seq_lock_path_for(sp), pp, _peers_lock_path_for(pp)):
         try:
             if extra.exists():
                 extra.unlink()

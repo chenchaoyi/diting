@@ -101,6 +101,43 @@ func ditingCompanionCandidateURLs() -> [URL] {
     ]
 }
 
+func ditingCompanionPeersURL(for companionURL: URL) -> URL {
+    let dir = companionURL.deletingLastPathComponent()
+    let base = companionURL.deletingPathExtension().lastPathComponent
+    return dir.appendingPathComponent("\(base).peers.json")
+}
+
+func readDaemonInventoryHostLabels(stateDir: URL = ditingStateDirURL()) -> [String: String] {
+    let invURL = stateDir.appendingPathComponent("daemon-inventory.json")
+    guard let data = try? Data(contentsOf: invURL),
+          let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let hosts = obj["lan_hosts"] as? [[String: Any]] else {
+        return [:]
+    }
+    var map: [String: String] = [:]
+    for h in hosts {
+        guard let ip = (h["ip"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !ip.isEmpty else {
+            continue
+        }
+        let candidates: [Any?] = [
+            h["alias"],
+            h["upnp_friendly_name"],
+            h["bonjour_name"],
+            h["nbns_name"],
+            h["hostname"],
+            h["vendor"],
+        ]
+        for c in candidates {
+            if let s = (c as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                map[ip] = s
+                break
+            }
+        }
+    }
+    return map
+}
+
 func launchAgentPlistURL() -> URL {
     if let raw = ProcessInfo.processInfo.environment["DITING_LAUNCH_AGENTS_DIR"]?
         .trimmingCharacters(in: .whitespacesAndNewlines),
@@ -551,6 +588,8 @@ func readLiveMenuSnapshot(
     // Read diting-companion.json directly as the single ground truth for pairing & camera
     // state so `diting companion unpair` while the daemon is stopped reflects immediately.
     snap.companionPaired = false
+    snap.companionAwaitingScan = false
+    snap.companionPeers = []
     snap.cameraEnabled = false
     for compURL in ditingCompanionCandidateURLs() {
         if let data = try? Data(contentsOf: compURL),
@@ -572,6 +611,11 @@ func readLiveMenuSnapshot(
                     relayURL: relay,
                     fingerprint: fp
                 )
+                let peersURL = ditingCompanionPeersURL(for: compURL)
+                if let peersData = try? Data(contentsOf: peersURL) {
+                    snap.companionPeers = CompanionPeerItem.parseList(peersData, expectedChannel: chan)
+                }
+                snap.companionAwaitingScan = snap.companionPeers.isEmpty
                 break
             }
         }
@@ -657,9 +701,16 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
     private let onOpenSetup: () -> Void
     private let radioProvider: () -> LiveRadioSnapshot
     private let terminalOpener: (URL) -> Bool
+    private let enableAutoBundleUpgradeRelaunch: Bool
+    private let startupBundleVersion: String
+    private let startupExecutableInode: UInt64?
+    private var scheduledUpgradeRelaunch: Bool = false
     private var activeCheckupProcess: Process?
     private var activeCheckupGeneration: Int = 0
+    private var activeDevicesGeneration: Int = 0
+    private var activeHistoryGeneration: Int = 0
     private var isReportCopyBusy = false
+    private var isHistoryCopyBusy = false
     private var refreshTimer: Timer?
     private var fileWatchers: [DirectoryFileWatcher] = []
     private var systemSleeping = false
@@ -675,6 +726,13 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         self.onOpenSetup = onOpenSetup
         self.radioProvider = radioProvider
         self.terminalOpener = terminalOpener
+        self.enableAutoBundleUpgradeRelaunch = enableSystemObservers
+        self.startupBundleVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+        self.startupExecutableInode = {
+            guard let exePath = Bundle.main.executableURL?.path else { return nil }
+            var st = stat()
+            return (stat(exePath, &st) == 0) ? st.st_ino : nil
+        }()
         self.statusItem = (statusBar === NSStatusBar.system)
             ? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
             : statusBar.statusItem(withLength: NSStatusItem.variableLength)
@@ -844,6 +902,24 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         checkupItem.isEnabled = cliOK
         contextMenu.addItem(checkupItem)
 
+        let devicesItem = NSMenuItem(
+            title: zh ? "设备核查与信任管理" : "Device Review & Trust",
+            action: #selector(handleContextMenuDevices),
+            keyEquivalent: ""
+        )
+        devicesItem.target = self
+        devicesItem.isEnabled = cliOK
+        contextMenu.addItem(devicesItem)
+
+        let historyItem = NSMenuItem(
+            title: zh ? "历史活动与断网日志" : "Activity & Outage Log",
+            action: #selector(handleContextMenuHistory),
+            keyEquivalent: ""
+        )
+        historyItem.target = self
+        historyItem.isEnabled = cliOK
+        contextMenu.addItem(historyItem)
+
         let daemonItem = NSMenuItem(
             title: snap.daemonRunning
                 ? (zh ? "停止后台守护进程" : "Stop Daemon")
@@ -960,6 +1036,45 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         let cliOK = resolveDitingCLI() != nil
         viewModel.applySnapshot(snap, cliAvailable: cliOK)
         updateStatusBarIcon(snap)
+        maybeRelaunchIfBundleUpgradedOnDisk()
+    }
+
+    /// Detect when an upgrade (`install.sh`, `brew upgrade --cask diting`, or `diting update`)
+    /// replaced `diting.app` on disk while this older `diting-app` process remained in memory,
+    /// and cleanly hand over to the upgraded bundle when idle.
+    private func maybeRelaunchIfBundleUpgradedOnDisk() {
+        guard enableAutoBundleUpgradeRelaunch,
+              !scheduledUpgradeRelaunch,
+              !popover.isShown,
+              !viewModel.checkupRunning,
+              !viewModel.pairingBusy,
+              !viewModel.daemonBusy else {
+            return
+        }
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension == "app" else { return }
+        var changed = false
+        let infoURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+        if let dict = NSDictionary(contentsOf: infoURL) as? [String: Any],
+           let diskVer = (dict["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !diskVer.isEmpty,
+           !startupBundleVersion.isEmpty,
+           diskVer != startupBundleVersion {
+            changed = true
+        }
+        if !changed, let startIno = startupExecutableInode, let exePath = Bundle.main.executableURL?.path {
+            var st = stat()
+            if stat(exePath, &st) == 0 && st.st_ino != startIno {
+                changed = true
+            }
+        }
+        guard changed else { return }
+        scheduledUpgradeRelaunch = true
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", "sleep 0.35; /usr/bin/open -g -n \"$1\"", "relaunch", bundleURL.path]
+        try? task.run()
+        NSApp.terminate(nil)
     }
 
     private func updateStatusBarIcon(_ snap: MenuSnapshot) {
@@ -1012,6 +1127,24 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         }
         viewModel.onCopyCheckupReport = { [weak self] in
             self?.copyCheckupReportMarkdown()
+        }
+        viewModel.onLoadDevices = { [weak self] in
+            self?.loadInlineDevices()
+        }
+        viewModel.onSetDeviceTrust = { [weak self] target, action in
+            self?.mutateDeviceTrust(target: target, action: action)
+        }
+        viewModel.onTrustActiveDevices = { [weak self] in
+            self?.trustAllActiveDevices()
+        }
+        viewModel.onLoadHistory = { [weak self] since, category in
+            self?.loadInlineHistory(since: since, category: category)
+        }
+        viewModel.onCopyHistoryMarkdown = { [weak self] since, category, search in
+            self?.copyHistoryMarkdown(since: since, category: category, search: search)
+        }
+        viewModel.onOpenRouterAdmin = { [weak self] gwIP in
+            self?.openRouterAdmin(gatewayIP: gwIP)
         }
         viewModel.onOpenPermissions = { [weak self] in
             self?.popover.performClose(nil)
@@ -1141,6 +1274,8 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         activeCheckupGeneration += 1
         let gen = activeCheckupGeneration
         viewModel.pairingExpanded = false
+        viewModel.devicesExpanded = false
+        viewModel.historyExpanded = false
         viewModel.checkupExpanded = true
         viewModel.checkupRunning = true
         viewModel.checkupCancelled = false
@@ -1161,8 +1296,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
             self.activeCheckupProcess = nil
             self.viewModel.checkupRunning = false
             self.popover.behavior = .transient
+            let hostLabels = readDaemonInventoryHostLabels()
             if let data = out.data(using: .utf8),
-               let parsed = CheckupReportSnapshot.parse(data) {
+               let parsed = CheckupReportSnapshot.parse(data, hostLabelsByIP: hostLabels) {
                 self.viewModel.checkupReport = parsed
                 self.viewModel.checkupError = nil
                 return
@@ -1277,6 +1413,129 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
                 self?.viewModel.copiedReport = false
             }
         }
+    }
+
+    func loadInlineDevices() {
+        activeDevicesGeneration += 1
+        let gen = activeDevicesGeneration
+        viewModel.devicesLoading = true
+        viewModel.devicesError = nil
+        runDitingCapture(["devices", "list", "--json"], timeout: 12.0) { [weak self] code, out, err in
+            guard let self, self.activeDevicesGeneration == gen else { return }
+            self.viewModel.devicesLoading = false
+            if code == 0,
+               let data = out.data(using: .utf8),
+               let parsed = DeviceReviewItem.parseResponse(data) {
+                self.viewModel.devicesItems = parsed.items
+                self.viewModel.devicesError = nil
+                return
+            }
+            let fb = self.viewModel.zh ? "加载设备列表失败" : "devices list failed"
+            self.viewModel.devicesError = self.parseCLIError(err, fallback: fb)
+        }
+    }
+
+    func mutateDeviceTrust(target: String, action: String) {
+        guard ["trust", "flag", "reset"].contains(action) else { return }
+        viewModel.devicesMutatingKey = target
+        viewModel.inlineNotice = nil
+        runDitingCapture(["devices", action, target, "--json"], timeout: 12.0) { [weak self] code, _, err in
+            guard let self else { return }
+            self.viewModel.devicesMutatingKey = nil
+            if code != 0 {
+                self.viewModel.inlineIsError = true
+                let fb = self.viewModel.zh ? "更新设备信任状态失败" : "device trust update failed"
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: fb)
+                return
+            }
+            self.refreshState()
+            if self.viewModel.devicesExpanded {
+                self.loadInlineDevices()
+            }
+        }
+    }
+
+    func trustAllActiveDevices() {
+        viewModel.devicesMutatingKey = "trust-active"
+        viewModel.inlineNotice = nil
+        runDitingCapture(["devices", "trust-active", "--json"], timeout: 12.0) { [weak self] code, _, err in
+            guard let self else { return }
+            self.viewModel.devicesMutatingKey = nil
+            if code != 0 {
+                self.viewModel.inlineIsError = true
+                let fb = self.viewModel.zh ? "批量确认在线设备失败" : "trust-active failed"
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: fb)
+                return
+            }
+            self.refreshState()
+            if self.viewModel.devicesExpanded {
+                self.loadInlineDevices()
+            }
+        }
+    }
+
+    func loadInlineHistory(since: String, category: String) {
+        activeHistoryGeneration += 1
+        let gen = activeHistoryGeneration
+        viewModel.historyLoading = true
+        viewModel.historyError = nil
+        runDitingCapture(
+            ["history", "--since", since, "--category", category, "--limit", "80", "--json"],
+            timeout: 12.0
+        ) { [weak self] code, out, err in
+            guard let self, self.activeHistoryGeneration == gen else { return }
+            self.viewModel.historyLoading = false
+            if code == 0,
+               let data = out.data(using: .utf8),
+               let parsed = HistoryTimelineItem.parseResponse(data) {
+                self.viewModel.historyItems = parsed.items
+                self.viewModel.historyCounts = parsed.counts
+                self.viewModel.historyError = nil
+                return
+            }
+            let fb = self.viewModel.zh ? "加载历史日志失败" : "history query failed"
+            self.viewModel.historyError = self.parseCLIError(err, fallback: fb)
+        }
+    }
+
+    func copyHistoryMarkdown(since: String, category: String, search: String) {
+        guard !isHistoryCopyBusy else { return }
+        isHistoryCopyBusy = true
+        var args = ["history", "--since", since, "--category", category, "--markdown"]
+        let cleanSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSearch.isEmpty {
+            args += ["--search", cleanSearch]
+        }
+        runDitingCapture(args, timeout: 12.0) { [weak self] code, out, err in
+            guard let self else { return }
+            self.isHistoryCopyBusy = false
+            let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard code == 0, !trimmed.isEmpty else {
+                self.viewModel.inlineIsError = true
+                let fb = self.viewModel.zh ? "复制历史日志失败" : "history export failed"
+                self.viewModel.inlineNotice = self.parseCLIError(err, fallback: fb)
+                return
+            }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(trimmed, forType: .string)
+            self.viewModel.copiedHistory = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+                self?.viewModel.copiedHistory = false
+            }
+        }
+    }
+
+    func openRouterAdmin(gatewayIP: String) {
+        let trimmed = gatewayIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isPrivateRouterIPv4(trimmed),
+              let url = URL(string: "http://\(trimmed)/") else {
+            viewModel.inlineIsError = true
+            viewModel.inlineNotice = viewModel.zh
+                ? "仅支持打开内网私有网关地址"
+                : "Router admin launch is restricted to private RFC 1918 gateways"
+            return
+        }
+        _ = NSWorkspace.shared.open(url)
     }
 
     private func sweepStaleLaunchCommandScripts(in dir: URL, maxAgeSeconds: TimeInterval = 300) {
@@ -1435,6 +1694,16 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
     @objc private func handleContextMenuCheckup() {
         popUpMenu()
         runInlineCheckup()
+    }
+
+    @objc private func handleContextMenuDevices() {
+        popUpMenu()
+        viewModel.toggleDevicesDrawer(filter: .unconfirmed)
+    }
+
+    @objc private func handleContextMenuHistory() {
+        popUpMenu()
+        viewModel.toggleHistoryDrawer()
     }
 
     @objc private func handleOpenPermissions() {

@@ -456,4 +456,119 @@ final class MenuBarModelAndSnapshotTests: XCTestCase {
         XCTAssertTrue(mdZh.contains("[提示]"), "Low confidence must render as [提示] in ZH Markdown: \(mdZh)")
         XCTAssertTrue(mdEn.contains("[LOW]"), "Low confidence must render as [LOW] in EN Markdown: \(mdEn)")
     }
+
+    func testPrivateRouterIPv4ValidationCompanionPeersUpnpRulesDevicesAndHistoryParsing() throws {
+        // 1. Strict RFC 1918 router IPv4 validation (`Open Router Admin` guard).
+        XCTAssertTrue(isPrivateRouterIPv4("192.168.3.1"))
+        XCTAssertTrue(isPrivateRouterIPv4("10.0.0.1"))
+        XCTAssertTrue(isPrivateRouterIPv4("172.16.0.1"))
+        XCTAssertTrue(isPrivateRouterIPv4("172.31.255.254"))
+        XCTAssertFalse(isPrivateRouterIPv4("8.8.8.8"))
+        XCTAssertFalse(isPrivateRouterIPv4("172.32.0.1"))
+        XCTAssertFalse(isPrivateRouterIPv4("127.0.0.1"))
+        XCTAssertFalse(isPrivateRouterIPv4("192.168.3.0"))
+        XCTAssertFalse(isPrivateRouterIPv4("192.168.3.255"))
+        XCTAssertFalse(isPrivateRouterIPv4("javascript:alert(1)"))
+        XCTAssertFalse(isPrivateRouterIPv4(nil))
+
+        // 2. Companion peer identity snapshot (`awaiting_scan` -> active peer).
+        let cfgDir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DITING_CONFIG_DIR"]!)
+        let compURL = cfgDir.appendingPathComponent("diting-companion.json")
+        let compDoc: [String: Any] = [
+            "version": 4,
+            "relay_url": "https://diting-relay.ccy.dev",
+            "channel": "ebYmPeerChan01",
+            "key_b64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "camera_enabled": false,
+        ]
+        try JSONSerialization.data(withJSONObject: compDoc).write(to: compURL)
+
+        let snapAwaiting = readLiveMenuSnapshot(radioProvider: { LiveRadioSnapshot(isAssociated: false) })
+        XCTAssertTrue(snapAwaiting.companionPaired)
+        XCTAssertTrue(snapAwaiting.companionAwaitingScan)
+        XCTAssertTrue(snapAwaiting.companionPeers.isEmpty)
+
+        let peersURL = cfgDir.appendingPathComponent("diting-companion.peers.json")
+        let peersDoc: [String: Any] = [
+            "channel": "ebYmPeerChan01",
+            "peers": [
+                [
+                    "peer_id": "a1b2c3d4e5f60718",
+                    "device_name": "ccy's iPhone",
+                    "device_model": "iPhone 16 Pro",
+                    "platform": "iOS",
+                    "os_version": "26.2",
+                    "app_version": "0.9.3+35",
+                    "last_seen": "2027-01-01T14:00:00+08:00",
+                ]
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: peersDoc).write(to: peersURL)
+
+        let snapWithPeer = readLiveMenuSnapshot(radioProvider: { LiveRadioSnapshot(isAssociated: false) })
+        XCTAssertTrue(snapWithPeer.companionPaired)
+        XCTAssertFalse(snapWithPeer.companionAwaitingScan)
+        XCTAssertEqual(snapWithPeer.companionPeers.count, 1)
+        XCTAssertEqual(snapWithPeer.companionPeers[0].primaryDisplayName(zh: false), "ccy's iPhone")
+        XCTAssertEqual(snapWithPeer.companionPeers[0].compactVersionBadge(), "v0.9.3")
+
+        // 3. Checkup UPnP port-forwarding rule parsing + host label enrichment + Markdown.
+        let checkupRaw: [String: Any] = [
+            "verdict": "findings",
+            "timestamp": "2027-01-01T14:00:00+08:00",
+            "lan_hosts_scanned": 8,
+            "wifi_aps_scanned": 12,
+            "ble_devices_scanned": 32,
+            "ports_probed": true,
+            "wifi_probed": true,
+            "ble_probed": true,
+            "gateway_probed": true,
+            "lan_findings": [],
+            "wifi_findings": [],
+            "ble_findings": [],
+            "gateway_audit": [
+                "gateway_ip": "192.168.3.1",
+                "verdict": "findings",
+                "upnp_mappings": [
+                    [
+                        "protocol": "TCP",
+                        "external_port": 51413,
+                        "internal_client": "192.168.3.28",
+                        "internal_port": 51413,
+                        "description": "Transmission",
+                    ]
+                ],
+                "nat_pmp_enabled": false,
+                "risky_ports": [],
+                "dns_nxdomain_hijacked": false,
+                "findings": ["UPnP IGD has 1 active port-forwarding rule(s)"],
+            ],
+        ]
+        let rep = CheckupReportSnapshot.parse(
+            try JSONSerialization.data(withJSONObject: checkupRaw),
+            hostLabelsByIP: ["192.168.3.28": "Home-NAS"]
+        )
+        XCTAssertEqual(rep?.gateway?.upnpRules.count, 1)
+        XCTAssertEqual(
+            rep?.gateway?.upnpRules.first?.formattedLine(),
+            "TCP :51413 -> 192.168.3.28:51413 · Home-NAS (Transmission)"
+        )
+        XCTAssertTrue(rep?.formattedMarkdown(zh: false).contains("## UPnP Port-Forwarding Rules") == true)
+        XCTAssertTrue(rep?.formattedMarkdown(zh: true).contains("## UPnP 端口映射规则") == true)
+
+        // 4. DeviceReviewItem & HistoryTimelineItem JSON response parsers.
+        let devJSON = """
+        {"counts":{"online_lan":2,"unconfirmed_lan":1,"active_unconfirmed_lan":1,"suspicious":0},"devices":[{"key":"lan:dc:a6:32:11:22:33","kind":"lan","raw_id":"dc:a6:32:11:22:33","display_name":"Home-NAS","vendor":"Synology","ip":"192.168.3.28","active_now":true,"trust_state":"unconfirmed","days_seen":3,"dwell_ewma_s":3600,"todo_hint":"Confirm if yours."}]}
+        """
+        let parsedDevs = DeviceReviewItem.parseResponse(Data(devJSON.utf8))
+        XCTAssertEqual(parsedDevs?.items.count, 1)
+        XCTAssertEqual(parsedDevs?.unconfirmedLan, 1)
+
+        let histJSON = """
+        {"counts":{"all":1,"outages":1},"entries":[{"id":"out:1","ts":"2027-01-01T12:00:00+08:00","category":"outages","event_type":"outage","severity":"critical","target":"wan","duration_s":24.0,"ssid":"Home-5G","gateway_ip":"192.168.3.1","title":"ISP / WAN outage (24.0s)","summary":"Upstream timed out","todo":"Check optical modem"}]}
+        """
+        let parsedHist = HistoryTimelineItem.parseResponse(Data(histJSON.utf8))
+        XCTAssertEqual(parsedHist?.items.count, 1)
+        XCTAssertEqual(parsedHist?.counts["outages"], 1)
+    }
 }

@@ -298,6 +298,95 @@ class CaptureEngine:
             "sensors": dict(self._active),
         }
 
+    def snapshot_inventory(self) -> dict[str, object]:
+        """Return a JSON-serializable live LAN + BLE inventory snapshot for
+        ``daemon-inventory.json`` (consumed by ``diting checkup``, ``diting devices``,
+        and active-subnet home familiarity scoping)."""
+        from . import familiarity as _familiarity
+        from . import scene as _scene_mod
+
+        conn = self._latest_connection
+        fam = self._familiarity
+        subnet = self._latest_lan_subnet
+        if not subnet and conn is not None and conn.ip_address:
+            subnet = f"{conn.ip_address}/24"
+
+        lan_items: list[dict[str, object]] = []
+        for h in list(self._latest_lan_hosts):
+            key = _familiarity.familiarity_key("lan", mac=h.mac) if h.mac else None
+            trust = fam.trust_state_for(key) if (fam is not None and key) else "unconfirmed"
+            alias = fam.alias_for(key) if (fam is not None and key) else None
+            lan_items.append(
+                {
+                    "mac": h.mac,
+                    "ip": h.ip,
+                    "vendor": h.vendor,
+                    "vendor_raw": h.vendor_raw,
+                    "hostname": h.hostname,
+                    "bonjour_name": h.bonjour_name,
+                    "bonjour_services": list(h.bonjour_services or ()),
+                    "first_seen": h.first_seen.isoformat(),
+                    "last_seen": h.last_seen.isoformat(),
+                    "is_gateway": bool(h.is_gateway),
+                    "is_self": bool(h.is_self),
+                    "is_randomised_mac": bool(h.is_randomised_mac),
+                    "last_rtt_ms": h.last_rtt_ms,
+                    "last_reachable_at": (
+                        h.last_reachable_at.isoformat()
+                        if h.last_reachable_at is not None
+                        else None
+                    ),
+                    "nbns_name": h.nbns_name,
+                    "upnp_server": h.upnp_server,
+                    "upnp_friendly_name": h.upnp_friendly_name,
+                    "upnp_model": h.upnp_model,
+                    "ttl": h.ttl,
+                    "ttl_class": h.ttl_class,
+                    "device_class": h.device_class,
+                    "bonjour_model": h.bonjour_model,
+                    "trust_state": "confirmed" if (h.is_self or h.is_gateway) else trust,
+                    "alias": alias,
+                }
+            )
+
+        ble_items: list[dict[str, object]] = []
+        for d in list(self._latest_ble):
+            ble_items.append(
+                {
+                    "identifier": d.identifier,
+                    "name": d.name,
+                    "vendor": d.vendor,
+                    "vendor_id": d.vendor_id,
+                    "services": list(d.services or ()),
+                    "rssi_dbm": d.rssi_dbm,
+                    "is_connectable": bool(d.is_connectable),
+                    "first_seen": d.first_seen.isoformat(),
+                    "last_seen": d.last_seen.isoformat(),
+                    "ad_count": int(d.ad_count),
+                    "merged_count": int(d.merged_count),
+                    "type": d.type,
+                    "device_class": d.device_class,
+                    "is_connected": bool(d.is_connected),
+                    "rssi_smooth": d.rssi_smooth,
+                    "manufacturer_hex": d.manufacturer_hex,
+                    "service_data": [
+                        [str(u), str(hx)] for u, hx in (d.service_data or ())
+                    ],
+                }
+            )
+
+        return {
+            "updated_at": datetime.now(timezone.utc).astimezone().isoformat(),
+            "scene": _scene_mod.get_scene(),
+            "ssid": conn.ssid if conn else None,
+            "bssid": conn.bssid if conn else None,
+            "gateway_ip": conn.router_ip if conn else None,
+            "iface_ip": conn.ip_address if conn else None,
+            "subnet": subnet,
+            "lan_hosts": lan_items,
+            "ble_devices": ble_items,
+        }
+
     def _note(self, message: str) -> None:
         # Status / degradation notes go to stderr so stdout stays pure JSONL.
         print(f"diting: {message}", file=sys.stderr)

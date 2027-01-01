@@ -18,6 +18,8 @@ def _run_outages(args: list[str]) -> None:
         return
     json_mode = "--json" in rest
     rest = [a for a in rest if a != "--json"]
+    raw_mode = "--raw" in rest
+    rest = [a for a in rest if a != "--raw"]
 
     days_present, days_raw = _registry._pop_arg_value(rest, "--days")
     days = 7.0
@@ -52,9 +54,19 @@ def _run_outages(args: list[str]) -> None:
         )
         sys.exit(2)
 
+    from ..weekly_report import _split_isolated_router_artifacts
+
     store = OutageStore()
-    records = store.read_recent(days=days)
+    raw_records = store.read_recent(days=days)
+    if raw_mode:
+        records = raw_records
+        suppressed = 0
+    else:
+        records, filtered_windows = _split_isolated_router_artifacts(raw_records)
+        suppressed = len(filtered_windows)
     summary = summarize_outages(records, days=days)
+    summary["raw_count"] = len(raw_records)
+    summary["isolated_artifacts_suppressed"] = suppressed
 
     if json_mode:
         print(json.dumps(summary, ensure_ascii=False))

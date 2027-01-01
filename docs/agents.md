@@ -33,7 +33,7 @@ returns a self-describing manifest built directly from the CLI parser table (`sr
 
 `commands[].output` is one of `json-object` (one JSON document on `stdout`), `json-lines` (newline-delimited JSONL, one object per line), or `text`. Re-read `capabilities --json` whenever `schema_version` increments.
 
-## All 16 canonical commands
+## All 18 canonical commands
 
 | Command | `--json` / stream output | Use it to |
 |---|---|---|
@@ -45,7 +45,9 @@ returns a self-describing manifest built directly from the CLI parser table (`sr
 | `diting replay [PATH ...] [--type TYPES] [--limit N] [--no-delay] [--json]` | `json-lines` | replay recorded JSONL logs chronologically with optional event-type filtering |
 | `diting troubleshoot <zoom\|slow\|roam> [--log PATH] [--json]` | `json-object` | run scenario-guided Wi-Fi link diagnosis (`{scenario, source, verdict, checks, recommendations}`) |
 | `diting checkup [--no-ports] [--no-wifi] [--no-ble] [--no-gateway] [--duration D] [--json]` | `json-object` | run an explicit room hidden-camera, BLE personal-tracker, and router UPnP/NAT-PMP/DNS security audit |
-| `diting outages [--days N] [--json]` | `json-object` | query recorded Wi-Fi, gateway, and WAN outage intervals and trailing uptime percentage |
+| `diting outages [--days N] [--raw] [--json]` | `json-object` | query recorded Wi-Fi, gateway, and WAN outage intervals and trailing uptime percentage |
+| `diting history [--since D] [--category …] [--search Q] [--markdown] [--json]` | `json-object` | query unified chronological outages and network, device, and security activity |
+| `diting devices [list\|trust\|flag\|reset\|trust-active] [ID] [--unconfirmed] [--json]` | `json-object` | review online & 7-day LAN/BLE devices and mutate `confirmed` / `suspicious` / `unconfirmed` trust state |
 | `diting report [--days N] [--markdown] [--json]` | `json-object` | compute the 7-day network stability score (`0–100`), ISP/router/Wi-Fi fault attribution, peak jitter window, and newcomer dwell digest |
 | `diting companion <pair\|status\|unpair\|camera> [--relay URL] [--json]` | `json-object` | inspect or manage `diting-mobile` E2EE pairing state, relay queue health, and remote-camera opt-in |
 | `diting daemon <status\|start\|stop\|restart\|install\|uninstall\|logs\|run> [--json]` | `json-object` | manage or query the user-level `launchd` 24x7 background sentinel (`dev.ccy.diting.daemon`) |

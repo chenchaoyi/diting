@@ -272,8 +272,11 @@ def test_no_posix_exec_inline_env_assignment_across_repo() -> None:
     bad_exec_re = re.compile(r"\bexec\s+[A-Za-z_][A-Za-z0-9_]*=")
     scan_paths = [
         REPO_ROOT / "install.sh",
+        REPO_ROOT / "Makefile",
         *sorted((REPO_ROOT / "helper/Sources").rglob("*.swift")),
+        *sorted((REPO_ROOT / "src/diting").rglob("*.py")),
         *sorted((REPO_ROOT / "scripts").glob("*.sh")),
+        *sorted((REPO_ROOT / "scripts").glob("*.py")),
         *sorted((REPO_ROOT / ".github/workflows").glob("*.yml")),
     ]
     for path in scan_paths:
