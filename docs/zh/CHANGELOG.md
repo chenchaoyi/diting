@@ -10,6 +10,25 @@
 
 ## [Unreleased]
 
+## [3.3.0] — 2027-01-01
+
+次版本发布。**菜单栏闭环「设备核验」与「历史活动与断网日志」内联抽屉、隐私体检 UPnP 映射明细与四平面可操作修复指引、`daemon-inventory.json` 热态局域网/蓝牙融合体检、`diting devices` 与 `diting history` CLI + TUI 启动历史预热、端到端加密 `companion.hello` 手机配对身份识别，以及旧版驻留菜单栏进程跨版本自愈重启。**
+
+### 新增
+
+- **菜单栏闭环「设备核验」与「历史活动与断网日志」抽屉（`diting.app`）。** 点击 `N 台未确认` 提醒胶囊或任意 `[LAN]` 预览行即可展开内联「设备核验」抽屉（区分「当前在线」与「近 7 天曾出现」），支持一键「信任」「标记可疑」与「信任当前在线 (N)」，并基于 `st_mtime_ns` 即时刷新 7 天周报；点击「断网 N」或底栏「历史记录」展开可筛选的「历史活动与断网日志」抽屉（「全部 / 断网 / 网络 / 安全」），展示时间、持续时长、故障归因、一键复制日志与 7 天柱状图悬停详情，并将周报复制按钮明确文案化为「复制 7 天报告」。
+- **`diting devices` 与 `diting history` CLI（18 个标准子命令）及 TUI `EventRing` 启动历史预加载。** 新增 `diting devices [list|trust|flag|reset|trust-active]` 管理局域网/蓝牙信任状态，新增 `diting history [--category all|outages|network|security] [--since 24h|7d] [--limit N] [--json]` 聚合 `daemon-outages.jsonl` 与 `daemon-events.jsonl` 高价值事件，并在 TUI 启动时将近期守护进程历史事件预热注入实时事件流（`e` / `日志` 页签）。
+- **端到端加密 `companion.hello` 手机配对身份握手（`companion-protocol` v4）。** 已配对手机通过加密信道上报设备身份（`peer_id`、`device_name`、`model`、`platform`、`os_version`、`app_version`），仅以 `0o600` 权限落盘于本机 `~/.diting/diting-companion-peers.json`（盲中继零明文可见），并在菜单栏「手机伴侣」卡片、`diting companion status [--json]` 与 `daemon-status.json` 中展示具体配对手机名称、机型、系统与版本。
+
+### 变更
+
+- **隐私体检 UPnP 端口映射主机明细、四平面下一步修复指引与守护进程热态清单融合。** UPnP IGD 端口映射风险项直接关联内网主机名称展示每条规则明细（`协议 外网端口 -> 内网IP:端口 (设备名) — "描述"`），为全部四个体检平面提供本地化「下一步」处置建议与严格校验 RFC 1918 私网 IPv4 的「打开路由器后台」快捷入口；同时融合守护进程每轮刷新的 `0o600` `~/.diting/daemon-inventory.json` 热态快照（`<= 30s` 且同网关/SSID），使 8 秒独立体检直接继承持续蓝牙扫描与静默休眠局域网设备，避免双 CoreBluetooth 会话争抢。
+- **家庭场景当前子网未确认范围化与 `diting outages` 默认降噪对齐。** 将无场景与 SSID 归属的历史遗留办公区 MAC 记录排除在 `home` 未确认统计之外（仅保留显式 `home` 或当前子网在线项 `active_unconfirmed_lan_count`）；`diting outages` 默认过滤 `< 30s` 网关 CoPP 限流毛刺与 `> 300s` 无路由孤立通勤伪影（支持 `--raw` 查看原始全量），与 7 天健康报告和菜单栏计数保持一致。
+
+### 修复
+
+- **旧版驻留菜单栏进程版本偏移自动检测与自愈重启。** `diting daemon`（`_refresh_stale_menubar_only`、`_ensure_fresh_menubar_running`）与 `MenuBarController`（`maybeRelaunchIfBundleUpgradedOnDisk`）均会检测内存驻留的 `diting-app` 版本是否落后于磁盘已升级包/CLI 版本并自动平滑重启，彻底杜绝跨版本升级后旧版菜单栏二进制（如 `3.2.0` 前的旧 `.command` 启动脚本逻辑）继续驻留内存。
+
 ## [3.2.2] — 2026-12-31
 
 补丁发布。**CoreWLAN 空闲 AWDL 未关联判定与 45 分钟通勤假断网彻底消除、菜单栏配套 LaunchAgent 开机自启与 `.command` 启动脚本自清理、未固定场景跨网动态重算（`office` → `home`）、熟识度库旋转蓝牙瘦身与家庭场景范围化告警、原地复制截断日志轮转，以及非阻塞远端慢指令线程池。**
