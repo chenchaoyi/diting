@@ -502,8 +502,20 @@ class DitingApp(App):
         self._latency_gw_agg: LatencyAggregate | None = None
         self._latency_wan_agg: LatencyAggregate | None = None
         # Unified events ring buffer + sparkline history (for the
-        # modal's last-hour σ chart).
+        # modal's last-hour σ chart). On real live CLI launches
+        # (`familiarity_store_path` wired), pre-seed recent high-signal
+        # daemon events from `~/.diting/logs/daemon-events.jsonl` so the
+        # Events panel and `m` modal immediately reflect recent history
+        # instead of opening blank. Hermetic tests & `tui_snapshot.py`
+        # leave `familiarity_store_path=None`, staying 100% deterministic.
         self._events_ring: EventRing = EventRing()
+        if familiarity_store_path and not os.environ.get("DITING_NO_HISTORY_SEED"):
+            try:
+                from ..history_log import load_recent_tui_seed_events
+
+                self._events_ring.extend(load_recent_tui_seed_events())
+            except Exception:  # noqa: BLE001 — fail-soft
+                pass
         # σ history feeding the m-modal's last-hour sparkline. Stored
         # as (timestamp, σ) and pruned by absolute age — entries older
         # than the sparkline window (1 h) are dropped on every append.

@@ -399,6 +399,35 @@ def _is_locally_administered_mac(mac: str) -> bool:
     return bool(first_octet & 0x02) and not bool(first_octet & 0x01)
 
 
+def _ip_in_subnet_spec(ip_str: str | None, subnet_spec: str | None) -> bool:
+    """Return True if ``ip_str`` falls inside any CIDR/IP in ``subnet_spec``
+    (or when either input is absent/unparseable)."""
+    import ipaddress
+
+    if not ip_str or not subnet_spec:
+        return True
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return True
+    nets: list[ipaddress._BaseNetwork] = []
+    for raw_tok in subnet_spec.split(","):
+        tok = raw_tok.strip()
+        if not tok:
+            continue
+        if "/" not in tok:
+            tok = f"{tok}/24"
+        try:
+            net = ipaddress.ip_network(tok, strict=False)
+        except ValueError:
+            continue
+        if net.version == addr.version:
+            nets.append(net)
+    if not nets:
+        return True
+    return any(addr in net for net in nets)
+
+
 def _analyze_familiarity_devices(
     path: Path,
     *,
@@ -406,6 +435,8 @@ def _analyze_familiarity_devices(
     ref_local: datetime,
     active_scene: str | None = None,
     active_ssid: str | None = None,
+    active_subnet: str | None = None,
+    active_lan_macs: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any]:
     from .familiarity import _is_stale_raw_ble_key
     from .i18n import t
@@ -415,6 +446,7 @@ def _analyze_familiarity_devices(
         "new_ble_count": 0,
         "active_lan_count": 0,
         "unconfirmed_lan_count": 0,
+        "active_unconfirmed_lan_count": 0,
         "top_unconfirmed": [],
     }
     if not path.is_file():
@@ -432,11 +464,17 @@ def _analyze_familiarity_devices(
     ref_day = ref_local.date().isoformat()
     ma_l, ma_m, ma_s = load_ouis_layered()
     self_names = _local_self_names()
+    live_macs = {
+        m.strip().lower()
+        for m in (active_lan_macs or ())
+        if isinstance(m, str) and m.strip()
+    }
     new_lan = 0
     new_ble = 0
     active_lan = 0
     unconfirmed_lan = 0
-    candidates: list[tuple[tuple[int, int, int, int, float, int], dict[str, Any]]] = []
+    active_unconfirmed_lan = 0
+    candidates: list[tuple[tuple[int, int, int, int, int, float, int], dict[str, Any]]] = []
 
     for key, raw in records.items():
         if not isinstance(key, str) or not isinstance(raw, dict):
@@ -522,6 +560,12 @@ def _analyze_familiarity_devices(
             if isinstance(raw.get("last_ssid"), str) and raw.get("last_ssid").strip()
             else None
         )
+        last_ip = (
+            raw.get("last_ip").strip()
+            if isinstance(raw.get("last_ip"), str) and raw.get("last_ip").strip()
+            else None
+        )
+        is_live_here = kind == "lan" and ident.lower() in live_macs
         if kind == "lan" and active_scene == "home":
             if scenes_seen and "home" not in scenes_seen:
                 continue
@@ -530,6 +574,20 @@ def _analyze_familiarity_devices(
                 and active_ssid
                 and rec_ssid
                 and rec_ssid != active_ssid
+            ):
+                continue
+            if not is_live_here and active_subnet:
+                if last_ip and not _ip_in_subnet_spec(last_ip, active_subnet):
+                    continue
+                if not scenes_seen and not rec_ssid and not last_ip:
+                    continue
+            elif (
+                not is_live_here
+                and active_ssid
+                and live_macs
+                and not scenes_seen
+                and not rec_ssid
+                and not last_ip
             ):
                 continue
 
@@ -559,6 +617,10 @@ def _analyze_familiarity_devices(
         trusted = bool(raw.get("trusted", False)) or trust_state == "confirmed"
         if kind == "lan" and not trusted:
             unconfirmed_lan += 1
+            if is_live_here or (
+                not live_macs and (ref_local - last_dt).total_seconds() <= 600.0
+            ):
+                active_unconfirmed_lan += 1
 
         if trusted:
             continue
@@ -578,11 +640,6 @@ def _analyze_familiarity_devices(
         device_class = (
             raw.get("device_class").strip()
             if isinstance(raw.get("device_class"), str) and raw.get("device_class").strip()
-            else None
-        )
-        last_ip = (
-            raw.get("last_ip").strip()
-            if isinstance(raw.get("last_ip"), str) and raw.get("last_ip").strip()
             else None
         )
         vendor: str | None = None
@@ -620,6 +677,7 @@ def _analyze_familiarity_devices(
             "dwell_ewma_s": dwell_s,
             "total_sightings": sightings,
             "is_new": is_new,
+            "active_now": is_live_here,
             "last_seen": last_str,
         }
         if alias:
@@ -638,6 +696,7 @@ def _analyze_familiarity_devices(
             entry["first_seen_ever"] = first_str
         rank_key = (
             1 if entry["trust_state"] == "suspicious" else 0,
+            1 if is_live_here else 0,
             1 if kind == "lan" else 0,
             days_seen,
             1 if (has_named_context or vendor) else 0,
@@ -652,6 +711,7 @@ def _analyze_familiarity_devices(
         "new_ble_count": new_ble,
         "active_lan_count": active_lan,
         "unconfirmed_lan_count": unconfirmed_lan,
+        "active_unconfirmed_lan_count": active_unconfirmed_lan,
         "top_unconfirmed": [item[1] for item in candidates[:5]],
     }
 
@@ -665,6 +725,8 @@ def build_weekly_report(
     logs_dirs: list[Path] | None = None,
     active_scene: str | None = None,
     active_ssid: str | None = None,
+    active_subnet: str | None = None,
+    active_lan_macs: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Build a structured 7x24 network stability & unfamiliar device report."""
     if now is None:
@@ -926,12 +988,38 @@ def build_weekly_report(
     peak_window = _detect_peak_issue_window(hour_weights)
 
     fam_file = familiarity_path if familiarity_path is not None else default_familiarity_path()
+    eff_scene = active_scene
+    eff_ssid = active_ssid
+    eff_subnet = active_subnet
+    eff_macs = active_lan_macs
+    if familiarity_path is None and (eff_subnet is None or eff_macs is None):
+        try:
+            from .daemon import read_daemon_inventory
+
+            inv = read_daemon_inventory(max_age_s=60.0)
+            if isinstance(inv, dict):
+                if eff_scene is None and isinstance(inv.get("scene"), str):
+                    eff_scene = inv["scene"]
+                if eff_ssid is None and isinstance(inv.get("ssid"), str):
+                    eff_ssid = inv["ssid"]
+                if eff_subnet is None and isinstance(inv.get("subnet"), str):
+                    eff_subnet = inv["subnet"]
+                if eff_macs is None and isinstance(inv.get("lan_hosts"), list):
+                    eff_macs = frozenset(
+                        str(item.get("mac")).strip().lower()
+                        for item in inv["lan_hosts"]
+                        if isinstance(item, dict) and item.get("mac")
+                    )
+        except Exception:  # noqa: BLE001
+            pass
     devices = _analyze_familiarity_devices(
         fam_file,
         cutoff_local=cutoff_local,
         ref_local=ref_local,
-        active_scene=active_scene,
-        active_ssid=active_ssid,
+        active_scene=eff_scene,
+        active_ssid=eff_ssid,
+        active_subnet=eff_subnet,
+        active_lan_macs=eff_macs,
     )
 
     dominant_fault: str = "none"
@@ -996,9 +1084,24 @@ def compact_weekly_summary(report: dict[str, Any]) -> dict[str, Any]:
         "peak_issue_window": report.get("peak_issue_window"),
         "sparkline": str(report.get("sparkline") or ""),
         "daily_scores": list(report.get("daily_scores") or [])[-7:],
+        "daily_buckets": [
+            {
+                "date": b.get("date"),
+                "score": b.get("score"),
+                "outages": int(b.get("outages", 0)),
+                "downtime_s": float(b.get("downtime_s", 0.0)),
+                "spikes": int(b.get("spikes", 0)),
+                "monitored": bool(b.get("monitored", True)),
+            }
+            for b in (report.get("daily_buckets") or [])[-7:]
+            if isinstance(b, dict)
+        ],
         "new_lan_count": int(devs.get("new_lan_count", 0)),
         "new_ble_count": int(devs.get("new_ble_count", 0)),
         "unconfirmed_lan_count": int(devs.get("unconfirmed_lan_count", 0)),
+        "active_unconfirmed_lan_count": int(
+            devs.get("active_unconfirmed_lan_count", 0)
+        ),
         "top_unconfirmed": [
             {
                 "kind": d.get("kind"),
@@ -1008,6 +1111,7 @@ def compact_weekly_summary(report: dict[str, Any]) -> dict[str, Any]:
                 "label": d.get("label"),
                 "device_class": d.get("device_class"),
                 "last_ip": d.get("last_ip"),
+                "active_now": bool(d.get("active_now", False)),
                 "is_randomised_mac": bool(d.get("is_randomised_mac", False)),
                 "vendor": d.get("vendor"),
                 "trust_state": d.get("trust_state"),
@@ -1021,13 +1125,14 @@ def compact_weekly_summary(report: dict[str, Any]) -> dict[str, Any]:
 
 class WeeklySummaryCache:
     """TTL cache so 5s daemon status ticks compute the 7d summary at most once
-    per `ttl_s` (default 60s)."""
+    per `ttl_s` (default 60s), while invalidating immediately whenever
+    `diting-familiarity.json` is mutated by trust/alias actions."""
 
     def __init__(self, *, ttl_s: float = 60.0, monotonic=time.monotonic) -> None:
         self._ttl_s = max(1.0, float(ttl_s))
         self._monotonic = monotonic
         self._cached_at: float | None = None
-        self._cached_ctx: tuple[str | None, str | None] | None = None
+        self._cached_ctx: tuple[Any, ...] | None = None
         self._cached: dict[str, Any] | None = None
 
     def invalidate(self) -> None:
@@ -1037,7 +1142,24 @@ class WeeklySummaryCache:
 
     def get(self, **kwargs: Any) -> dict[str, Any]:
         now_m = self._monotonic()
-        ctx = (kwargs.get("active_scene"), kwargs.get("active_ssid"))
+        fam_file = (
+            kwargs.get("familiarity_path")
+            if kwargs.get("familiarity_path") is not None
+            else default_familiarity_path()
+        )
+        try:
+            fam_mtime_ns = fam_file.stat().st_mtime_ns if fam_file.is_file() else 0
+        except OSError:
+            fam_mtime_ns = 0
+        raw_macs = kwargs.get("active_lan_macs")
+        mac_sig = tuple(sorted(raw_macs)) if raw_macs else ()
+        ctx = (
+            kwargs.get("active_scene"),
+            kwargs.get("active_ssid"),
+            kwargs.get("active_subnet"),
+            mac_sig,
+            fam_mtime_ns,
+        )
         if (
             self._cached is not None
             and self._cached_at is not None

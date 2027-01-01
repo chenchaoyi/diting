@@ -224,6 +224,7 @@ def test_companion_status_json_paired_and_unpaired(monkeypatch, capsys):
         secretbox_key="TOP_SECRET_MUST_NOT_LEAK",
     )
     monkeypatch.setattr("diting.companion.state.load_state", lambda: fake)
+    monkeypatch.setattr("diting.companion.state.load_paired_peers", lambda _ch: [])
     companion_cmd._run_companion(["--json"])
     payload = json.loads(capsys.readouterr().out)
     assert payload == {
@@ -232,6 +233,8 @@ def test_companion_status_json_paired_and_unpaired(monkeypatch, capsys):
         "relay_url": "https://diting-relay.ccy.dev",
         "last_seq": 42,
         "camera_enabled": True,
+        "awaiting_peer": True,
+        "peers": [],
     }
     assert "secretbox_key" not in payload
 

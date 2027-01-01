@@ -1313,6 +1313,136 @@ async def _collect_ble_devices(
     return latest_devices, None
 
 
+def _load_warm_daemon_inventory(
+    *,
+    expected_gateway_ip: str | None = None,
+    expected_ssid: str | None = None,
+    max_age_s: float = 30.0,
+) -> tuple[list[LANHost], list[BLEDevice]]:
+    """Read fresh (<= ``max_age_s``) warm LAN + BLE inventory from ``diting daemon``
+    so one-shot checkups neither drop sleeping Wi-Fi peers nor hit 0-BLE TCC
+    redaction when invoked as a non-LaunchServices subprocess."""
+    try:
+        from .daemon import (
+            ble_device_from_inventory_dict,
+            lan_host_from_inventory_dict,
+            read_daemon_inventory,
+        )
+
+        inv = read_daemon_inventory(max_age_s=max_age_s)
+    except Exception:  # noqa: BLE001
+        return [], []
+    if not isinstance(inv, dict):
+        return [], []
+    inv_gw = inv.get("gateway_ip")
+    if (
+        expected_gateway_ip
+        and isinstance(inv_gw, str)
+        and inv_gw
+        and inv_gw != expected_gateway_ip
+    ):
+        return [], []
+    inv_ssid = inv.get("ssid")
+    if (
+        expected_ssid
+        and isinstance(inv_ssid, str)
+        and inv_ssid
+        and inv_ssid != expected_ssid
+    ):
+        return [], []
+
+    warm_lan: list[LANHost] = []
+    for raw_h in inv.get("lan_hosts") or ():
+        if isinstance(raw_h, dict):
+            h = lan_host_from_inventory_dict(raw_h)
+            if h is not None:
+                warm_lan.append(h)
+
+    warm_ble: list[BLEDevice] = []
+    for raw_b in inv.get("ble_devices") or ():
+        if isinstance(raw_b, dict):
+            b = ble_device_from_inventory_dict(raw_b)
+            if b is not None:
+                warm_ble.append(b)
+    return warm_lan, warm_ble
+
+
+def _merge_lan_hosts(
+    active_hosts: list[LANHost],
+    warm_hosts: list[LANHost],
+) -> list[LANHost]:
+    """Merge active sweep hosts with warm daemon hosts, preserving fresh IPs
+    while backfilling rich daemon SSDP/Bonjour/NBNS attributes and sleeping peers."""
+    from dataclasses import replace as _dc_replace
+
+    if not warm_hosts:
+        return list(active_hosts)
+    if not active_hosts:
+        return list(warm_hosts)
+
+    warm_by_mac = {h.mac.lower(): h for h in warm_hosts if h.mac}
+    warm_by_ip = {h.ip: h for h in warm_hosts if h.ip}
+    merged: list[LANHost] = []
+    seen_macs: set[str] = set()
+    seen_ips: set[str] = set()
+
+    for act in active_hosts:
+        mac_l = act.mac.lower() if act.mac else ""
+        w = warm_by_mac.get(mac_l) or warm_by_ip.get(act.ip)
+        if w is not None:
+            act = _dc_replace(
+                act,
+                vendor=act.vendor or w.vendor,
+                vendor_raw=act.vendor_raw or w.vendor_raw,
+                hostname=act.hostname or w.hostname,
+                bonjour_name=act.bonjour_name or w.bonjour_name,
+                bonjour_services=act.bonjour_services or w.bonjour_services,
+                nbns_name=act.nbns_name or w.nbns_name,
+                upnp_server=act.upnp_server or w.upnp_server,
+                upnp_friendly_name=act.upnp_friendly_name or w.upnp_friendly_name,
+                upnp_model=act.upnp_model or w.upnp_model,
+                device_class=act.device_class or w.device_class,
+                bonjour_model=act.bonjour_model or w.bonjour_model,
+            )
+        merged.append(act)
+        if mac_l:
+            seen_macs.add(mac_l)
+        if act.ip:
+            seen_ips.add(act.ip)
+
+    for w in warm_hosts:
+        mac_l = w.mac.lower() if w.mac else ""
+        if (mac_l and mac_l in seen_macs) or (w.ip and w.ip in seen_ips):
+            continue
+        merged.append(w)
+        if mac_l:
+            seen_macs.add(mac_l)
+        if w.ip:
+            seen_ips.add(w.ip)
+    return merged
+
+
+def _merge_ble_devices(
+    active_ble: list[BLEDevice],
+    warm_ble: list[BLEDevice],
+) -> list[BLEDevice]:
+    """Merge active BLE scan results with warm daemon BLE peripherals."""
+    if not warm_ble:
+        return list(active_ble)
+    if not active_ble:
+        return list(warm_ble)
+    merged: list[BLEDevice] = list(active_ble)
+    seen_ids = {d.identifier.lower() for d in active_ble if d.identifier}
+    for w in warm_ble:
+        ident = w.identifier.lower() if w.identifier else ""
+        if ident and ident in seen_ids:
+            continue
+        merged.append(w)
+        if ident:
+            seen_ids.add(ident)
+    return merged
+
+
 async def run_room_checkup(
     *,
     include_wifi: bool = True,
@@ -1340,29 +1470,43 @@ async def run_room_checkup(
     run_ble = include_ble or ble_devices is not None
     run_gateway = include_gateway or gateway_auditor is not None
 
-    # Resolve gateway IP upfront when possible so the gateway audit overlaps
-    # with the LAN sweep, Wi-Fi scan, ONVIF discovery, and BLE scan instead
-    # of adding 2–6 s of serial wall time at the end.
+    # Resolve gateway IP and SSID upfront when possible so gateway audit and
+    # warm daemon inventory fusion validate against the active network.
     upfront_gw_ip: str | None = None
-    if run_gateway:
-        if lan_hosts is not None:
-            upfront_gw_ip = next(
-                (h.ip for h in lan_hosts if h.is_gateway and h.ip), None
-            )
-        else:
-            try:
-                from .cli import _backend
+    upfront_ssid: str | None = None
+    if lan_hosts is not None:
+        upfront_gw_ip = next(
+            (h.ip for h in lan_hosts if h.is_gateway and h.ip), None
+        )
+    elif run_gateway or lan_hosts is None or (run_ble and ble_devices is None):
+        try:
+            from .cli import _backend
 
-                conn = _backend.get_wifi_backend()().get_connection()
-                if conn is not None and conn.router_ip:
+            conn = _backend.get_wifi_backend()().get_connection()
+            if conn is not None:
+                if conn.router_ip:
                     upfront_gw_ip = conn.router_ip
-            except Exception:  # noqa: BLE001
-                upfront_gw_ip = None
+                if conn.ssid:
+                    upfront_ssid = conn.ssid
+        except Exception:  # noqa: BLE001
+            upfront_gw_ip = None
+
+    warm_lan: list[LANHost] = []
+    warm_ble: list[BLEDevice] = []
+    if lan_hosts is None or (run_ble and ble_devices is None):
+        warm_lan, warm_ble = _load_warm_daemon_inventory(
+            expected_gateway_ip=upfront_gw_ip,
+            expected_ssid=upfront_ssid,
+        )
 
     async def _get_lan() -> tuple[list[LANHost], str | None]:
         if lan_hosts is not None:
             return list(lan_hosts), None
-        return await _collect_lan_hosts(lan_duration_s)
+        active_hosts, err = await _collect_lan_hosts(lan_duration_s)
+        merged = _merge_lan_hosts(active_hosts, warm_lan)
+        if merged and err and "timed out" in err:
+            err = None
+        return merged, err
 
     async def _get_onvif() -> list[OnvifCamera]:
         if onvif_devices is not None:
@@ -1381,7 +1525,12 @@ async def run_room_checkup(
             return [], None
         if ble_devices is not None:
             return list(ble_devices), None
-        return await _collect_ble_devices(ble_duration_s)
+        eff_ble_dur = min(ble_duration_s, 2.0) if warm_ble else ble_duration_s
+        active_ble, err = await _collect_ble_devices(eff_ble_dur)
+        merged = _merge_ble_devices(active_ble, warm_ble)
+        if merged:
+            return merged, None
+        return [], err
 
     async def _get_gateway_upfront() -> tuple[GatewayAuditReport | None, str | None]:
         if not run_gateway or upfront_gw_ip is None:

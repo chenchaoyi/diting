@@ -136,7 +136,9 @@ def _usage() -> str:
         "  replay        replay a recorded JSONL log chronologically  [--json]\n"
         "  troubleshoot  scenario-guided diagnostics (zoom / slow / roam)  [--json]\n"
         "  checkup       room privacy, BLE tracker & gateway security audit  [--json]\n"
-        "  outages       show recorded Wi-Fi / gateway / WAN outage history  [--days N --json]\n"
+        "  outages       show recorded Wi-Fi / gateway / WAN outage history  [--days N --raw --json]\n"
+        "  history       browse unified historical outages & network/device/security events  [--since D --json]\n"
+        "  devices       review online/7d devices & confirm or flag trust state  [--unconfirmed --json]\n"
         "  report        7-day network stability, jitter pattern & newcomer digest  [--days N --markdown --json]\n"
         "  companion     manage diting-mobile pairing (pair / status / unpair / camera)  [--json]\n"
         "  daemon        manage the 24x7 background sentinel (status / start / stop / install)  [--json]\n"
@@ -147,7 +149,7 @@ def _usage() -> str:
         "  capabilities  machine-readable manifest of the CLI surface  [--json]\n"
         "\n"
         "Automation: status / scan / analyze / replay / troubleshoot / checkup /\n"
-        "outages / report / companion / daemon / capture / setup / update / capabilities accept --json for\n"
+        "outages / history / devices / report / companion / daemon / capture / setup / update / capabilities accept --json for\n"
         "machine-readable output (JSON keys are stable English; chrome goes to\n"
         "stderr); stream / capture emit canonical JSONL. Run\n"
         "`diting capabilities --json` to discover the full surface. Exit codes:\n"
@@ -368,11 +370,66 @@ _COMMANDS: list[dict] = [
         "flags": [
             {"name": "--days", "type": "string", "default": "7", "repeatable": False,
              "help": "trailing window in days to include (default 7)"},
+            {"name": "--raw", "type": "bool", "default": False, "repeatable": False,
+             "help": "include isolated sub-minute router ICMP echo artifacts without WAN drop"},
             {"name": "--json", "type": "bool", "default": False, "repeatable": False,
              "help": "emit structured {days,count,total_downtime_s,uptime_pct,outages} JSON"},
         ],
         "exit_codes": {"0": "ok", "2": "usage error"},
         "examples": ["diting outages", "diting outages --days 30 --json"],
+    },
+    {
+        "name": "history",
+        "summary": "browse unified historical outages and network, device, and security activity",
+        "output": "json-object",
+        "flags": [
+            {"name": "--since", "type": "duration", "default": "7d", "repeatable": False,
+             "help": "trailing window (e.g. 24h, 7d, 30d; default 7d)"},
+            {"name": "--category", "type": "string", "default": "all", "repeatable": False,
+             "help": "filter by category: all, outages, network, devices, or security"},
+            {"name": "--search", "type": "string", "default": None, "repeatable": False,
+             "help": "case-insensitive substring filter across title, summary, SSID, IP, and MAC"},
+            {"name": "--limit", "type": "string", "default": "100", "repeatable": False,
+             "help": "maximum entries to return (1..500, default 100)"},
+            {"name": "--raw", "type": "bool", "default": False, "repeatable": False,
+             "help": "include isolated sub-minute router ICMP artifacts"},
+            {"name": "--markdown", "type": "bool", "default": False, "repeatable": False,
+             "help": "render localized Markdown timeline for clipboard or notes"},
+            {"name": "--json", "type": "bool", "default": False, "repeatable": False,
+             "help": "emit structured {since_s,category,counts,entries} JSON"},
+        ],
+        "exit_codes": {"0": "ok", "2": "usage error"},
+        "examples": [
+            "diting history",
+            "diting history --since 24h --category outages --json",
+            "diting history --since 7d --search 192.168 --markdown",
+        ],
+    },
+    {
+        "name": "devices",
+        "summary": "review online/7d LAN & BLE devices and confirm, flag, or baseline trust state",
+        "output": "json-object",
+        "flags": [
+            {"name": "--unconfirmed", "type": "bool", "default": False, "repeatable": False,
+             "help": "list: show only unconfirmed and suspicious non-gateway/non-self devices"},
+            {"name": "--suspicious", "type": "bool", "default": False, "repeatable": False,
+             "help": "list: show only devices flagged suspicious"},
+            {"name": "--active", "type": "bool", "default": False, "repeatable": False,
+             "help": "list: show only devices currently online on the active LAN"},
+            {"name": "--days", "type": "string", "default": "7", "repeatable": False,
+             "help": "trailing window in days to inspect (default 7)"},
+            {"name": "--alias", "type": "string", "default": None, "repeatable": False,
+             "help": "trust / flag: set or update a human-readable device alias"},
+            {"name": "--json", "type": "bool", "default": False, "repeatable": False,
+             "help": "emit structured JSON for list / trust / flag / reset / trust-active"},
+        ],
+        "exit_codes": {"0": "ok", "2": "usage error"},
+        "examples": [
+            "diting devices --unconfirmed",
+            "diting devices trust aa:bb:cc:dd:ee:ff --alias \"Living Room TV\"",
+            "diting devices flag 192.168.1.77 --json",
+            "diting devices trust-active --json",
+        ],
     },
     {
         "name": "report",
@@ -536,7 +593,8 @@ def _render_help(name: str) -> str:
     desc = _command(name)
     positional = (
         " [PATH ...]" if name in ("analyze", "replay")
-        else (" <zoom|slow|roam>" if name == "troubleshoot" else "")
+        else (" <zoom|slow|roam>" if name == "troubleshoot"
+              else (" [list|trust|flag|reset|trust-active] [ID]" if name == "devices" else ""))
     )
     usage_flags = " ".join(_flag_usage(f) for f in desc["flags"])
     lines = [

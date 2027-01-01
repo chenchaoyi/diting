@@ -26,7 +26,7 @@
 
 | 端面 | 目标受众 | 核心职责 | 明确不做什么 |
 |---|---|---|---|
-| **CLI**（`diting <cmd> --json`） | AI Agent 与自动化脚本 | 自描述 `capabilities --json` 清单、16 个规范子命令、`stdout` 纯净 JSON 快照、规范 JSONL 事件流、无头 `checkup` / `troubleshoot` / `outages` / `report` / `daemon` / `companion` 控制、确定性退出码（`0` / `1` / `2`） | 不依赖 GUI 交互阻塞弹窗，绝不泄露未捕获 traceback |
+| **CLI**（`diting <cmd> --json`） | AI Agent 与自动化脚本 | 自描述 `capabilities --json` 清单、18 个规范子命令、`stdout` 纯净 JSON 快照、规范 JSONL 事件流、无头 `checkup` / `troubleshoot` / `outages` / `history` / `devices` / `report` / `daemon` / `companion` 控制、确定性退出码（`0` / `1` / `2`） | 不依赖 GUI 交互阻塞弹窗，绝不泄露未捕获 traceback |
 | **TUI**（`diting`） | 终端前的工程师 | 高密度 4 面板实时仪器（物理 AP 聚簇、信道负载、BLE 原始协议解码、Bonjour TXT、LAN 主机交互探测、实时 σ 曲线、`w` 7 天网络健康周报弹窗） | 不承担开机常驻职责（检测到 `daemon.lock` 时自动静默自身 Companion 外发与断网写盘） |
 | **Daemon**（`diting daemon`） | 7x24 无人值守哨兵 | 用户级 macOS `launchd` 服务（`~/Library/LaunchAgents/dev.ccy.diting.daemon.plist`），持续监测局域网/链路/断网、汇总 7 天稳定性与陌生设备驻留、执行 E2EE 手机同步与远端指令、原子写入 `~/.diting/daemon-status.json`（`0600`） | 无图形界面，不需要 `sudo` 或 root 权限 |
 | **Menu Bar**（`diting.app`） | 日常 Mac 桌面用户 | 原生 SwiftUI `.accessory` 五分区暗色仪器浮窗（`dev.ccy.diting.desktop`，≤15 个 Swift 文件）：实时 SSID/RSSI/网关/外网状态、7 天健康度评分与迷你趋势图、零终端内联二维码配对与在线设备数、守护与开机自启开关、远程摄像头隐私开关、一键终端拉起（`TUI` / `隐私体检` / `周报`）、TCC 权限引导，同时兼任无头传感器子命令（`scan`、`connection`、`ble-scan`、`camstream`、`notify` 等） | 不重画 TUI 130 列高密 Wi-Fi/BLE 大表，不做重型多窗口桌面客户端 |

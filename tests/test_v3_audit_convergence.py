@@ -84,6 +84,7 @@ class _FakeControlSink:
         ("device.alias", {"mac": "aa:bb:cc:dd:ee:03", "alias": "Living Room Apple TV", "trust_state": "confirmed"}),
         ("checkup.run", {}),
         ("lan.port_scan", {"ip": "192.168.10.25"}),
+        ("companion.hello", {"peer_id": "0123456789abcdef", "device_name": "iPhone 16 Pro", "app_version": "0.9.3"}),
     ],
 )
 def test_camera_driver_dispatches_all_v4_commands_outside_stream_lock(
@@ -100,7 +101,11 @@ def test_camera_driver_dispatches_all_v4_commands_outside_stream_lock(
         "device.alias",
         "checkup.run",
         "lan.port_scan",
+        "companion.hello",
     }
+    comp_path = tmp_path / "diting-companion.json"
+    PairingState.generate("https://relay.example").save(comp_path)
+    monkeypatch.setenv("DITING_COMPANION_STATE", str(comp_path))
     now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
     exp = (now + timedelta(minutes=2)).isoformat()
     cmd = {"cmd_id": f"cmd-{cmd_name}", "cmd": cmd_name, "exp": exp, "args": args}

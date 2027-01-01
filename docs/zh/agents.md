@@ -33,7 +33,7 @@ diting capabilities --json
 
 `commands[].output` 取值为 `json-object`（`stdout` 输出单个 JSON 对象）、`json-lines`（按行分隔的规范 JSONL 流）或 `text`。若未来 `schema_version` 递增，请先重新读取该清单再绑定字段。
 
-## 全部 16 个规范子命令
+## 全部 18 个规范子命令
 
 | 命令 | `--json` / 流输出格式 | 用途 |
 |---|---|---|
@@ -45,7 +45,9 @@ diting capabilities --json
 | `diting replay [PATH ...] [--type TYPES] [--limit N] [--no-delay] [--json]` | `json-lines` | 按时间顺序回放历史 JSONL 事件流，支持按事件类型过滤 |
 | `diting troubleshoot <zoom\|slow\|roam> [--log PATH] [--json]` | `json-object` | 场景化链路故障诊断（输出 `{scenario, source, verdict, checks, recommendations}`） |
 | `diting checkup [--no-ports] [--no-wifi] [--no-ble] [--no-gateway] [--duration D] [--json]` | `json-object` | 执行显式房间防偷拍、陌生蓝牙追踪器与路由器 UPnP/NAT-PMP/DNS 安全审计 |
-| `diting outages [--days N] [--json]` | `json-object` | 查询最近 N 天 Wi-Fi / 网关 / 外网断网区间账本与整体可用率百分比 |
+| `diting outages [--days N] [--raw] [--json]` | `json-object` | 查询最近 N 天 Wi-Fi / 网关 / 外网断网区间账本与整体可用率百分比 |
+| `diting history [--since D] [--category …] [--search Q] [--markdown] [--json]` | `json-object` | 查询统一历史断网与网络波动、设备上下线、安全告警时间线 |
+| `diting devices [list\|trust\|flag\|reset\|trust-active] [ID] [--unconfirmed] [--json]` | `json-object` | 核查当前在线与最近 7 天设备，支持确认已知、标记可疑、重置与一键确认当前在线基线 |
 | `diting report [--days N] [--markdown] [--json]` | `json-object` | 计算 7 天网络稳定性评分（`0–100`）、运营商/路由器/Wi-Fi 故障归因、高发抖动时段与新设备驻留摘要 |
 | `diting companion <pair\|status\|unpair\|camera> [--relay URL] [--json]` | `json-object` | 查询或管理 `diting-mobile` 端到端加密配对状态、中继队列与远程摄像头开关 |
 | `diting daemon <status\|start\|stop\|restart\|install\|uninstall\|logs\|run> [--json]` | `json-object` | 管理或查询用户级 `launchd` 7x24 后台哨兵服务（`dev.ccy.diting.daemon`） |

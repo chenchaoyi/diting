@@ -244,6 +244,8 @@ def _help_content() -> tuple[Text, Text]:
     line("daemon",       t("manage the 24x7 background launchd sentinel"))
     line("report",       t("7-day network stability, fault attribution & newcomer report"))
     line("outages",      t("list recorded connectivity outages and merged uptime"))
+    line("history",      t("browse unified historical outages, network, device & security events"))
+    line("devices",      t("review online/7d devices & confirm or flag trust state"))
     line("checkup",      t("room privacy, hidden-camera & gateway security checkup"))
     line("troubleshoot", t("guided Wi-Fi diagnostics (zoom / slow / roam)"))
     line("calibrate",    t("record an empty-room σ baseline (default 300 s)"))

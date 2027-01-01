@@ -1,0 +1,8 @@
+## ADDED Requirements
+
+### Requirement: Menu Bar popover SHALL provide interactive drill-down drawers, actionable remediation guidance, and paired peer identity
+`diting.app` Menu Bar SHALL use a single-active-drawer accordion (`408 pt` width) providing: (1) an inline **Device Review** drawer reachable from the unconfirmed badge and preview rows with To-Do guidance and one-click `Confirm`, `Flag`, and `Confirm Online` actions; (2) an inline **History** drawer reachable from the footer `History` button and the clickable `Outages N` summary row supporting category filters (`All`, `Outages`, `Network`, `Devices`, `Security`), `24h`/`7d` window toggle, search, expandable technical detail, and Markdown copy; (3) **Actionable Checkup** finding cards surfacing structured UPnP port-forwarding rules, per-plane `Next Steps` (`To-Do`) remediation checklists, and RFC1918-validated `Open Router Admin` / device-trust actions while fusing fresh `< 30s` live daemon LAN/BLE inventory; (4) **Paired Companion Peer Identity** distinguishing `Awaiting phone scan` from active paired phone models/versions; and (5) explicit `Copy 7d Report` labeling and daily bar tooltips.
+
+#### Scenario: Drilling into UPnP gateway findings and unconfirmed devices in Menu Bar
+- **WHEN** a user opens `diting.app` Menu Bar with unconfirmed LAN devices and a UPnP port-forwarding checkup finding
+- **THEN** clicking the unconfirmed pill opens the Device Review drawer with one-click Confirm/Flag actions, and the UPnP finding renders individual forwarded rules alongside localized Next Steps remediation items and an RFC1918 router admin action

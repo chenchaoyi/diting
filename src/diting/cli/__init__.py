@@ -41,6 +41,8 @@ _SUBMODULE_NAMES = (
     "troubleshoot_cmd",
     "checkup_cmd",
     "outages_cmd",
+    "history_cmd",
+    "devices_cmd",
     "report_cmd",
     "companion_cmd",
     "daemon_cmd",
@@ -78,6 +80,10 @@ _ATTR_TO_SUBMODULE: dict[str, str] = {
     "_run_checkup": "checkup_cmd",
     # outages_cmd
     "_run_outages": "outages_cmd",
+    # history_cmd
+    "_run_history": "history_cmd",
+    # devices_cmd
+    "_run_devices": "devices_cmd",
     # report_cmd
     "_run_report": "report_cmd",
     # companion_cmd

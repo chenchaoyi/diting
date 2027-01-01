@@ -2608,4 +2608,152 @@ _ZH: dict[str, str] = {
         "（正在加载最近 7 天网络报告）",
     "Private Wi-Fi Device":
         "随机 MAC 设备",
+    "browse unified historical outages, network, device & security events":
+        "浏览历史断网、网络波动、设备上下线与安全告警时间线",
+    "review online/7d devices & confirm or flag trust state":
+        "核查当前在线与最近 7 天设备，确认已知设备或标记可疑设备",
+    "mobile peer: {summary} (last active {ts})":
+        "已连接手机：{summary}（最近活跃 {ts}）",
+    "mobile peer: (awaiting phone QR scan / first sync)":
+        "已连接手机：（等待手机扫码或首次同步）",
+    "(current network)":
+        "（当前网络）",
+    "(hidden SSID)":
+        "（隐藏 SSID）",
+    "(new network)":
+        "（新网络）",
+    "(no historical events in window)":
+        "（所选时间范围内无历史事件）",
+    "no historical events in window":
+        "所选时间范围内无历史事件",
+    "(no matching devices)":
+        "（没有匹配的设备）",
+    "Activity history (last {win}, filter={cat}): {shown}/{total} event(s) — outages {outages} · network {net} · devices {dev} · security {sec}":
+        "历史活动记录（最近 {win}，筛选={cat}）：显示 {shown}/{total} 条 — 断网 {outages} · 网络 {net} · 设备 {dev} · 安全 {sec}",
+    "Check AP signal strength, channel congestion, or run `diting troubleshoot roam`.":
+        "请检查 AP 信号强度、信道拥挤度，或运行 `diting troubleshoot roam` 诊断漫游。",
+    "Check optical modem/ONT link or ISP upstream health; local Wi-Fi stayed up.":
+        "本地 Wi-Fi 保持连通，请检查光猫链路或运营商上游网络状态。",
+    "Confirm if this belongs to your household/office, or Flag to track it as suspicious.":
+        "若属于自有设备请点击「确认已知」，否则可「标记可疑」持续追踪。",
+    "Confirmed {n} active online LAN device(s).":
+        "已将当前在线的 {n} 台局域网设备确认为已知设备。",
+    "Device {key} marked as {state}.":
+        "设备 {key} 已标记为「{state}」。",
+    "Devices":
+        "设备",
+    "Outages":
+        "断网",
+    "Next step":
+        "处置建议",
+    "network":
+        "网络",
+    "devices":
+        "设备",
+    "Devices (last {days:g}d): {online} online LAN · {unconf} unconfirmed · {susp} suspicious":
+        "设备列表（最近 {days:g} 天）：当前在线局域网 {online} 台 · 未确认 {unconf} 台 · 可疑 {susp} 台",
+    "Flagged suspicious — block this MAC in your router admin if unrecognized.":
+        "已标记可疑 — 若非本人设备，请前往路由器管理后台拉黑此 MAC。",
+    "Flagged suspicious — block {mac} in your router admin or run `diting checkup`.":
+        "已标记可疑 — 请前往路由器管理后台拉黑 {mac}，或运行 `diting checkup` 深入排查。",
+    "Gateway {old} -> {new}":
+        "网关 {old} -> {new}",
+    "ISP / WAN outage ({dur:.1f}s)":
+        "运营商外网中断 ({dur:.1f}s)",
+    "Inspect router load/power or LAN DHCP stability if gateway drops repeat.":
+        "若网关失联反复出现，请检查路由器负载、供电或局域网 DHCP 稳定性。",
+    "Interface disassociated":
+        "无线网卡已断开关联",
+    "LAN device IP changed: {name}":
+        "局域网设备 IP 变更：{name}",
+    "LAN device online: {name}":
+        "局域网设备上线：{name}",
+    "LAN device went offline: {name}":
+        "局域网设备离线：{name}",
+    "Left {ssid}":
+        "已离开 {ssid}",
+    "Link associated":
+        "无线链路已关联",
+    "Local router gateway unresponsive · peak loss {loss:.0f}%{ctx}":
+        "本地路由器网关无响应 · 峰值丢包 {loss:.0f}%{ctx}",
+    "Network switched to {target}":
+        "网络已切换至 {target}",
+    "New BLE device nearby: {name}":
+        "发现附近新蓝牙设备：{name}",
+    "New LAN device joined: {name}":
+        "新局域网设备接入：{name}",
+    "One-shot active LAN discovery run on {ssid}":
+        "已在 {ssid} 执行单次局域网主动发现扫描",
+    "Open Device Review to confirm known devices or flag unknown hardware.":
+        "请打开「设备核查」确认自家已知设备，或标记陌生硬件。",
+    "Private randomized Wi-Fi MAC — match the IP in your phone/tablet Wi-Fi settings, then Confirm if yours.":
+        "私有随机 Wi-Fi MAC — 可在手机/平板 Wi-Fi 详情中核对 IP 地址，确认属于本人后点「确认已知」。",
+    "RF motion disturbance near {loc}":
+        "{loc} 附近检测到射频环境扰动",
+    "Recurring nearby BLE peripheral — Confirm if owned by you, or Flag if unexpected.":
+        "附近多次出现的蓝牙外设 — 若归属本人请点「确认已知」，若异常可点「标记可疑」。",
+    "Review and confirm or flag this device in Devices.":
+        "建议在设备核查列表中确认该设备是否已知，或标记可疑。",
+    "Router gateway outage ({dur:.1f}s)":
+        "路由器网关中断 ({dur:.1f}s)",
+    "Router reachable, upstream internet timed out · peak loss {loss:.0f}%{ctx}":
+        "路由器可达，上游互联网连接超时 · 峰值丢包 {loss:.0f}%{ctx}",
+    "Run Security Checkup immediately and verify nearby wireless hardware.":
+        "请立即运行「安全体检」并核查周边可疑无线设备。",
+    "Run `diting troubleshoot zoom` if calls or streams are stuttering.":
+        "若音视频会议或直播卡顿，可运行 `diting troubleshoot zoom` 诊断。",
+    "Transient packet loss did not become a full outage; watch for recurrence.":
+        "短暂丢包未演变为完全断网，建议观察是否周期性复发。",
+    "Unrecognized LAN peer — inspect its IP/MAC on your router DHCP list, then Confirm or Flag.":
+        "未识别局域网终端 — 请在路由器 DHCP 列表中核对其 IP/MAC，随后确认已知或标记可疑。",
+    "User-consented active NBNS/SSDP/mDNS sweep":
+        "用户授权的单次 NBNS/SSDP/mDNS 主动探测",
+    "Wi-Fi connected to {ssid}":
+        "Wi-Fi 已连接至 {ssid}",
+    "Wi-Fi disassociated from access point{ctx}":
+        "Wi-Fi 已与接入点断开关联{ctx}",
+    "Wi-Fi disconnected":
+        "Wi-Fi 已断开",
+    "Wi-Fi link drop ({dur:.1f}s)":
+        "Wi-Fi 链路掉线 ({dur:.1f}s)",
+    "Wi-Fi roamed to AP {bssid}":
+        "Wi-Fi 漫游至接入点 {bssid}",
+    "could not uniquely resolve IP {ip} to a known LAN MAC":
+        "无法将 IP {ip} 唯一解析到已知局域网 MAC 地址",
+    "device identifier must not be empty":
+        "设备标识不能为空",
+    "diting Activity & Outage History ({win})":
+        "diting 历史活动与断网记录（{win}）",
+    "diting devices {action}: device identifier required":
+        "diting devices {action}：缺少设备标识参数",
+    "diting devices: --alias requires a value":
+        "diting devices：--alias 需要提供备注名称",
+    "diting devices: --days must be in (0, 36500], got {val!r}":
+        "diting devices：--days 必须在 (0, 36500] 区间内，收到 {val!r}",
+    "diting devices: --days requires a positive number":
+        "diting devices：--days 需要提供正数天数",
+    "diting devices: unknown action {act!r} (expected list, trust, flag, reset, or trust-active)":
+        "diting devices：未知动作 {act!r}（可选：list、trust、flag、reset 或 trust-active）",
+    "diting history: --category must be one of {choices}":
+        "diting history：--category 必须属于 {choices}",
+    "diting history: --limit must be in 1..500, got {val!r}":
+        "diting history：--limit 必须在 1..500 之间，收到 {val!r}",
+    "diting history: --limit requires a positive integer":
+        "diting history：--limit 需要提供正整数",
+    "diting history: --search requires a query string":
+        "diting history：--search 需要提供搜索关键词",
+    "diting history: --since requires a duration (e.g. 24h, 7d, 30d)":
+        "diting history：--since 需要提供时长（例如 24h、7d、30d）",
+    "diting history: invalid --since {val!r} (expected e.g. 24h, 7d, 30d)":
+        "diting history：无效的 --since {val!r}（示例：24h、7d、30d）",
+    "high confidence":
+        "高置信度",
+    "invalid LAN device key {val!r}":
+        "无效的局域网设备键 {val!r}",
+    "unrecognized device identifier {val!r} (pass a MAC address, active IP, or lan:/ble: key)":
+        "无法识别设备标识 {val!r}（请传入 MAC 地址、当前在线 IP 或 lan:/ble: 完整键）",
+    "{target} latency spike ({rtt:.0f} ms)":
+        "{target} 延迟尖峰 ({rtt:.0f} ms)",
+    "{target} packet loss burst ({loss:.0f}%)":
+        "{target} 突发丢包 ({loss:.0f}%)",
 }

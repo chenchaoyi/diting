@@ -41,9 +41,17 @@ FEEDBACK_COMMANDS: frozenset[str] = frozenset(
 
 # Mobile → desktop interactive remote control commands (v4 / Stage 2):
 # refresh LAN snapshot, send unicast Wake-on-LAN, sync device alias/trust,
-# trigger remote checkup, or run subnet-restricted common port scan.
+# trigger remote checkup, run subnet-restricted common port scan, or announce
+# E2E-encrypted mobile peer identity (`companion.hello`).
 CONTROL_COMMANDS: frozenset[str] = frozenset(
-    {"lan.refresh", "lan.wol", "device.alias", "checkup.run", "lan.port_scan"}
+    {
+        "lan.refresh",
+        "lan.wol",
+        "device.alias",
+        "checkup.run",
+        "lan.port_scan",
+        "companion.hello",
+    }
 )
 
 # Complete closed command set accepted on `/command`. Any other value fails closed.

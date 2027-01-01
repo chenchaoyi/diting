@@ -71,6 +71,11 @@ def daemon_status_path(root: Path | None = None) -> Path:
     return base / "daemon-status.json"
 
 
+def daemon_inventory_path(root: Path | None = None) -> Path:
+    base = Path(root) if root is not None else state_dir()
+    return base / "daemon-inventory.json"
+
+
 def daemon_logs_dir(root: Path | None = None) -> Path:
     base = Path(root) if root is not None else state_dir()
     return base / "logs"
@@ -248,6 +253,170 @@ def write_daemon_status(
         daemon_status_path(base),
         json.dumps(status, ensure_ascii=False, indent=2) + "\n",
         mode=0o600,
+    )
+
+
+def write_daemon_inventory(
+    inventory: dict[str, Any],
+    root: Path | None = None,
+) -> None:
+    """Atomically persist ``daemon-inventory.json`` with ``0600`` permissions."""
+    base = Path(root) if root is not None else state_dir()
+    ensure_private_dir(base, mode=0o700)
+    atomic_write_text(
+        daemon_inventory_path(base),
+        json.dumps(inventory, ensure_ascii=False) + "\n",
+        mode=0o600,
+    )
+
+
+def read_daemon_inventory(
+    root: Path | None = None,
+    *,
+    max_age_s: float = 30.0,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Read ``daemon-inventory.json`` iff ``diting daemon`` is live and the
+    snapshot is at most ``max_age_s`` seconds old."""
+    base = Path(root) if root is not None else state_dir()
+    running, _ = is_daemon_running(base, exclude_self=False)
+    if not running:
+        return None
+    p = daemon_inventory_path(base)
+    if not p.is_file():
+        return None
+    try:
+        parsed = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(parsed, dict) or parsed.get("running") is False:
+        return None
+    raw_updated = parsed.get("updated_at")
+    if not isinstance(raw_updated, str) or not raw_updated:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw_updated)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    ref = now if now is not None else datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    age_s = (ref.astimezone(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds()
+    if age_s > max_age_s or age_s < -30.0:
+        return None
+    return parsed
+
+
+def _parse_inv_dt(raw: Any, fallback: datetime) -> datetime:
+    if isinstance(raw, str) and raw:
+        try:
+            dt = datetime.fromisoformat(raw)
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    return fallback
+
+
+def lan_host_from_inventory_dict(raw: dict[str, Any]) -> Any:
+    """Reconstruct a :class:`diting.lan.LANHost` from ``daemon-inventory.json``."""
+    from .lan import LANHost
+
+    mac = str(raw.get("mac") or "").strip().lower()
+    ip = str(raw.get("ip") or "").strip()
+    if not mac or not ip:
+        return None
+    now_dt = datetime.now(timezone.utc).astimezone()
+    reach_raw = raw.get("last_reachable_at")
+    reach_dt = _parse_inv_dt(reach_raw, now_dt) if isinstance(reach_raw, str) and reach_raw else None
+    svcs_raw = raw.get("bonjour_services")
+    svcs = (
+        tuple(str(s) for s in svcs_raw if isinstance(s, str) and s)
+        if isinstance(svcs_raw, list)
+        else ()
+    )
+    rtt = raw.get("last_rtt_ms")
+    ttl = raw.get("ttl")
+    return LANHost(
+        mac=mac,
+        ip=ip,
+        vendor=raw.get("vendor") if isinstance(raw.get("vendor"), str) else None,
+        hostname=raw.get("hostname") if isinstance(raw.get("hostname"), str) else None,
+        bonjour_name=raw.get("bonjour_name") if isinstance(raw.get("bonjour_name"), str) else None,
+        bonjour_services=svcs,
+        first_seen=_parse_inv_dt(raw.get("first_seen"), now_dt),
+        last_seen=_parse_inv_dt(raw.get("last_seen"), now_dt),
+        is_gateway=bool(raw.get("is_gateway", False)),
+        is_self=bool(raw.get("is_self", False)),
+        is_randomised_mac=bool(raw.get("is_randomised_mac", False)),
+        last_rtt_ms=(
+            float(rtt)
+            if isinstance(rtt, (int, float)) and not isinstance(rtt, bool)
+            else None
+        ),
+        last_reachable_at=reach_dt,
+        vendor_raw=raw.get("vendor_raw") if isinstance(raw.get("vendor_raw"), str) else None,
+        nbns_name=raw.get("nbns_name") if isinstance(raw.get("nbns_name"), str) else None,
+        upnp_server=raw.get("upnp_server") if isinstance(raw.get("upnp_server"), str) else None,
+        upnp_friendly_name=(
+            raw.get("upnp_friendly_name")
+            if isinstance(raw.get("upnp_friendly_name"), str)
+            else None
+        ),
+        upnp_model=raw.get("upnp_model") if isinstance(raw.get("upnp_model"), str) else None,
+        ttl=int(ttl) if isinstance(ttl, int) and not isinstance(ttl, bool) else None,
+        ttl_class=raw.get("ttl_class") if isinstance(raw.get("ttl_class"), str) else None,
+        device_class=raw.get("device_class") if isinstance(raw.get("device_class"), str) else None,
+        bonjour_model=raw.get("bonjour_model") if isinstance(raw.get("bonjour_model"), str) else None,
+    )
+
+
+def ble_device_from_inventory_dict(raw: dict[str, Any]) -> Any:
+    """Reconstruct a :class:`diting.ble.BLEDevice` from ``daemon-inventory.json``."""
+    from .ble import BLEDevice
+
+    ident = str(raw.get("identifier") or "").strip().lower()
+    if not ident:
+        return None
+    now_dt = datetime.now(timezone.utc).astimezone()
+    svcs_raw = raw.get("services")
+    svcs = (
+        tuple(str(s) for s in svcs_raw if isinstance(s, str) and s)
+        if isinstance(svcs_raw, list)
+        else ()
+    )
+    sd_raw = raw.get("service_data")
+    sd_list: list[tuple[str, str]] = []
+    if isinstance(sd_raw, list):
+        for pair in sd_raw:
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                sd_list.append((str(pair[0]), str(pair[1])))
+    vid = raw.get("vendor_id")
+    rssi = raw.get("rssi_dbm")
+    smooth = raw.get("rssi_smooth")
+    return BLEDevice(
+        identifier=ident,
+        name=raw.get("name") if isinstance(raw.get("name"), str) else None,
+        vendor=raw.get("vendor") if isinstance(raw.get("vendor"), str) else None,
+        vendor_id=int(vid) if isinstance(vid, int) and not isinstance(vid, bool) else None,
+        services=svcs,
+        rssi_dbm=int(rssi) if isinstance(rssi, int) and not isinstance(rssi, bool) else None,
+        is_connectable=bool(raw.get("is_connectable", False)),
+        first_seen=_parse_inv_dt(raw.get("first_seen"), now_dt),
+        last_seen=_parse_inv_dt(raw.get("last_seen"), now_dt),
+        ad_count=max(1, int(raw.get("ad_count") or 1)),
+        merged_count=max(1, int(raw.get("merged_count") or 1)),
+        type=raw.get("type") if isinstance(raw.get("type"), str) else None,
+        device_class=raw.get("device_class") if isinstance(raw.get("device_class"), str) else None,
+        is_connected=bool(raw.get("is_connected", False)),
+        rssi_smooth=int(smooth) if isinstance(smooth, int) and not isinstance(smooth, bool) else None,
+        manufacturer_hex=(
+            raw.get("manufacturer_hex")
+            if isinstance(raw.get("manufacturer_hex"), str)
+            else None
+        ),
+        service_data=tuple(sd_list),
     )
 
 
@@ -489,6 +658,114 @@ def render_launchd_plist(
     return plistlib.dumps(doc, fmt=plistlib.FMT_XML)
 
 
+def _running_menubar_bundle_version(pid: int) -> str | None:
+    """Inspect the running ``diting-app`` PID's ``Contents/Info.plist`` version,
+    returning ``None`` when the executable path was unlinked or unreadable."""
+    try:
+        import ctypes
+        import ctypes.util
+
+        libc_path = ctypes.util.find_library("c")
+        if not libc_path:
+            return None
+        libc = ctypes.CDLL(libc_path)
+        buf = ctypes.create_string_buffer(4096)
+        rc = libc.proc_pidpath(ctypes.c_int(pid), buf, ctypes.c_uint32(4096))
+        if rc <= 0:
+            return None
+        exe = Path(buf.value.decode("utf-8", errors="replace"))
+        if not exe.is_file():
+            return None
+        info_plist = exe.parent.parent / "Info.plist"
+        if not info_plist.is_file():
+            return None
+        doc = plistlib.loads(info_plist.read_bytes())
+        ver = doc.get("CFBundleShortVersionString")
+        return str(ver).strip() if isinstance(ver, str) and ver.strip() else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ensure_fresh_menubar_running(
+    state_root: Path,
+    *,
+    launch_if_absent: bool = True,
+) -> bool:
+    """Ensure no stale pre-upgrade ``diting-app`` holds ``menubar.lock``, and
+    optionally start ``diting.app`` if absent or restarted."""
+    from .update import (
+        _is_menubar_lock_held,
+        _read_menubar_lock_pid,
+        _terminate_menubar_and_wait_lock_release,
+    )
+
+    bundle_dir, _ = _resolve_menubar_bundle_and_exe()
+    if bundle_dir is None:
+        return False
+    was_stale_terminated = False
+    held = _is_menubar_lock_held(state_root)
+    if held:
+        pid = _read_menubar_lock_pid(state_root)
+        if pid is not None:
+            running_ver = _running_menubar_bundle_version(pid)
+            if running_ver == __version__:
+                return False
+            _terminate_menubar_and_wait_lock_release(state_root)
+            was_stale_terminated = True
+            held = _is_menubar_lock_held(state_root)
+        else:
+            return False
+    if held:
+        return False
+    if not launch_if_absent and not was_stale_terminated:
+        return False
+    try:
+        subprocess.run(
+            ["/usr/bin/open", "-g", "-n", str(bundle_dir)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=8.0,
+            check=False,
+        )
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _refresh_stale_menubar_only(state_root: Path) -> bool:
+    """If ``diting.app`` is currently running with an outdated bundle version,
+    terminate and relaunch it from the current ``diting.app`` bundle."""
+    from .update import (
+        _is_menubar_lock_held,
+        _read_menubar_lock_pid,
+        _terminate_menubar_and_wait_lock_release,
+    )
+
+    if not _is_menubar_lock_held(state_root):
+        return False
+    pid = _read_menubar_lock_pid(state_root)
+    if pid is None:
+        return False
+    running_ver = _running_menubar_bundle_version(pid)
+    if running_ver == __version__:
+        return False
+    bundle_dir, _ = _resolve_menubar_bundle_and_exe()
+    if bundle_dir is None:
+        return False
+    _terminate_menubar_and_wait_lock_release(state_root)
+    try:
+        subprocess.run(
+            ["/usr/bin/open", "-g", "-n", str(bundle_dir)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=8.0,
+            check=False,
+        )
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _launchctl_domain() -> str:
     return f"gui/{os.getuid()}"
 
@@ -570,23 +847,10 @@ def install_launch_agent(
                 running, lock = is_daemon_running(base, exclude_self=False)
                 pid = lock.get("pid") if (running and lock) else None
         # Ensure `diting.app` Menu Bar is active in the current GUI session when
-        # Auto-start is enabled (e.g. post-reboot upgrade), skipping when an
-        # instance already holds `menubar.lock` or under mocked launchctl tests.
+        # Auto-start is enabled (e.g. post-reboot upgrade), restarting any stale
+        # pre-upgrade `diting-app` whose bundle version drifted from `__version__`.
         if _run_launchctl is _DEFAULT_RUN_LAUNCHCTL:
-            from .update import _is_menubar_lock_held
-
-            bundle_dir, _ = _resolve_menubar_bundle_and_exe()
-            if bundle_dir is not None and not _is_menubar_lock_held(base):
-                try:
-                    subprocess.run(
-                        ["/usr/bin/open", "-g", str(bundle_dir)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=8.0,
-                        check=False,
-                    )
-                except (OSError, subprocess.SubprocessError):
-                    pass
+            _ensure_fresh_menubar_running(base)
     return {
         "installed": True,
         "loaded": loaded,
@@ -646,6 +910,8 @@ def start_daemon(
         return {"started": True, "already_running": True, "pid": lock.get("pid")}
 
     ensure_private_dir(base, mode=0o700)
+    if use_launchctl and sys.platform == "darwin" and _run_launchctl is _DEFAULT_RUN_LAUNCHCTL:
+        _refresh_stale_menubar_only(base)
     logs = daemon_logs_dir(base)
     ensure_private_dir(logs, mode=0o700)
     _rotate_log_if_needed(logs / "daemon.out.log")
@@ -884,6 +1150,30 @@ async def run_daemon_async(
         def _write_live_status(*, running_flag: bool) -> dict[str, Any]:
             nonlocal active_scene
             snap = engine.snapshot_status() if engine is not None else {}
+            inv_snap: dict[str, Any] = {}
+            if engine is not None and running_flag:
+                try:
+                    inv_snap = engine.snapshot_inventory()
+                    write_daemon_inventory(
+                        {"running": True, "version": __version__, **inv_snap},
+                        root=base,
+                    )
+                except Exception:  # noqa: BLE001 — fail-soft
+                    inv_snap = {}
+            elif not running_flag:
+                try:
+                    write_daemon_inventory(
+                        {
+                            "running": False,
+                            "updated_at": datetime.now(timezone.utc).astimezone().isoformat(),
+                            "version": __version__,
+                            "lan_hosts": [],
+                            "ble_devices": [],
+                        },
+                        root=base,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             live_scene = str(snap.get("scene") or active_scene)
             if live_scene != active_scene:
                 active_scene = live_scene
@@ -896,6 +1186,19 @@ async def run_daemon_async(
                     )
                 except OSError:
                     pass
+            active_lan_macs: frozenset[str] | None = None
+            raw_lan_items = inv_snap.get("lan_hosts")
+            if isinstance(raw_lan_items, list):
+                active_lan_macs = frozenset(
+                    str(item.get("mac")).strip().lower()
+                    for item in raw_lan_items
+                    if isinstance(item, dict) and item.get("mac")
+                )
+            active_subnet = (
+                inv_snap.get("subnet")
+                if isinstance(inv_snap.get("subnet"), str)
+                else None
+            )
             weekly_summary: dict[str, Any] | None = None
             try:
                 weekly_summary = weekly_cache.get(
@@ -906,6 +1209,8 @@ async def run_daemon_async(
                         if isinstance(snap.get("ssid"), str)
                         else None
                     ),
+                    active_subnet=active_subnet,
+                    active_lan_macs=active_lan_macs,
                 )
             except Exception:  # noqa: BLE001 — fail-soft
                 weekly_summary = None

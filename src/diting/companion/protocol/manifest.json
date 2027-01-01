@@ -6,7 +6,7 @@
     "schema/envelope.schema.json": "0c72e4ca1c225e04dc0a0c2c5199f24e68501fcdd868b94b62a070765636ea6e",
     "schema/pairing.schema.json": "1de3698e6ff86e93d0aebd051d11cbc7bdadc8e77d3599afd106d7e4b2e878d2",
     "schema/apns-trigger.schema.json": "33b064b2c4e9297c06b5e0c9976a81b4439a6c8f6ca1933da9beeb9cd0852160",
-    "schema/command.schema.json": "c3936a339976f2e41f161bd1b62ee787fbcbfe541e37ddc33e5597d9f22178c0",
+    "schema/command.schema.json": "b8f02f529c07945f9fdf3b1140da1c301cedfd77759d90c1fdb0d1a2ea256a74",
     "schema/media.schema.json": "6385b999c47dde94e2c82c8506427645144da668bbfd05dffc3ea88dd6297d72",
     "fixtures/events.jsonl": "ec6750d91739c02f7e08db7ec2dd491b5d92bbb95122b0cc05029a79b96e99ac",
     "fixtures/sealed-envelope.json": "424293068c6bb0e5bea54fad08fb2ca8a4c7da964471d86677e0f6627738a694",

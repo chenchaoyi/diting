@@ -119,6 +119,23 @@ final class MenuBarControllerIntegrationTests: XCTestCase {
           report)
             printf '# 7-Day Network Report\\n\\n- Score: 99/100 (A)\\n'
             ;;
+          devices)
+            case "$sub" in
+              list)
+                cat <<'JSON'
+        {"counts":{"online_lan":2,"unconfirmed_lan":1,"active_unconfirmed_lan":1,"suspicious":0},"devices":[{"key":"lan:dc:a6:32:11:22:33","kind":"lan","raw_id":"dc:a6:32:11:22:33","display_name":"Home-NAS","vendor":"Synology","ip":"192.168.3.28","active_now":true,"trust_state":"unconfirmed","days_seen":3,"dwell_ewma_s":3600,"todo_hint":"Confirm if yours."}]}
+        JSON
+                ;;
+              trust|flag|reset|trust-active)
+                printf '{"ok":true,"counts":{"online_lan":2,"unconfirmed_lan":0,"active_unconfirmed_lan":0,"suspicious":0}}\\n'
+                ;;
+            esac
+            ;;
+          history)
+            cat <<'JSON'
+        {"counts":{"all":1,"outages":1},"entries":[{"id":"out:1","ts":"2027-01-01T12:00:00+08:00","category":"outages","event_type":"outage","severity":"critical","target":"wan","duration_s":24.0,"ssid":"Meituan","gateway_ip":"192.168.1.1","title":"ISP / WAN outage (24.0s)","summary":"Upstream timed out","todo":"Check optical modem"}]}
+        JSON
+            ;;
         esac
         """
         guard FileManager.default.createFile(
@@ -293,6 +310,27 @@ final class MenuBarControllerIntegrationTests: XCTestCase {
         XCTAssertTrue(logLines.contains("daemon start --json"))
         XCTAssertTrue(logLines.contains("daemon install --json"))
         XCTAssertTrue(logLines.contains("companion unpair --json"))
+
+        // 6. Device Review drawer loads devices, mutates trust, and coordinates single-drawer accordion.
+        controller.viewModel.toggleDevicesDrawer(filter: .unconfirmed)
+        XCTAssertTrue(controller.viewModel.devicesExpanded)
+        XCTAssertFalse(controller.viewModel.checkupExpanded)
+        XCTAssertTrue(waitUntil { !controller.viewModel.devicesLoading && controller.viewModel.devicesItems.count == 1 })
+        controller.mutateDeviceTrust(target: "lan:dc:a6:32:11:22:33", action: "trust")
+        XCTAssertTrue(waitUntil { controller.viewModel.devicesMutatingKey == nil })
+
+        // 7. Clicking Outages opens History drawer pre-filtered to Outages + 7d and collapses Devices drawer.
+        controller.viewModel.toggleHistoryDrawer(preferredCategory: "outages", preferredSince: "7d")
+        XCTAssertTrue(controller.viewModel.historyExpanded)
+        XCTAssertFalse(controller.viewModel.devicesExpanded)
+        XCTAssertTrue(waitUntil { !controller.viewModel.historyLoading && controller.viewModel.historyItems.count == 1 })
+
+        let logLinesAfter = try String(contentsOf: cliLogURL, encoding: .utf8)
+            .split(separator: "\n")
+            .map(String.init)
+        XCTAssertTrue(logLinesAfter.contains("devices list --json"))
+        XCTAssertTrue(logLinesAfter.contains("devices trust lan:dc:a6:32:11:22:33 --json"))
+        XCTAssertTrue(logLinesAfter.contains("history --since 7d --category outages --limit 80 --json"))
     }
 
     func testDirectoryFileWatcherEnforces0700OnNewlyCreatedPrivateDirectories() throws {

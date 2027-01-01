@@ -19,6 +19,7 @@
         "camera.start",
         "camera.stop",
         "checkup.run",
+        "companion.hello",
         "device.alias",
         "familiarity.trust",
         "lan.port_scan",

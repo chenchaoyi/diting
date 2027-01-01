@@ -137,6 +137,7 @@ def _companion_pair(argv: list[str]) -> None:
     existing = _load_existing_state_best_effort(cstate)
     if existing is not None:
         cruntime.delete_remote_channel(existing)
+        cstate.clear_state()
     path = st.save()
     if json_mode:
         print(
@@ -182,6 +183,27 @@ def _load_state_or_exit(cstate, *, json_mode: bool):
         sys.exit(1)
 
 
+def _format_peer_summary(peer: dict) -> str:
+    name = (peer.get("device_name") or "").strip()
+    model = (peer.get("device_model") or "").strip()
+    platform = (peer.get("platform") or "").strip()
+    os_ver = (peer.get("os_version") or "").strip()
+    app_ver = (peer.get("app_version") or "").strip()
+    generic_names = {"iphone", "ipad", "ipod touch", "android", "mobile"}
+    if name and model and name.lower() not in generic_names and name.lower() != model.lower():
+        who = f"{name} ({model})"
+    else:
+        who = model or name or platform or str(peer.get("peer_id") or "mobile")
+    parts = [who]
+    if app_ver:
+        parts.append(f"v{app_ver}" if not app_ver.startswith("v") else app_ver)
+    if platform and os_ver:
+        parts.append(f"{platform} {os_ver}")
+    elif os_ver:
+        parts.append(os_ver)
+    return " · ".join(parts)
+
+
 def _companion_status(*, json_mode: bool = False) -> None:
     from ..companion import state as cstate
 
@@ -190,6 +212,7 @@ def _companion_status(*, json_mode: bool = False) -> None:
         if st is None:
             print(json.dumps({"paired": False}, ensure_ascii=False))
         else:
+            peers = cstate.load_paired_peers(st.channel)
             print(
                 json.dumps(
                     {
@@ -198,6 +221,8 @@ def _companion_status(*, json_mode: bool = False) -> None:
                         "relay_url": st.relay_url,
                         "last_seq": st.last_seq,
                         "camera_enabled": bool(st.camera_enabled),
+                        "awaiting_peer": len(peers) == 0,
+                        "peers": peers,
                     },
                     ensure_ascii=False,
                 )
@@ -206,8 +231,21 @@ def _companion_status(*, json_mode: bool = False) -> None:
     if st is None:
         print(t("Not paired. Run `diting companion pair` to begin."))
         return
+    peers = cstate.load_paired_peers(st.channel)
     print(t("Paired — channel {channel}", channel=st.channel))
     print(t("relay:   {url}", url=st.relay_url))
+    if peers:
+        for peer in peers:
+            seen = peer.get("last_seen") or "—"
+            print(
+                t(
+                    "mobile peer: {summary} (last active {ts})",
+                    summary=_format_peer_summary(peer),
+                    ts=seen,
+                )
+            )
+    else:
+        print(t("mobile peer: (awaiting phone QR scan / first sync)"))
     print(t("last sequence: {n}", n=st.last_seq))
     print(t("remote camera: on") if st.camera_enabled else t("remote camera: off"))
     print(t("Forwarding runs while `diting daemon`, `diting`, or `diting stream` is active."))
