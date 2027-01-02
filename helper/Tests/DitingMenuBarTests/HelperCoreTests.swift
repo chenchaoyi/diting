@@ -146,9 +146,25 @@ final class HelperCoreTests: XCTestCase {
     }
 
     func testParseNotifyArgsDetectHelperLangAndGuiArgFiltering() {
-        let parsed = parseNotifyArgs(["--title", "diting alert", "--ignored", "--body", "Line 1\nLine 2"])
+        let parsed = parseNotifyArgs([
+            "--title", "diting alert",
+            "--subtitle", "Home router · 240 ms",
+            "--ignored",
+            "--body", "Line 1\nLine 2",
+            "--id", "diting.alert.connectivity",
+            "--user-info", "{\"drawer\":\"history\",\"category\":\"network\",\"count\":2,\"urgent\":true}",
+        ])
         XCTAssertEqual(parsed.title, "diting alert")
+        XCTAssertEqual(parsed.subtitle, "Home router · 240 ms")
         XCTAssertEqual(parsed.body, "Line 1\nLine 2")
+        XCTAssertEqual(parsed.identifier, "diting.alert.connectivity")
+        let decodedInfo = decodeNotifyUserInfo(parsed.userInfoJSON)
+        XCTAssertEqual(decodedInfo["drawer"], "history")
+        XCTAssertEqual(decodedInfo["category"], "network")
+        XCTAssertEqual(decodedInfo["count"], "2")
+        XCTAssertEqual(decodedInfo["urgent"], "true")
+        XCTAssertEqual(decodeNotifyUserInfo("not-json"), [:])
+        XCTAssertEqual(decodeNotifyUserInfo(""), [:])
 
         let emptyParsed = parseNotifyArgs(["--title"])
         XCTAssertEqual(emptyParsed.title, "")

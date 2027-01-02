@@ -680,6 +680,25 @@ class FamiliarityStore:
 
     # ---- user feedback (trust / mute) ----
 
+    def _resolve_key_unlocked(self, key: str) -> str:
+        """Resolve an opaque HMAC ``sid:...`` (or ``ble:sid:...``) handle back to
+        its underlying authoritative familiarity key in ``_records`` when known."""
+        if key in self._records:
+            return key
+        sid_target: str | None = None
+        if key.startswith("sid:"):
+            sid_target = key
+        elif key.startswith("ble:sid:"):
+            sid_target = key[4:]
+        if sid_target is not None:
+            if self._salt is None:
+                self._salt = load_or_create_salt(default_salt_path(self._path))
+            salt = self._salt
+            for candidate in self._records:
+                if stable_id_for_key(candidate, salt=salt) == sid_target:
+                    return candidate
+        return key
+
     def mark_trusted(
         self,
         key: str,
@@ -694,12 +713,13 @@ class FamiliarityStore:
         ts = now.isoformat()
         day = now.date().isoformat()
         with self._lock:
-            self._dirty_meta_keys.add(key)
-            self._deleted_keys.discard(key)
-            rec = self._records.get(key)
+            resolved = self._resolve_key_unlocked(key)
+            self._dirty_meta_keys.add(resolved)
+            self._deleted_keys.discard(resolved)
+            rec = self._records.get(resolved)
             if rec is None:
-                inferred_kind = kind or (key.split(":", 1)[0] if ":" in key else "entity")
-                self._records[key] = _Record(
+                inferred_kind = kind or (resolved.split(":", 1)[0] if ":" in resolved else "entity")
+                self._records[resolved] = _Record(
                     kind=inferred_kind,
                     first_seen_ever=ts,
                     last_seen=ts,
@@ -717,7 +737,8 @@ class FamiliarityStore:
             return False
         self.reload_if_changed()
         with self._lock:
-            rec = self._records.get(key)
+            resolved = self._resolve_key_unlocked(key)
+            rec = self._records.get(resolved)
             return bool(rec and (rec.trusted or rec.trust_state == "confirmed"))
 
     def set_alias(
@@ -736,14 +757,15 @@ class FamiliarityStore:
         ts = now.isoformat()
         day = now.date().isoformat()
         with self._lock:
-            self._dirty_meta_keys.add(key)
-            self._deleted_keys.discard(key)
-            rec = self._records.get(key)
+            resolved = self._resolve_key_unlocked(key)
+            self._dirty_meta_keys.add(resolved)
+            self._deleted_keys.discard(resolved)
+            rec = self._records.get(resolved)
             if rec is None:
                 if clean is None:
                     return
-                inferred_kind = kind or (key.split(":", 1)[0] if ":" in key else "entity")
-                self._records[key] = _Record(
+                inferred_kind = kind or (resolved.split(":", 1)[0] if ":" in resolved else "entity")
+                self._records[resolved] = _Record(
                     kind=inferred_kind,
                     first_seen_ever=ts,
                     last_seen=ts,
@@ -760,7 +782,8 @@ class FamiliarityStore:
             return None
         self.reload_if_changed()
         with self._lock:
-            rec = self._records.get(key)
+            resolved = self._resolve_key_unlocked(key)
+            rec = self._records.get(resolved)
             return rec.alias if rec and rec.alias else None
 
     def set_trust_state(
@@ -778,12 +801,13 @@ class FamiliarityStore:
         ts = now.isoformat()
         day = now.date().isoformat()
         with self._lock:
-            self._dirty_meta_keys.add(key)
-            self._deleted_keys.discard(key)
-            rec = self._records.get(key)
+            resolved = self._resolve_key_unlocked(key)
+            self._dirty_meta_keys.add(resolved)
+            self._deleted_keys.discard(resolved)
+            rec = self._records.get(resolved)
             if rec is None:
-                inferred_kind = kind or (key.split(":", 1)[0] if ":" in key else "entity")
-                self._records[key] = _Record(
+                inferred_kind = kind or (resolved.split(":", 1)[0] if ":" in resolved else "entity")
+                self._records[resolved] = _Record(
                     kind=inferred_kind,
                     first_seen_ever=ts,
                     last_seen=ts,
@@ -804,7 +828,8 @@ class FamiliarityStore:
             return "unconfirmed"
         self.reload_if_changed()
         with self._lock:
-            rec = self._records.get(key)
+            resolved = self._resolve_key_unlocked(key)
+            rec = self._records.get(resolved)
             if rec is None:
                 return "unconfirmed"
             if rec.trust_state in VALID_TRUST_STATES:

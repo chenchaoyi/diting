@@ -118,6 +118,7 @@ EVENT_SPEC: dict[str, dict[str, dict]] = {
             "device_type": "str",
             "device_class": "str",
             "at_launch": "bool",
+            "trust_key": "str",
         },
         "enums": {},
     },
@@ -156,7 +157,14 @@ EVENT_SPEC: dict[str, dict[str, dict]] = {
     },
     "lan_host_seen": {
         "required": {"mac": "str", "ip": "str", "is_randomised_mac": "bool"},
-        "optional": {"vendor": "str", "hostname": "str", "bonjour_name": "str"},
+        "optional": {
+            "vendor": "str",
+            "hostname": "str",
+            "bonjour_name": "str",
+            "alias": "str",
+            "device_class": "str",
+            "upnp_friendly_name": "str",
+        },
         "enums": {},
     },
     "lan_host_left": {
@@ -171,12 +179,22 @@ EVENT_SPEC: dict[str, dict[str, dict]] = {
             "hostname": "str",
             "bonjour_name": "str",
             "last_reachable_ago_seconds": "num",
+            "alias": "str",
+            "device_class": "str",
+            "upnp_friendly_name": "str",
         },
         "enums": {},
     },
     "lan_host_dhcp_rotation": {
         "required": {"mac": "str", "previous_ip": "str", "new_ip": "str"},
-        "optional": {"vendor": "str", "hostname": "str", "bonjour_name": "str"},
+        "optional": {
+            "vendor": "str",
+            "hostname": "str",
+            "bonjour_name": "str",
+            "alias": "str",
+            "device_class": "str",
+            "upnp_friendly_name": "str",
+        },
         "enums": {},
     },
     "lan_active_probe_consented": {

@@ -516,19 +516,20 @@ def test_push_summary_is_specific_per_type(monkeypatch):
     from diting import i18n
 
     monkeypatch.setattr(i18n, "_lang", i18n.EN)
-    assert push_summary(_lan_seen()) == "New on Wi-Fi: 客厅设备.local"
-    assert push_summary({"type": "roam", "new_bssid": "aa:bb:cc:dd:ee:ff"}) == "Roamed to aa:bb:cc:dd:ee:ff"
+    assert push_summary(_lan_seen()) == "New on Wi-Fi: 客厅设备"
+    assert push_summary({"type": "roam", "new_bssid": "aa:bb:cc:dd:ee:ff"}) == "Switched Wi-Fi access point"
+    assert push_summary({"type": "roam", "new_bssid": "aa:bb:cc:dd:ee:ff", "ssid": "Home-5G"}) == "Switched Wi-Fi access point on Home-5G"
     assert push_summary({"type": "ble_device_seen", "name": "Magic Keyboard"}) == "BLE nearby: Magic Keyboard"
     spike = {"type": "latency_spike", "target_ip": "192.168.1.1", "rtt_ms": 250}
-    assert push_summary(spike) == "Latency spike on 192.168.1.1: 250 ms"
+    assert push_summary(spike) == "Latency spike on Home router: 250 ms"
 
 
 def test_push_summary_falls_back_to_a_label_then_type(monkeypatch):
     from diting import i18n
 
     monkeypatch.setattr(i18n, "_lang", i18n.EN)
-    # No name/vendor/identifier -> placeholder, never a crash.
-    assert push_summary({"type": "ble_device_seen"}) == "BLE nearby: ?"
+    # No name/vendor/identifier -> plain human placeholder, never raw ID or crash.
+    assert push_summary({"type": "ble_device_seen"}) == "BLE nearby: Unidentified Bluetooth device"
     assert push_summary({"type": "session_meta"}) == "session_meta"
 
 
@@ -636,7 +637,8 @@ def test_sink_forwards_and_seals_insight_as_v2(tmp_path, monkeypatch):
     env, cat, summary = client._queue[0]
     assert env["v"] == 2                      # insight rides a v2 envelope
     assert cat == "insight"
-    assert "evil twin" in summary             # localised one-liner on the doorbell
+    assert "impersonating Wi-Fi" in summary   # plain-language one-liner on the doorbell
+    assert "evil twin" not in summary.lower()
     sealed = open_envelope(st.key_bytes(), env)
     assert sealed["type"] == "insight"
     assert "salience" not in sealed           # local-only field stripped
@@ -665,7 +667,7 @@ def test_sink_push_privacy_defaults_opaque_and_honours_summary_env(tmp_path, mon
     assert sink.offer(_lan_seen("aa:bb:cc:dd:ee:02")) is True
     _env2, cat2, summary2 = client._queue[0]
     assert cat2 == "lan"
-    assert summary2 is not None and "客厅设备.local" in summary2
+    assert summary2 is not None and "客厅设备" in summary2 and ".local" not in summary2
 
 
 def test_flush_drops_permanent_4xx_poison_pill_and_continues():

@@ -378,6 +378,9 @@
         },
         "at_launch": {
           "type": "boolean"
+        },
+        "trust_key": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -542,6 +545,15 @@
         },
         "bonjour_name": {
           "type": "string"
+        },
+        "alias": {
+          "type": "string"
+        },
+        "device_class": {
+          "type": "string"
+        },
+        "upnp_friendly_name": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -587,6 +599,15 @@
         },
         "last_reachable_ago_seconds": {
           "type": "number"
+        },
+        "alias": {
+          "type": "string"
+        },
+        "device_class": {
+          "type": "string"
+        },
+        "upnp_friendly_name": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -624,6 +645,15 @@
           "type": "string"
         },
         "bonjour_name": {
+          "type": "string"
+        },
+        "alias": {
+          "type": "string"
+        },
+        "device_class": {
+          "type": "string"
+        },
+        "upnp_friendly_name": {
           "type": "string"
         }
       },

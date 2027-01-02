@@ -223,17 +223,51 @@ func runNotifyAndExit(args: [String]) -> Never {
     runNotifyViaLaunchOuter(args: args)
 }
 
-/// Parse `--title T --body B [--id ID]` out of an arg list. Used by the outer
-/// half to thread the values through env vars to the inner half.
-func parseNotifyArgs(_ args: [String]) -> (title: String, body: String, identifier: String) {
+/// Safely decode `--user-info <json>` into string key/value pairs for `UNMutableNotificationContent`.
+func decodeNotifyUserInfo(_ rawJSON: String) -> [String: String] {
+    let trimmed = rawJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty,
+          let data = trimmed.data(using: .utf8),
+          let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        return [:]
+    }
+    var out: [String: String] = [:]
+    for (k, v) in obj {
+        let key = k.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { continue }
+        if let s = v as? String {
+            out[key] = s
+        } else if let b = v as? Bool {
+            out[key] = b ? "true" : "false"
+        } else if let n = v as? NSNumber {
+            out[key] = n.stringValue
+        }
+    }
+    return out
+}
+
+/// Parse `--title T [--subtitle S] --body B [--id ID] [--user-info JSON]` out of an arg list.
+/// Used by the outer half to thread the values through env vars to the inner half.
+func parseNotifyArgs(_ args: [String]) -> (
+    title: String,
+    subtitle: String,
+    body: String,
+    identifier: String,
+    userInfoJSON: String
+) {
     var title = ""
+    var subtitle = ""
     var body = ""
     var identifier = ""
+    var userInfoJSON = ""
     var i = 0
     while i < args.count {
         let arg = args[i]
         if arg == "--title" && i + 1 < args.count {
             title = args[i + 1]
+            i += 2
+        } else if arg == "--subtitle" && i + 1 < args.count {
+            subtitle = args[i + 1]
             i += 2
         } else if arg == "--body" && i + 1 < args.count {
             body = args[i + 1]
@@ -241,11 +275,14 @@ func parseNotifyArgs(_ args: [String]) -> (title: String, body: String, identifi
         } else if (arg == "--id" || arg == "--identifier") && i + 1 < args.count {
             identifier = args[i + 1]
             i += 2
+        } else if arg == "--user-info" && i + 1 < args.count {
+            userInfoJSON = args[i + 1]
+            i += 2
         } else {
             i += 1
         }
     }
-    return (title, body, identifier)
+    return (title, subtitle, body, identifier, userInfoJSON)
 }
 
 /// Derive a stable notification collapse identifier when `--id` is omitted so
@@ -275,7 +312,7 @@ func collapseIdentifierForNotification(title: String, body: String, explicit: St
 /// LaunchServices-attributed (and thus sees the bundle's Notifications
 /// authorization). Returns the inner's exit code.
 private func runNotifyViaLaunchOuter(args: [String]) -> Never {
-    let (title, body, identifier) = parseNotifyArgs(args)
+    let (title, subtitle, body, identifier, userInfoJSON) = parseNotifyArgs(args)
     if title.isEmpty && body.isEmpty {
         FileHandle.standardError.write(
             "notify: --title and/or --body required\n".data(using: .utf8)!
@@ -295,8 +332,14 @@ private func runNotifyViaLaunchOuter(args: [String]) -> Never {
         "--env", "DITING_NOTIFY_TITLE=\(title)",
         "--env", "DITING_NOTIFY_BODY=\(body)",
     ]
+    if !subtitle.isEmpty {
+        openArgs += ["--env", "DITING_NOTIFY_SUBTITLE=\(subtitle)"]
+    }
     if !identifier.isEmpty {
         openArgs += ["--env", "DITING_NOTIFY_ID=\(identifier)"]
+    }
+    if !userInfoJSON.isEmpty {
+        openArgs += ["--env", "DITING_NOTIFY_USER_INFO=\(userInfoJSON)"]
     }
     openArgs += ["--args", "notify"]
     task.arguments = openArgs
@@ -318,8 +361,10 @@ private func runNotifyViaLaunchOuter(args: [String]) -> Never {
 private func runNotifyViaLaunchInner() -> Never {
     let env = ProcessInfo.processInfo.environment
     let title = env["DITING_NOTIFY_TITLE"] ?? ""
+    let subtitle = env["DITING_NOTIFY_SUBTITLE"] ?? ""
     let body = env["DITING_NOTIFY_BODY"] ?? ""
     let explicitID = env["DITING_NOTIFY_ID"] ?? ""
+    let rawUserInfo = env["DITING_NOTIFY_USER_INFO"] ?? ""
 
     // Defence in depth: even with LSUIElement=true, set the activation
     // policy explicitly so any future regression in the Info.plist
@@ -338,7 +383,14 @@ private func runNotifyViaLaunchInner() -> Never {
         }
         let content = UNMutableNotificationContent()
         content.title = title
+        if !subtitle.isEmpty {
+            content.subtitle = subtitle
+        }
         content.body = body
+        let userInfo = decodeNotifyUserInfo(rawUserInfo)
+        if !userInfo.isEmpty {
+            content.userInfo = userInfo
+        }
         content.threadIdentifier = "diting-alerts"
         content.sound = .default
         let reqID = collapseIdentifierForNotification(

@@ -23,6 +23,7 @@ import Darwin
 import Foundation
 import SwiftUI
 import SystemConfiguration
+import UserNotifications
 
 let kOpenSetupNotification = Notification.Name("dev.ccy.diting.openSetup")
 
@@ -831,6 +832,30 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         if !popover.isShown {
             togglePopover()
         }
+    }
+
+    /// Route a clicked macOS notification banner directly into the matching Menu Bar drawer.
+    func routeNotificationClick(userInfo: [AnyHashable: Any]) {
+        let explicitDrawer = (userInfo["drawer"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        let rawCategory = (userInfo["category"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let drawer: String = {
+            if !explicitDrawer.isEmpty {
+                return explicitDrawer
+            }
+            if rawCategory == "devices" { return "devices" }
+            if rawCategory == "security" { return "checkup" }
+            return "history"
+        }()
+        popUpMenu()
+        if popover.isShown {
+            NSApp.activate(ignoringOtherApps: true)
+            popover.contentViewController?.view.window?.makeKey()
+        }
+        viewModel.openDrawerForNotification(drawer: drawer, category: rawCategory)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -1820,16 +1845,17 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
     }
 }
 
-final class DesktopAppDelegate: NSObject, NSApplicationDelegate, CLLocationManagerDelegate {
+final class DesktopAppDelegate: NSObject, NSApplicationDelegate, CLLocationManagerDelegate, UNUserNotificationCenterDelegate {
     private let forceSetup: Bool
     private let lockFD: Int32
-    private var menuBar: MenuBarController?
+    private(set) var menuBar: MenuBarController?
     private let onboarding = HelperAppDelegate()
     // Keep CLLocationManager alive for the lifetime of the Menu Bar process so
     // macOS 14.4+/26 treats `diting.app` as an active registered CoreLocation
     // consumer and returns unredacted CoreWLAN `ssid()` / `bssid()` in <1ms.
     private var locationProbe: CLLocationManager?
     private var didSettleInitialLocation = false
+    private(set) var pendingNotificationUserInfo: [AnyHashable: Any]?
 
     init(forceSetup: Bool, lockFD: Int32) {
         self.forceSetup = forceSetup
@@ -1844,7 +1870,35 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, CLLocationManag
         }
     }
 
+    func attachMenuBarForTesting(_ controller: MenuBarController) {
+        self.menuBar = controller
+        flushPendingNotificationIfNeeded()
+    }
+
+    func handleNotificationUserInfo(_ userInfo: [AnyHashable: Any]) {
+        if let menuBar {
+            menuBar.routeNotificationClick(userInfo: userInfo)
+        } else {
+            pendingNotificationUserInfo = userInfo
+        }
+    }
+
+    private func flushPendingNotificationIfNeeded() {
+        guard let pending = pendingNotificationUserInfo, let menuBar else { return }
+        pendingNotificationUserInfo = nil
+        menuBar.routeNotificationClick(userInfo: pending)
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil {
+            UNUserNotificationCenter.current().delegate = self
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil {
+            UNUserNotificationCenter.current().delegate = self
+        }
         if CLLocationManager.locationServicesEnabled() {
             let mgr = CLLocationManager()
             mgr.delegate = self
@@ -1854,6 +1908,7 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, CLLocationManag
         menuBar = MenuBarController(onOpenSetup: { [weak self] in
             self?.showSetupWindow()
         })
+        flushPendingNotificationIfNeeded()
 
         DistributedNotificationCenter.default().addObserver(
             self,
@@ -1920,5 +1975,29 @@ final class DesktopAppDelegate: NSObject, NSApplicationDelegate, CLLocationManag
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let info = response.notification.request.content.userInfo
+        if Thread.isMainThread {
+            handleNotificationUserInfo(info)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.handleNotificationUserInfo(info)
+            }
+        }
+        completionHandler()
     }
 }

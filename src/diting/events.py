@@ -167,6 +167,8 @@ class LANHostSeenEvent:
     bonjour_name: str | None
     is_randomised_mac: bool
     familiarity: str | None = None
+    device_class: str | None = None
+    upnp_friendly_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +183,8 @@ class LANHostLeftEvent:
     seen_for_seconds: float
     # None when the host never responded to ICMP this session.
     last_reachable_ago_seconds: float | None
+    device_class: str | None = None
+    upnp_friendly_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +196,8 @@ class LANHostDHCPRotationEvent:
     vendor: str | None
     hostname: str | None
     bonjour_name: str | None
+    device_class: str | None = None
+    upnp_friendly_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

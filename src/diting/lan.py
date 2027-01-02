@@ -1283,6 +1283,8 @@ class LANInventoryPoller:
                     hostname=hostname,
                     bonjour_name=bonjour_host,
                     is_randomised_mac=randomised,
+                    device_class=host_entry.device_class,
+                    upnp_friendly_name=host_entry.upnp_friendly_name,
                 ))
             elif existing is not None and existing.ip != ip:
                 # DHCP rotation: same MAC, new IP. Event fires BEFORE
@@ -1295,6 +1297,8 @@ class LANInventoryPoller:
                     vendor=vendor,
                     hostname=hostname,
                     bonjour_name=bonjour_host,
+                    device_class=host_entry.device_class,
+                    upnp_friendly_name=host_entry.upnp_friendly_name,
                 ))
             # Evict any other MAC currently occupying `ip` (e.g. DHCP lease
             # reuse within `_HOST_LEFT_TIMEOUT_S` or gateway hardware MAC
@@ -1327,6 +1331,8 @@ class LANInventoryPoller:
                             (now - other_host.last_reachable_at).total_seconds()
                             if other_host.last_reachable_at else None
                         ),
+                        device_class=other_host.device_class,
+                        upnp_friendly_name=other_host.upnp_friendly_name,
                     ))
             self._state[mac_lc] = host_entry
 
@@ -1401,6 +1407,8 @@ class LANInventoryPoller:
                         (now - dev.last_reachable_at).total_seconds()
                         if dev.last_reachable_at else None
                     ),
+                    device_class=dev.device_class,
+                    upnp_friendly_name=dev.upnp_friendly_name,
                 ))
             self._state.pop(mac_lc, None)
 

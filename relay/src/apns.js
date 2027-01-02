@@ -59,13 +59,22 @@ async function providerJwt(env) {
   return jwt;
 }
 
+const HUMAN_CATEGORY_FALLBACKS = {
+  insight: "Security or network check alert",
+  lan: "Home Wi-Fi device update",
+  link: "Wi-Fi or internet connection update",
+  ble: "Nearby Bluetooth device update",
+  bonjour: "Local network service update",
+  env: "Wireless signal update",
+};
+
 /** Doorbell payload. `detail` (optional, cleartext) is a short
  * human-readable summary of the event composed by the producer — shown
  * directly so the notification is useful at a glance. When absent the
- * push falls back to a coarse "New {category} activity". `mutable-content: 1`
- * lets an iOS Notification Service Extension decrypt the real event locally
- * on the device before lock-screen display. The full event still rides the
- * E2E-encrypted envelope the relay never reads. */
+ * push falls back to a human-readable category notice (never raw enum
+ * tokens like `New lan activity`). `mutable-content: 1` lets an iOS
+ * Notification Service Extension decrypt the real event locally on the
+ * device before lock-screen display. */
 export function buildPushPayload(channel, category, detail, opts = {}) {
   const data = { ch: channel };
   if (category) data.c = category;
@@ -74,8 +83,9 @@ export function buildPushPayload(channel, category, detail, opts = {}) {
   const detailChars = Array.from(rawDetail);
   const clippedDetail =
     detailChars.length > 256 ? `${detailChars.slice(0, 255).join("")}…` : rawDetail;
-  const body =
-    clippedDetail || (category ? `New ${category} activity` : "New activity");
+  const fallbackBody =
+    (category && HUMAN_CATEGORY_FALLBACKS[category]) || "New network update";
+  const body = clippedDetail || fallbackBody;
   const timeSensitive = Boolean(opts.critical);
   return {
     aps: {

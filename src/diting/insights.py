@@ -262,6 +262,8 @@ def format_insight_summary(code: str, detail: dict[str, Any] | None) -> str:
     """A localised one-line summary for an insight, from its stable ``code`` +
     structured ``detail``. Used by the TUI row + the macOS notification body;
     never stored in the JSONL (which keeps only ``code`` + ``detail``)."""
+    from ._watchdog import clean_vendor_name
+
     d = detail or {}
     if code == "new_device_cluster":
         return t("{n} unfamiliar devices appeared together", n=d.get("count", "?"))
@@ -270,29 +272,63 @@ def format_insight_summary(code: str, detail: dict[str, Any] | None) -> str:
     if code == "loss_observed":
         return t("Packet loss observed (peak {pct}%)", pct=d.get("peak_loss_pct", "?"))
     if code == "latency_without_loss":
-        return t("Latency spikes without loss — likely jitter")
+        return t("Brief lag spikes without packet loss (likely network congestion)")
     if code == "band_steering":
         return t(
-            "AP band-steering: {n} roams, mostly band switches",
+            "Router switched Wi-Fi bands {n} times automatically",
             n=d.get("roams", "?"),
         )
     # Phase 3 threats (critical severity).
     if code == "evil_twin":
+        ssid = d.get("ssid", "?")
+        new_v = clean_vendor_name(d.get("new_vendor")) or d.get("new_vendor", "?")
+        known_v = clean_vendor_name(d.get("known_vendor"))
+        if known_v and known_v != new_v:
+            return t(
+                "Possible impersonating Wi-Fi ({ssid}): router changed from {known} to {vendor}",
+                ssid=ssid,
+                known=known_v,
+                vendor=new_v,
+            )
         return t(
-            "Possible evil twin: SSID {ssid} now on a {vendor} AP",
-            ssid=d.get("ssid", "?"), vendor=d.get("new_vendor", "?"),
+            "Possible impersonating Wi-Fi ({ssid}) on {vendor} hardware",
+            ssid=ssid,
+            vendor=new_v,
         )
     if code == "deauth_storm":
-        return t("Possible deauth storm: {n} rapid disconnects", n=d.get("count", "?"))
-    if code == "follows_you":
         return t(
-            "A device has stayed with you across {n} locations",
-            n=d.get("locations", "?"),
+            "Wi-Fi forced off {n} times rapidly (possible signal interference)",
+            n=d.get("count", "?"),
+        )
+    if code == "follows_you":
+        n_loc = d.get("locations", "?")
+        dev_label = (
+            str(d.get("name") or "").strip()
+            or str(d.get("device_type") or "").strip()
+            or clean_vendor_name(d.get("vendor"))
+        )
+        if dev_label:
+            return t(
+                "Following alert: {device} stayed with you across {n} places",
+                device=dev_label,
+                n=n_loc,
+            )
+        return t(
+            "A device has stayed with you across {n} places",
+            n=n_loc,
         )
     if code == "security_downgrade":
+        def _human_sec(val: Any) -> str:
+            s = str(val or "?").strip()
+            if s.lower() in ("none", "open", "unsecured"):
+                return t("Unencrypted (Open)")
+            return s
+
         return t(
-            "Security downgrade on {ssid}: {was} → {now}",
-            ssid=d.get("ssid", "?"), was=d.get("was", "?"), now=d.get("now", "?"),
+            "Wi-Fi protection weakened on {ssid}: {was} → {now}",
+            ssid=d.get("ssid", "?"),
+            was=_human_sec(d.get("was")),
+            now=_human_sec(d.get("now")),
         )
     if code == "camera_session":
         phase = d.get("phase")

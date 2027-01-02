@@ -102,10 +102,35 @@ class ThreatEngine:
         self._disassoc: deque[datetime] = deque(maxlen=1024)
         # follows_you: location epoch + the epochs each unfamiliar device spans.
         self._epoch = 0
+        self._epoch_places: dict[int, dict[str, str]] = {}
+        self._current_scene: str = "home"
         self._device_epochs: dict[str, set[int]] = {}
         self._device_meta: dict[str, dict[str, str]] = {}
         self._follows_alerted_count: dict[str, int] = {}
         self._last_fired: dict[tuple[str, str], datetime] = {}
+
+    def _record_epoch_place(
+        self,
+        *,
+        ssid: Any = None,
+        scene: Any = None,
+        ts: Any = None,
+    ) -> None:
+        if isinstance(scene, str) and scene.strip():
+            self._current_scene = scene.strip()
+        cur = self._epoch_places.get(self._epoch) or {}
+        if isinstance(ssid, str) and ssid.strip():
+            cur["ssid"] = ssid.strip()
+        if self._current_scene and "scene" not in cur:
+            cur["scene"] = self._current_scene
+        if isinstance(ts, str) and ts.strip() and "ts" not in cur:
+            cur["ts"] = ts.strip()
+        if cur:
+            self._epoch_places[self._epoch] = cur
+            if len(self._epoch_places) > 64:
+                oldest_ep = min(self._epoch_places)
+                if oldest_ep != self._epoch:
+                    self._epoch_places.pop(oldest_ep, None)
 
     # ---------- ingest ----------
 
@@ -115,9 +140,20 @@ class ThreatEngine:
         etype = payload.get("type")
         if etype == "insight":
             return
+        if etype == "session_meta":
+            self._record_epoch_place(
+                ssid=payload.get("ssid"),
+                scene=payload.get("scene"),
+                ts=payload.get("ts"),
+            )
+            return
         if etype == "link_state":
             state = payload.get("state")
             if state == "associated":
+                self._record_epoch_place(
+                    ssid=payload.get("ssid"),
+                    ts=payload.get("ts"),
+                )
                 self._note_association(
                     payload.get("ssid"), payload.get("bssid"),
                     payload.get("vendor"),
@@ -135,6 +171,7 @@ class ThreatEngine:
                     self._disassoc.append(ts)
         elif etype == "roam":
             roam_ssid = payload.get("new_ssid") or payload.get("ssid")
+            self._record_epoch_place(ssid=roam_ssid, ts=payload.get("ts"))
             self._note_association(
                 roam_ssid,
                 payload.get("new_bssid"),
@@ -164,7 +201,10 @@ class ThreatEngine:
                 and prev_bssid == new_bssid
             )
             if not same_router and not same_ap:
+                if prev_ssid and self._epoch not in self._epoch_places:
+                    self._record_epoch_place(ssid=prev_ssid, ts=payload.get("ts"))
                 self._epoch += 1
+                self._record_epoch_place(ssid=new_ssid, ts=payload.get("ts"))
         elif etype == "ble_device_seen":
             self._observe_ble_sighting(payload)
 
@@ -192,6 +232,12 @@ class ThreatEngine:
             dtype in _TRACKER_TYPES and fam not in ("habitual", "returning")
         )
         if is_unfamiliar or is_untrusted_tracker:
+            tkey = payload.get("trust_key")
+            if isinstance(tkey, str) and (
+                self._is_trusted_key(tkey)
+                or (tkey.startswith("ble:") and self._is_trusted_key(tkey))
+            ):
+                return
             ident = payload.get("stable_id") or payload.get("identifier")
             if isinstance(ident, str) and ident and not ident.startswith(("ble:vg:", "ble:vn:")):
                 ble_key = ident if ident.startswith("ble:") else f"ble:{ident}"
@@ -309,6 +355,19 @@ class ThreatEngine:
                 val = payload.get(field)
                 if isinstance(val, str) and val.strip():
                     meta[field] = val.strip()
+            tkey = payload.get("trust_key")
+            if (
+                isinstance(tkey, str)
+                and tkey.startswith(("ble:", "sid:ble:"))
+                and not tkey.startswith(("ble:vg:", "ble:vn:", "ble:sid:"))
+            ):
+                meta["trust_key"] = tkey
+            elif (
+                isinstance(ident, str)
+                and ident.startswith(("ble:", "sid:ble:"))
+                and not ident.startswith(("ble:vg:", "ble:vn:", "ble:sid:"))
+            ):
+                meta["trust_key"] = ident
 
     # ---------- evaluate ----------
 
@@ -347,9 +406,16 @@ class ThreatEngine:
                 }
                 meta = self._device_meta.get(ident)
                 if meta:
-                    for field in ("name", "vendor", "device_type"):
+                    for field in ("name", "vendor", "device_type", "trust_key"):
                         if field in meta:
                             detail[field] = meta[field]
+                places = [
+                    dict(self._epoch_places[ep])
+                    for ep in sorted(epochs)
+                    if ep in self._epoch_places
+                ]
+                if places:
+                    detail["places"] = places
                 self._maybe(out, now, "follows_you", "critical", detail, ident)
                 if len(out) > before:
                     self._follows_alerted_count[ident] = len(epochs)

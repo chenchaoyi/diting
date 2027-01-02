@@ -146,6 +146,9 @@ def check_i18n_and_notify_defaults(repo_root: Path = REPO_ROOT) -> list[str]:
                             seen_keys[k_node.value] = k_node.lineno
 
         checked_modules = (
+            "src/diting/_watchdog.py",
+            "src/diting/companion/push_summary.py",
+            "src/diting/insights.py",
             "src/diting/history_log.py",
             "src/diting/cli/notify_cmd.py",
             "src/diting/cli/devices_cmd.py",
@@ -166,6 +169,80 @@ def check_i18n_and_notify_defaults(repo_root: Path = REPO_ROOT) -> list[str]:
     return errors
 
 
+def check_notification_human_copy_and_relay_fallbacks(repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+    apns_path = repo_root / "relay/src/apns.js"
+    if not apns_path.is_file():
+        errors.append(f"missing {apns_path}")
+    else:
+        apns_src = apns_path.read_text(encoding="utf-8")
+        if "New ${category} activity" in apns_src:
+            errors.append(
+                "relay/src/apns.js: raw category enum fallback `New ${category} activity` is banned; "
+                "use human-readable HUMAN_CATEGORY_FALLBACKS"
+            )
+
+    sys_path_added = False
+    src_str = str(repo_root / "src")
+    if src_str not in sys.path:
+        sys.path.insert(0, src_str)
+        sys_path_added = True
+    try:
+        from diting import _watchdog, i18n
+        from diting.companion.push_summary import push_summary
+
+        samples = (
+            {"type": "loss_burst", "target": "wan", "target_ip": "223.5.5.5", "loss_pct": 60},
+            {"type": "latency_spike", "target": "router", "target_ip": "192.168.1.1", "rtt_ms": 240},
+            {
+                "type": "lan_host_seen",
+                "ip": "192.168.1.128",
+                "mac": "de:ad:be:ef:11:22",
+                "is_randomised_mac": True,
+            },
+            {
+                "type": "insight",
+                "code": "evil_twin",
+                "severity": "critical",
+                "detail": {"ssid": "Home-5G", "new_vendor": "TP-Link Technologies Co., Ltd."},
+            },
+            {
+                "type": "insight",
+                "code": "deauth_storm",
+                "severity": "critical",
+                "detail": {"count": 7},
+            },
+        )
+        banned_tokens = (
+            "223.5.5.5",
+            "192.168.1.1",
+            "192.168.1.128",
+            "de:ad:be:ef:11:22",
+            "evil twin",
+            "deauth",
+        )
+        prev_lang = i18n.get_lang()
+        try:
+            for lang in ("en", "zh"):
+                i18n.set_lang(lang)
+                for ev in samples:
+                    nc = _watchdog.notify_content(ev)
+                    ps = push_summary(ev)
+                    rendered = " | ".join((nc["title"], nc["subtitle"], nc["body"], ps)).lower()
+                    for tok in banned_tokens:
+                        if tok in rendered:
+                            errors.append(
+                                f"notification human-copy leak ({lang}, {ev.get('type')}/{ev.get('code')}): "
+                                f"banned token {tok!r} in {rendered!r}"
+                            )
+        finally:
+            i18n.set_lang(prev_lang)
+    finally:
+        if sys_path_added and src_str in sys.path:
+            sys.path.remove(src_str)
+    return errors
+
+
 def run_all_checks(repo_root: Path = REPO_ROOT) -> list[str]:
     errors: list[str] = []
     popover_path = repo_root / "helper/Sources/diting-tianer/MenuBarPopoverView.swift"
@@ -175,6 +252,7 @@ def run_all_checks(repo_root: Path = REPO_ROOT) -> list[str]:
         errors.extend(check_menubar_swift(popover_path.read_text(encoding="utf-8")))
     errors.extend(check_python_familiarity_and_consumer_copy(repo_root))
     errors.extend(check_i18n_and_notify_defaults(repo_root))
+    errors.extend(check_notification_human_copy_and_relay_fallbacks(repo_root))
     return errors
 
 

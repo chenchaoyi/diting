@@ -713,10 +713,10 @@ def test_app_with_notify_calls_watchdog_on_event(monkeypatch):
 
     import diting._watchdog as wd
 
-    calls: list[tuple[str, str]] = []
+    calls: list[dict] = []
 
-    async def fake_notifier(*, title: str, message: str) -> None:
-        calls.append((title, message))
+    async def fake_notifier(*, title: str, message: str, **kwargs) -> None:
+        calls.append({"title": title, "message": message, **kwargs})
 
     monkeypatch.setattr(wd, "_macos_notify", fake_notifier)
 
@@ -740,10 +740,11 @@ def test_app_with_notify_calls_watchdog_on_event(monkeypatch):
     asyncio.run(go())
 
     assert len(calls) == 1
-    title, message = calls[0]
-    assert title == "diting"
-    assert "Latency spike on gw" in message
-    assert "240.5" in message
+    call = calls[0]
+    assert call["title"] in ("Home router lag", "家庭路由器延迟偏高")
+    assert ("Home router" in call["message"]) or ("家庭路由器" in call["message"])
+    assert "240.5" in call["message"]
+    assert call["user_info"]["drawer"] == "history"
 
 
 def test_app_without_notify_does_not_call_watchdog(monkeypatch):
@@ -755,7 +756,7 @@ def test_app_without_notify_does_not_call_watchdog(monkeypatch):
 
     calls: list[tuple[str, str]] = []
 
-    async def fake_notifier(*, title: str, message: str) -> None:
+    async def fake_notifier(*, title: str, message: str, **kwargs) -> None:
         calls.append((title, message))
 
     monkeypatch.setattr(wd, "_macos_notify", fake_notifier)
