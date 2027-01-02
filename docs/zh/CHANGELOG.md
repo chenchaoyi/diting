@@ -10,6 +10,23 @@
 
 ## [Unreleased]
 
+## [3.4.0] — 2027-01-02
+
+次版本发布。**端到端冷静通知控制体系（`diting notify`、`notifications.json`、`notifications.configure`、盲中继 `0007_push_prefs.sql` 零隐私推送过滤）、菜单栏单色克制化改版与「结论 → 原因 → 下一步建议」人话指引、笔记本通勤断开 Wi-Fi 的 7 天稳定性评分校准、历史记录/隐私体检/网关端口修复指引升级，以及 `scripts/check_calm_ux.py` 自动化门禁。**
+
+### 新增
+
+- **端到端通知分级控制与盲中继上游静默过滤（`diting notify`、`notifications.json`、`companion-protocol` v4 `notifications.configure`、`0007_push_prefs.sql`）。** 新增 `0o600` `~/.config/diting/notifications.json`（守护进程按 `st_mtime_ns` 热加载），提供四档提醒级别（默认 `important` 且关闭桌面弹窗与射频环境噪声、支持 `threats_only` / `all` / `off`）、`1h` / `8h` / `24h` 一键暂停、同类提醒冷却间隔（默认 15 分钟）、分类开关与免打扰时段；打通 `diting notify` CLI（第 19 个标准子命令）、`diting.app` 菜单栏内联「通知与启动设置」面板、移动端加密 `notifications.configure` 指令及 `diting-relay.ccy.dev` 单设备零隐私 `/apns` 过滤，确保关闭或暂停后即使 Mac 休眠也彻底无打扰。
+- **冷静 UX、单色胶囊预算与消费级文案自动化门禁（`scripts/check_calm_ux.py`）。** 集成至 `./scripts/check-design.sh` 第 7 阶段，静态卡控菜单栏胶囊数量预算、拦截原始枚举串与反引号命令行泄露、校验 `familiarity == "first_time"` 词汇表一致性及默认冷静通知策略。
+
+### 变更
+
+- **菜单栏单色克制化重设计与通俗处置指引（`MenuBarPopoverView.swift`、`StatusAndNotify.swift`）。** 移除彩虹胶囊标签堆砌与 `pid` / `ch:` / 全大写装饰徽章，日常平稳态保持安静单色、仅需用户介入的风险项着色；提供一句话 Wi-Fi / 外网结论与下一步建议、不中断当前守护进程的「开机自启」无损开关（`diting daemon uninstall --keep-running`）、仅在家庭场景提示陌生设备核对、隐私体检已确认自有摄像头（`known_device`）区分、路由器风险端口结构化修复指引（`findings_detail`）以及 macOS 通知折叠合并标识。
+
+### 修复
+
+- **笔记本通勤 Wi-Fi 断开假断网扣分、单次 Ping 抖动刷屏与 macOS `AppleLanguages` 语言持久化修复。** 在 7 天健康报告（`weekly_report.py`）中剔除笔记本合盖/通勤导致的正常 `wifi` `disassociated` 区间扣分；修复 `history_log.py` 中 `familiarity == "first_time"` 匹配并默认折叠单次瞬态 `latency_spike` 毛刺（支持 `diting history --verbose` 查看全量）；`i18n.py` 支持读取 macOS `AppleLanguages` 首选语言并在 `launchd` plist 中持久化 `DITING_LANG`（含 `launchctl bootstrap` 瞬态重试）；TUI `CaptureEngine` 在检测到活跃 `daemon.lock` 时自动礼让主动扫描，并收紧 `threats.py` 误报阈值。
+
 ## [3.3.0] — 2027-01-01
 
 次版本发布。**菜单栏闭环「设备核验」与「历史活动与断网日志」内联抽屉、隐私体检 UPnP 映射明细与四平面可操作修复指引、`daemon-inventory.json` 热态局域网/蓝牙融合体检、`diting devices` 与 `diting history` CLI + TUI 启动历史预热、端到端加密 `companion.hello` 手机配对身份识别，以及旧版驻留菜单栏进程跨版本自愈重启。**

@@ -11,6 +11,23 @@ behaviours between releases.
 
 ## [Unreleased]
 
+## [3.4.0] — 2027-01-02
+
+Minor release. **End-to-end calm notification controls (`diting notify`, `notifications.json`, `notifications.configure`, blind Relay `0007_push_prefs.sql` zero-PII push filtering), monochrome-first Menu Bar redesign with plain-language `Verdict → Why → Next step` guidance, commute Wi-Fi disassociation 7-day stability calibration, calm history/checkup/gateway remediation upgrades, and `scripts/check_calm_ux.py`.**
+
+### Added
+
+- **End-to-end notification posture & upstream blind-relay filtering (`diting notify`, `notifications.json`, `companion-protocol` v4 `notifications.configure`, `0007_push_prefs.sql`).** Adds persistent `~/.config/diting/notifications.json` (`st_mtime_ns` hot-reloaded by `diting daemon`) with four alert levels (`important` default with `desktop_banners: false` and `rf: false`, `threats_only`, `all`, `off`), `1h` / `8h` / `24h` snooze, repeat cooldown (`900s` default), category toggles, and Quiet Hours; exposes `diting notify` (19 canonical CLI verbs), an inline `Notifications & Startup` drawer in `diting.app` Menu Bar, sealed `notifications.configure` sync from `diting-mobile`, and zero-PII per-device `/apns` push gating on `diting-relay.ccy.dev` so **"Off means Off"** even while a paired Mac is asleep.
+- **Automated calm-UX, monochrome budget, & consumer-copy gate (`scripts/check_calm_ux.py`).** Wired as Stage 7 of `./scripts/check-design.sh` to enforce Menu Bar pill/capsule restraint, ban raw wire codes or backtick CLI leaks in consumer surfaces, verify `familiarity == "first_time"` enum lockstep, and guard calm default notification settings.
+
+### Changed
+
+- **Monochrome-first Menu Bar overhaul & plain-language guidance (`MenuBarPopoverView.swift`, `StatusAndNotify.swift`).** Replaces rainbow capsule clutter (`pid`, `ch:`, ALL-CAPS badge chrome) with a quiet monochrome hierarchy where semantic color appears only on items needing user action; adds 1-sentence Wi-Fi/internet verdict + To-Do copy, non-destructive `Launch at login` toggling (`diting daemon uninstall --keep-running`), home-only unfamiliar device callouts, trusted household camera (`known_device`) checkup distinction, structured `gateway_audit.findings_detail` port remediation, and macOS notification collapse/thread identifiers.
+
+### Fixed
+
+- **Commute Wi-Fi disassociation false outages, single-ping timeline noise, & macOS `AppleLanguages` persistence.** Excludes expected laptop sleep/commute `wifi` `disassociated` spans from 7-day stability outage penalties (`weekly_report.py`), fixes `history_log.py` `familiarity == "first_time"` matching and suppresses default single-ping `latency_spike` flood (`diting history --verbose` opt-in), detects macOS `AppleLanguages` primary locale in `i18n.py` while persisting `DITING_LANG` into `launchd` plists with `launchctl bootstrap` transient retry, yields active `CaptureEngine` probes to a live `daemon.lock`, and tightens `threats.py` false-positive thresholds.
+
 ## [3.3.0] — 2027-01-01
 
 Minor release. **Closed-loop Menu Bar `Device Review` & `Activity & Outage Log` drawers, actionable `Security Checkup` UPnP rule breakdown & remediation playbooks, warm `daemon-inventory.json` LAN/BLE checkup fusion, `diting devices` & `diting history` CLIs + TUI startup history pre-seeding, encrypted `companion.hello` mobile peer identity, and stale Menu Bar version-skew self-healing.**
