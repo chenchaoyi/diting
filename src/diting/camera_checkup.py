@@ -336,6 +336,7 @@ class CameraFinding:
     open_ports: tuple[int, ...] = ()
     onvif: OnvifCamera | None = None
     reasons: tuple[str, ...] = ()
+    known_device: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1649,7 +1650,27 @@ async def run_room_checkup(
             )
         )
 
-    lan_findings.sort(key=lambda f: (_rank_confidence(f.confidence), f.ip))
+    lan_findings.sort(key=lambda f: (1 if f.known_device else 0, _rank_confidence(f.confidence), f.ip))
+    try:
+        from dataclasses import replace as _dc_replace
+        from .familiarity import FamiliarityStore, default_store_path
+
+        fam_path = default_store_path()
+        if fam_path.is_file() and lan_findings:
+            fam_store = FamiliarityStore(fam_path)
+            enriched_lan: list[CameraFinding] = []
+            for f in lan_findings:
+                is_known = bool(
+                    f.mac
+                    and fam_store.trust_state_for(f"lan:{f.mac.strip().lower()}") == "confirmed"
+                )
+                enriched_lan.append(_dc_replace(f, known_device=is_known) if is_known else f)
+            lan_findings = sorted(
+                enriched_lan,
+                key=lambda f: (1 if f.known_device else 0, _rank_confidence(f.confidence), f.ip),
+            )
+    except Exception:  # noqa: BLE001
+        pass
 
     wifi_findings: list[WifiCameraFinding] = []
     if include_wifi:
@@ -1721,7 +1742,8 @@ async def run_room_checkup(
         and (not run_gateway or not gw_ok)
         and len(errors) > 0
     )
-    if lan_findings or wifi_findings or ble_findings or gw_has_findings:
+    unreviewed_lan_findings = [f for f in lan_findings if not f.known_device]
+    if unreviewed_lan_findings or wifi_findings or ble_findings or gw_has_findings:
         verdict = "findings"
     elif all_failed:
         verdict = "unavailable"
@@ -1791,9 +1813,11 @@ def report_to_dict(report: CheckupReport) -> dict[str, Any]:
                     else None
                 ),
                 "reasons": list(f.reasons),
+                "known_device": bool(f.known_device),
             }
             for f in report.lan_findings
         ],
+        "known_cameras_count": sum(1 for f in report.lan_findings if f.known_device),
         "wifi_findings": [
             {
                 "ssid": f.ssid,

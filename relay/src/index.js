@@ -61,6 +61,75 @@ function isNoSuchTableError(err) {
   return String(err?.message || err).toLowerCase().includes("no such table");
 }
 
+function isMissingColumnError(err) {
+  return String(err?.message || err).toLowerCase().includes("no such column");
+}
+
+function sanitizePushPrefs(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  if (typeof raw.enabled === "boolean") out.enabled = raw.enabled;
+  if (typeof raw.critical_only === "boolean") out.critical_only = raw.critical_only;
+  if (typeof raw.allow_critical === "boolean") out.allow_critical = raw.allow_critical;
+  if (Array.isArray(raw.categories)) {
+    out.categories = raw.categories.filter((c) => typeof c === "string" && CATEGORIES.has(c));
+  }
+  if (Number.isInteger(raw.cooldown_s) && raw.cooldown_s >= 0 && raw.cooldown_s <= 86400) {
+    out.cooldown_s = raw.cooldown_s;
+  }
+  if (raw.paused_until === null) {
+    out.paused_until = null;
+  } else if (Number.isInteger(raw.paused_until) && raw.paused_until > 0) {
+    out.paused_until = raw.paused_until;
+  }
+  if (
+    Number.isInteger(raw.quiet_start_min) &&
+    raw.quiet_start_min >= 0 &&
+    raw.quiet_start_min <= 1439 &&
+    Number.isInteger(raw.quiet_end_min) &&
+    raw.quiet_end_min >= 0 &&
+    raw.quiet_end_min <= 1439 &&
+    raw.quiet_start_min !== raw.quiet_end_min
+  ) {
+    out.quiet_start_min = raw.quiet_start_min;
+    out.quiet_end_min = raw.quiet_end_min;
+    out.tz_offset_min =
+      Number.isInteger(raw.tz_offset_min) && raw.tz_offset_min >= -840 && raw.tz_offset_min <= 840
+        ? raw.tz_offset_min
+        : 0;
+  }
+  return out;
+}
+
+function shouldDeliverDevicePush(dev, { category, critical, now }) {
+  const prefs = dev.prefs || {};
+  if (prefs.enabled === false) return false;
+  if (Number.isInteger(prefs.paused_until) && prefs.paused_until > now) return false;
+  if (critical) {
+    return prefs.allow_critical !== false;
+  }
+  if (prefs.critical_only === true) return false;
+  if (Array.isArray(prefs.categories)) {
+    const effCat = category || "insight";
+    if (!prefs.categories.includes(effCat)) return false;
+  }
+  if (
+    Number.isInteger(prefs.quiet_start_min) &&
+    Number.isInteger(prefs.quiet_end_min)
+  ) {
+    const tzOff = Number.isInteger(prefs.tz_offset_min) ? prefs.tz_offset_min : 0;
+    const localMin = (((Math.floor(now / 60) + tzOff) % 1440) + 1440) % 1440;
+    const st = prefs.quiet_start_min;
+    const en = prefs.quiet_end_min;
+    const inQuiet = st < en ? localMin >= st && localMin < en : localMin >= st || localMin < en;
+    if (inQuiet) return false;
+  }
+  const cd = Number.isInteger(prefs.cooldown_s) ? prefs.cooldown_s : 0;
+  const lastAt = Number.isInteger(dev.lastPushAt) ? dev.lastPushAt : 0;
+  if (cd > 0 && lastAt > 0 && now - lastAt < cd) return false;
+  return true;
+}
+
 async function readJsonWithLimit(request, maxBytes) {
   const clHeader = request.headers.get("content-length");
   if (clHeader !== null) {
@@ -230,18 +299,42 @@ function getChannelHub(env, channelId) {
 async function listPushDevices(env, channelId, legacyRow) {
   try {
     const { results } = await env.DB.prepare(
-      "SELECT token, sandbox FROM push_devices WHERE channel=? ORDER BY updated DESC LIMIT ?",
+      "SELECT token, sandbox, prefs_json, last_push_at FROM push_devices WHERE channel=? ORDER BY updated DESC LIMIT ?",
     )
       .bind(channelId, MAX_PUSH_DEVICES_PER_CHANNEL)
       .all();
     if (results && results.length > 0) {
-      return results.map((r) => ({ token: r.token, sandbox: !!r.sandbox }));
+      return results.map((r) => {
+        let prefs = {};
+        if (typeof r.prefs_json === "string" && r.prefs_json) {
+          try {
+            prefs = sanitizePushPrefs(JSON.parse(r.prefs_json));
+          } catch {}
+        }
+        return {
+          token: r.token,
+          sandbox: !!r.sandbox,
+          prefs,
+          lastPushAt: Number(r.last_push_at) || 0,
+        };
+      });
     }
   } catch (e) {
-    if (!isNoSuchTableError(e)) throw e;
+    if (isMissingColumnError(e)) {
+      const { results } = await env.DB.prepare(
+        "SELECT token, sandbox FROM push_devices WHERE channel=? ORDER BY updated DESC LIMIT ?",
+      )
+        .bind(channelId, MAX_PUSH_DEVICES_PER_CHANNEL)
+        .all();
+      if (results && results.length > 0) {
+        return results.map((r) => ({ token: r.token, sandbox: !!r.sandbox, prefs: {}, lastPushAt: 0 }));
+      }
+    } else if (!isNoSuchTableError(e)) {
+      throw e;
+    }
   }
   if (legacyRow && legacyRow.apns_token) {
-    return [{ token: legacyRow.apns_token, sandbox: !!legacyRow.apns_sandbox }];
+    return [{ token: legacyRow.apns_token, sandbox: !!legacyRow.apns_sandbox, prefs: {}, lastPushAt: 0 }];
   }
   return [];
 }
@@ -297,25 +390,38 @@ async function handleStore(env, ctx, channelId, request) {
     const hint = (push && push.category) || request.headers.get("x-diting-category");
     const category = CATEGORIES.has(hint) ? hint : undefined;
     const detail = push && typeof push.body === "string" ? push.body : undefined;
-    const devices = silent ? [] : await listPushDevices(env, channelId, row);
+    const isCritical = Boolean(push && push.critical);
+    const allDevices = silent ? [] : await listPushDevices(env, channelId, row);
+    const devices = allDevices.filter((dev) =>
+      shouldDeliverDevicePush(dev, { category, critical: isCritical, now }),
+    );
     if (devices.length > 0) {
       const payload = buildPushPayload(channelId, category, detail, {
         seq: envelope.seq,
-        critical: Boolean(push && push.critical),
+        critical: isCritical,
       });
-      // Collapse non-insight bursts per category so the lock screen doesn't
-      // stack repeated notifications; keep insights distinct so critical
-      // security alerts never overwrite each other.
-      const collapseId =
-        category === "insight"
-          ? undefined
-          : `diting-${category || "activity"}`;
+      // Scope collapse IDs by channel prefix so multi-Mac notifications never
+      // overwrite each other, and collapse non-critical insights while keeping
+      // critical security alerts distinct on the lock screen.
+      const chanPrefix = channelId.slice(0, 12);
+      const collapseId = isCritical
+        ? undefined
+        : `diting-${chanPrefix}-${category || "activity"}`;
       ctx.waitUntil(
         Promise.allSettled(
           devices.map((dev) =>
-            sendPush(env, dev.token, dev.sandbox, payload, { collapseId }).then((res) => {
+            sendPush(env, dev.token, dev.sandbox, payload, { collapseId }).then(async (res) => {
               if (res && res.stale) {
                 return pruneStalePushToken(env, channelId, dev.token);
+              }
+              if (!isCritical) {
+                try {
+                  await env.DB.prepare(
+                    "UPDATE push_devices SET last_push_at=? WHERE channel=? AND token=?",
+                  )
+                    .bind(now, channelId, dev.token)
+                    .run();
+                } catch {}
               }
             }),
           ),
@@ -404,16 +510,24 @@ async function handleRegisterApns(env, channelId, request) {
   await authorizeOrBind(env, channelId, request);
   const token = body.token.toLowerCase();
   const sandbox = body.sandbox ? 1 : 0;
+  const hasPrefs = body.prefs !== undefined;
+  const prefsJson = JSON.stringify(sanitizePushPrefs(body.prefs));
   const now = nowSec();
   try {
+    const upsertStmt = hasPrefs
+      ? env.DB.prepare(
+          "INSERT INTO push_devices (channel, token, sandbox, updated, prefs_json) VALUES (?, ?, ?, ?, ?) " +
+            "ON CONFLICT(channel, token) DO UPDATE SET sandbox=excluded.sandbox, updated=excluded.updated, prefs_json=excluded.prefs_json",
+        ).bind(channelId, token, sandbox, now, prefsJson)
+      : env.DB.prepare(
+          "INSERT INTO push_devices (channel, token, sandbox, updated) VALUES (?, ?, ?, ?) " +
+            "ON CONFLICT(channel, token) DO UPDATE SET sandbox=excluded.sandbox, updated=excluded.updated",
+        ).bind(channelId, token, sandbox, now);
     await env.DB.batch([
       env.DB.prepare(
         "UPDATE channels SET apns_token=?, apns_sandbox=? WHERE channel=?",
       ).bind(token, sandbox, channelId),
-      env.DB.prepare(
-        "INSERT INTO push_devices (channel, token, sandbox, updated) VALUES (?, ?, ?, ?) " +
-          "ON CONFLICT(channel, token) DO UPDATE SET sandbox=excluded.sandbox, updated=excluded.updated",
-      ).bind(channelId, token, sandbox, now),
+      upsertStmt,
       env.DB.prepare(
         "DELETE FROM push_devices WHERE channel=? AND token NOT IN (" +
           "SELECT token FROM push_devices WHERE channel=? ORDER BY updated DESC, token DESC LIMIT ?" +
@@ -421,12 +535,25 @@ async function handleRegisterApns(env, channelId, request) {
       ).bind(channelId, channelId, MAX_PUSH_DEVICES_PER_CHANNEL),
     ]);
   } catch (e) {
-    if (!isNoSuchTableError(e)) throw e;
-    await env.DB.prepare(
-      "UPDATE channels SET apns_token=?, apns_sandbox=? WHERE channel=?",
-    )
-      .bind(token, sandbox, channelId)
-      .run();
+    if (isMissingColumnError(e)) {
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE channels SET apns_token=?, apns_sandbox=? WHERE channel=?",
+        ).bind(token, sandbox, channelId),
+        env.DB.prepare(
+          "INSERT INTO push_devices (channel, token, sandbox, updated) VALUES (?, ?, ?, ?) " +
+            "ON CONFLICT(channel, token) DO UPDATE SET sandbox=excluded.sandbox, updated=excluded.updated",
+        ).bind(channelId, token, sandbox, now),
+      ]);
+    } else if (!isNoSuchTableError(e)) {
+      throw e;
+    } else {
+      await env.DB.prepare(
+        "UPDATE channels SET apns_token=?, apns_sandbox=? WHERE channel=?",
+      )
+        .bind(token, sandbox, channelId)
+        .run();
+    }
   }
   return json({ ok: true });
 }

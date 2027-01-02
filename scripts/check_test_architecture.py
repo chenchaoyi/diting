@@ -92,6 +92,8 @@ def classify_python_suite(name: str) -> tuple[str, tuple[str, ...]]:
             "v3_audit_convergence",
             "v31_menubar_signing_weekly",
             "menubar_camera_and_daemon_sync",
+            "menubar_actionability_peer_id_and_history",
+            "calm_ux_and_notification_controls",
             "companion_ws",
             "companion_sender",
             "tui_quit_reliability",

@@ -13,6 +13,7 @@ import mig0003 from "../migrations/0003_command_media.sql?raw";
 import mig0004 from "../migrations/0004_push_devices.sql?raw";
 import mig0005 from "../migrations/0005_revoked_channels.sql?raw";
 import mig0006 from "../migrations/0006_prune_indexes.sql?raw";
+import mig0007 from "../migrations/0007_push_prefs.sql?raw";
 
 const CH = "chan-1";
 const TOKEN = "test-bearer-token";
@@ -47,6 +48,7 @@ const MIGRATION_STATEMENTS = [
   mig0004,
   mig0005,
   mig0006,
+  mig0007,
 ].flatMap(splitSqlStatements);
 
 beforeEach(async () => {
@@ -670,7 +672,7 @@ describe("multi-device APNs, NSE mutable-content & silent header", () => {
     }
   });
 
-  it("sets apns-collapse-id on non-insight pushes and omits it on insight pushes", async () => {
+  it("sets channel-scoped apns-collapse-id on non-critical pushes and omits it on critical threats", async () => {
     const pushEnv = await makePushEnv();
     await call("POST", `/v1/channel/${CH}/apns`, {
       body: { token: VALID_APNS_TOKEN, sandbox: true },
@@ -699,16 +701,126 @@ describe("multi-device APNs, NSE mutable-content & silent header", () => {
         new Request(`https://relay.test/v1/channel/${CH}`, {
           method: "POST",
           headers: { ...AUTH, "x-diting-category": "insight" },
-          body: JSON.stringify({ ...envelope(2), v: 2 }),
+          body: JSON.stringify({ ...envelope(2), v: 2, push: { category: "insight", critical: false } }),
         }),
         pushEnv,
         ctx2,
       );
       await waitOnExecutionContext(ctx2);
 
-      expect(calls).toHaveLength(2);
-      expect(calls[0]["apns-collapse-id"]).toBe("diting-link");
-      expect(calls[1]["apns-collapse-id"]).toBeUndefined();
+      const ctx3 = createExecutionContext();
+      await worker.fetch(
+        new Request(`https://relay.test/v1/channel/${CH}`, {
+          method: "POST",
+          headers: { ...AUTH, "x-diting-category": "insight" },
+          body: JSON.stringify({ ...envelope(3), v: 2, push: { category: "insight", critical: true } }),
+        }),
+        pushEnv,
+        ctx3,
+      );
+      await waitOnExecutionContext(ctx3);
+
+      expect(calls).toHaveLength(3);
+      expect(calls[0]["apns-collapse-id"]).toBe(`diting-${CH}-link`);
+      expect(calls[1]["apns-collapse-id"]).toBe(`diting-${CH}-insight`);
+      expect(calls[2]["apns-collapse-id"]).toBeUndefined();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("enforces zero-PII per-device APNs push prefs (categories, critical_only, cooldown, pause)", async () => {
+    const pushEnv = await makePushEnv();
+    await call("POST", `/v1/channel/${CH}/apns`, {
+      body: {
+        token: VALID_APNS_TOKEN,
+        sandbox: true,
+        prefs: {
+          enabled: true,
+          categories: ["lan"],
+          cooldown_s: 900,
+        },
+      },
+      headers: AUTH,
+    });
+    const delivered = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      delivered.push(JSON.parse(init.body));
+      return new Response(null, { status: 200 });
+    });
+    try {
+      // 1. Disallowed category (`env` / RF) -> stored in D1, 0 APNs pushes
+      const ctx1 = createExecutionContext();
+      await worker.fetch(
+        new Request(`https://relay.test/v1/channel/${CH}`, {
+          method: "POST",
+          headers: { ...AUTH, "x-diting-category": "env" },
+          body: JSON.stringify(envelope(1)),
+        }),
+        pushEnv,
+        ctx1,
+      );
+      await waitOnExecutionContext(ctx1);
+      expect(delivered).toHaveLength(0);
+
+      // 2. Allowed category (`lan`) -> 1st push delivered, 2nd within 900s cooldown suppressed
+      for (const seq of [2, 3]) {
+        const ctx = createExecutionContext();
+        await worker.fetch(
+          new Request(`https://relay.test/v1/channel/${CH}`, {
+            method: "POST",
+            headers: { ...AUTH, "x-diting-category": "lan" },
+            body: JSON.stringify(envelope(seq)),
+          }),
+          pushEnv,
+          ctx,
+        );
+        await waitOnExecutionContext(ctx);
+      }
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0].seq).toBe(2);
+
+      // 3. Critical security threat bypasses category filter & cooldown
+      const ctx4 = createExecutionContext();
+      await worker.fetch(
+        new Request(`https://relay.test/v1/channel/${CH}`, {
+          method: "POST",
+          headers: { ...AUTH, "x-diting-category": "insight" },
+          body: JSON.stringify({ ...envelope(4), v: 2, push: { category: "insight", critical: true } }),
+        }),
+        pushEnv,
+        ctx4,
+      );
+      await waitOnExecutionContext(ctx4);
+      expect(delivered).toHaveLength(2);
+      expect(delivered[1].seq).toBe(4);
+
+      // 4. Pausing / disabling suppresses even critical pushes while storing envelopes
+      await call("POST", `/v1/channel/${CH}/apns`, {
+        body: {
+          token: VALID_APNS_TOKEN,
+          sandbox: true,
+          prefs: { enabled: false },
+        },
+        headers: AUTH,
+      });
+      const ctx5 = createExecutionContext();
+      await worker.fetch(
+        new Request(`https://relay.test/v1/channel/${CH}`, {
+          method: "POST",
+          headers: { ...AUTH, "x-diting-category": "insight" },
+          body: JSON.stringify({ ...envelope(5), v: 2, push: { category: "insight", critical: true } }),
+        }),
+        pushEnv,
+        ctx5,
+      );
+      await waitOnExecutionContext(ctx5);
+      expect(delivered).toHaveLength(2);
+
+      const stored = await env.DB.prepare("SELECT COUNT(*) AS n FROM envelopes WHERE channel=?")
+        .bind(CH)
+        .first();
+      expect(stored.n).toBe(5);
     } finally {
       fetchSpy.mockRestore();
     }

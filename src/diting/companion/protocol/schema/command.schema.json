@@ -24,7 +24,8 @@
         "familiarity.trust",
         "lan.port_scan",
         "lan.refresh",
-        "lan.wol"
+        "lan.wol",
+        "notifications.configure"
       ]
     },
     "cmd_id": {

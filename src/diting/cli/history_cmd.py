@@ -28,6 +28,8 @@ def _run_history(args: list[str]) -> None:
     rest = [a for a in rest if a != "--markdown"]
     raw_mode = "--raw" in rest
     rest = [a for a in rest if a != "--raw"]
+    verbose_mode = "--verbose" in rest
+    rest = [a for a in rest if a != "--verbose"]
 
     since_present, since_raw = _registry._pop_arg_value(rest, "--since")
     since_s = 86400.0 * 7.0
@@ -114,6 +116,7 @@ def _run_history(args: list[str]) -> None:
         search=search_raw,
         limit=limit,
         include_raw_outages=raw_mode,
+        include_spikes=verbose_mode or raw_mode,
     )
     if json_mode:
         print(json.dumps(result, ensure_ascii=False))

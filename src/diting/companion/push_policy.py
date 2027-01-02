@@ -42,11 +42,12 @@ SILENT_SYNC_TYPES: frozenset[str] = frozenset({
     "lan_host_dhcp_rotation",
     "roam",
     "network_change",
+    "link_state",
 })
 
 # Seconds after a `network_change` during which newly discovered LAN hosts are
 # downgraded to silent sync so joining a busy Wi-Fi does not flood lock screens.
-DEFAULT_NETWORK_WARMUP_S = 30.0
+DEFAULT_NETWORK_WARMUP_S = 60.0
 
 _TRACKER_DEVICE_TYPES: frozenset[str] = frozenset({
     "airtag",
@@ -97,6 +98,8 @@ class PushPolicy:
         min_salience: str | None = None,
         familiarity: "FamiliarityStore | None" = None,
         warmup_s: float = DEFAULT_NETWORK_WARMUP_S,
+        prefs: Any = None,
+        scene_provider: Any = None,
     ) -> None:
         self._config = config or WatchdogConfig()
         self._push_types = push_types
@@ -105,9 +108,9 @@ class PushPolicy:
         self._warmup_s = max(0.0, float(warmup_s))
         self._network_warmup_until: float = float("-inf")
         self._clock = SilenceClock(self._config.silence_window_s)
-        # Minimum salience tier to forward. Default `low` → only `noise`-tier
-        # events (habitual arrivals, departures) are dropped. `DITING_PUSH_MIN_SALIENCE`
-        # lets a user demand `notable`+ for a quieter phone.
+        self._audible_clock = SilenceClock(900)
+        self._prefs = prefs
+        self._scene_provider = scene_provider
         self._min_salience = (
             min_salience
             or os.environ.get("DITING_PUSH_MIN_SALIENCE")
@@ -117,6 +120,9 @@ class PushPolicy:
     def set_familiarity(self, store: "FamiliarityStore | None") -> None:
         self._familiarity = store
 
+    def set_prefs(self, prefs: Any) -> None:
+        self._prefs = prefs
+
     def is_silent(self, payload: dict[str, Any], now: float) -> bool:
         """True when a forwarded payload should sync silently (`X-Diting-Silent: 1`)
         rather than ringing an audible lock-screen APNs notification."""
@@ -125,11 +131,59 @@ class PushPolicy:
             return True
         if payload.get("at_launch"):
             return True
+        if etype == "insight":
+            code = str(payload.get("code") or "")
+            sev = str(payload.get("severity") or "info").lower()
+            if code in ("camera_session", "band_steering") or sev in ("info", "note"):
+                return True
+        if etype in ("latency_spike", "rf_stir") and self._prefs is None:
+            # Calm-by-default: single-ping spikes and passive desk RF motion
+            # sync to the timeline without ringing APNs unless opted into `all`.
+            return True
         if etype == "lan_host_seen":
             if payload.get("salience") == LOW:
                 return True
             if now < self._network_warmup_until:
                 return True
+            cur_scene = (
+                str(self._scene_provider() or "home")
+                if callable(self._scene_provider)
+                else str(payload.get("scene") or "home")
+            )
+            if cur_scene != "home":
+                return True
+        if self._prefs is not None:
+            cur_scene = (
+                str(self._scene_provider() or "home")
+                if callable(self._scene_provider)
+                else str(payload.get("scene") or "home")
+            )
+            allows_fn = getattr(self._prefs, "allows_alert", None)
+            if callable(allows_fn):
+                allowed, coalesce_key = allows_fn(
+                    payload,
+                    surface="mobile",
+                    scene=cur_scene,
+                )
+                if not allowed:
+                    return True
+                is_crit = (
+                    etype == "insight"
+                    and str(payload.get("severity") or "").lower() == "critical"
+                )
+                if not is_crit:
+                    snap_fn = getattr(self._prefs, "snapshot", None)
+                    if callable(snap_fn):
+                        try:
+                            self._audible_clock._window_s = max(
+                                60, int(snap_fn().get("cooldown_s") or 900)
+                            )
+                        except Exception:
+                            pass
+                    if not self._audible_clock.should_fire(
+                        str(etype), coalesce_key or _target(payload), now
+                    ):
+                        return True
         return False
 
     def should_push(self, payload: dict[str, Any], now: float) -> bool:

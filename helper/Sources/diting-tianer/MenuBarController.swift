@@ -107,6 +107,29 @@ func ditingCompanionPeersURL(for companionURL: URL) -> URL {
     return dir.appendingPathComponent("\(base).peers.json")
 }
 
+func ditingNotificationPrefsURL() -> URL {
+    let env = ProcessInfo.processInfo.environment
+    if let explicit = env["DITING_NOTIFY_PREFS"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !explicit.isEmpty {
+        return URL(fileURLWithPath: (explicit as NSString).expandingTildeInPath)
+    }
+    if let cfgDir = env["DITING_CONFIG_DIR"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !cfgDir.isEmpty {
+        return URL(fileURLWithPath: (cfgDir as NSString).expandingTildeInPath, isDirectory: true)
+            .appendingPathComponent("notifications.json")
+    }
+    if let xdg = env["XDG_CONFIG_HOME"]?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !xdg.isEmpty {
+        return URL(fileURLWithPath: (xdg as NSString).expandingTildeInPath, isDirectory: true)
+            .appendingPathComponent("diting/notifications.json")
+    }
+    return FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".config/diting/notifications.json")
+}
+
 func readDaemonInventoryHostLabels(stateDir: URL = ditingStateDirURL()) -> [String: String] {
     let invURL = stateDir.appendingPathComponent("daemon-inventory.json")
     guard let data = try? Data(contentsOf: invURL),
@@ -521,6 +544,15 @@ func readLiveMenuSnapshot(
             snap.recentOutages = ro
         }
         snap.weekly = WeeklySummarySnapshot.parse(statusObj["weekly_summary"] as? [String: Any])
+        if let rawNP = statusObj["notification_prefs"] as? [String: Any] {
+            snap.notificationPrefs = NotificationPrefsSnapshot.parse(rawNP, nowEpoch: nowEpoch)
+        }
+    }
+
+    let prefsURL = ditingNotificationPrefsURL()
+    if let pData = try? Data(contentsOf: prefsURL),
+       let pObj = (try? JSONSerialization.jsonObject(with: pData)) as? [String: Any] {
+        snap.notificationPrefs = NotificationPrefsSnapshot.parse(pObj, nowEpoch: nowEpoch)
     }
 
     let liveRadio = radioProvider()
@@ -711,6 +743,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
     private var activeHistoryGeneration: Int = 0
     private var isReportCopyBusy = false
     private var isHistoryCopyBusy = false
+    private var isNotifyBusy = false
     private var refreshTimer: Timer?
     private var fileWatchers: [DirectoryFileWatcher] = []
     private var systemSleeping = false
@@ -1111,6 +1144,11 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         viewModel.onToggleDaemon = { [weak self] in self?.handleToggleDaemon() }
         viewModel.onRestartDaemon = { [weak self] in self?.handleRestartDaemon() }
         viewModel.onToggleLoginItem = { [weak self] in self?.handleToggleLoginAgent() }
+        viewModel.onSetNotificationMode = { [weak self] mode in self?.handleSetNotificationMode(mode) }
+        viewModel.onSnoozeNotifications = { [weak self] dur in self?.handleSnoozeNotifications(dur) }
+        viewModel.onResumeNotifications = { [weak self] in self?.handleResumeNotifications() }
+        viewModel.onToggleDesktopBanners = { [weak self] in self?.handleToggleDesktopBanners() }
+        viewModel.onToggleMobilePush = { [weak self] in self?.handleToggleMobilePush() }
         viewModel.onMintOrRotatePairing = { [weak self] in self?.mintOrRotatePairing() }
         viewModel.onUnpair = { [weak self] in self?.unpairCompanion() }
         viewModel.onToggleCamera = { [weak self] in self?.handleToggleCamera() }
@@ -1274,6 +1312,7 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         activeCheckupGeneration += 1
         let gen = activeCheckupGeneration
         viewModel.pairingExpanded = false
+        viewModel.notificationsExpanded = false
         viewModel.devicesExpanded = false
         viewModel.historyExpanded = false
         viewModel.checkupExpanded = true
@@ -1642,15 +1681,18 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
         guard !viewModel.daemonBusy else { return }
         viewModel.daemonBusy = true
         viewModel.inlineNotice = nil
-        let action = viewModel.snapshot.plistInstalled ? "uninstall" : "install"
-        runDitingCapture(["daemon", action, "--json"]) { [weak self] code, _, err in
+        let isUninstalling = viewModel.snapshot.plistInstalled
+        let args = isUninstalling
+            ? ["daemon", "uninstall", "--keep-running", "--json"]
+            : ["daemon", "install", "--json"]
+        runDitingCapture(args) { [weak self] code, _, err in
             guard let self else { return }
             self.viewModel.daemonBusy = false
             if code != 0 {
                 self.viewModel.inlineIsError = true
                 let fb = self.viewModel.zh
-                    ? (action == "install" ? "开启开机自启失败" : "关闭开机自启失败")
-                    : "daemon \(action) failed"
+                    ? (!isUninstalling ? "开启开机自启失败" : "关闭开机自启失败")
+                    : "daemon \(isUninstalling ? "uninstall" : "install") failed"
                 self.viewModel.inlineNotice = self.parseCLIError(err, fallback: fb)
             }
             self.refreshState()
@@ -1658,6 +1700,69 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
                 self?.refreshState()
             }
         }
+    }
+
+    private func runNotifyMutation(_ subargs: [String], fallbackErrorEN: String, fallbackErrorZH: String) {
+        guard !isNotifyBusy else { return }
+        isNotifyBusy = true
+        viewModel.notifyBusy = true
+        viewModel.inlineNotice = nil
+        runDitingCapture(["notify"] + subargs + ["--json"], timeout: 10.0) { [weak self] code, _, err in
+            guard let self else { return }
+            self.isNotifyBusy = false
+            self.viewModel.notifyBusy = false
+            if code != 0 {
+                self.viewModel.inlineIsError = true
+                self.viewModel.inlineNotice = self.parseCLIError(
+                    err,
+                    fallback: self.viewModel.zh ? fallbackErrorZH : fallbackErrorEN
+                )
+            }
+            self.refreshState()
+        }
+    }
+
+    func handleSetNotificationMode(_ mode: String) {
+        guard ["off", "threats_only", "important", "all"].contains(mode) else { return }
+        runNotifyMutation(
+            ["mode", mode],
+            fallbackErrorEN: "failed to update notification mode",
+            fallbackErrorZH: "更新通知等级失败"
+        )
+    }
+
+    func handleSnoozeNotifications(_ duration: String) {
+        runNotifyMutation(
+            ["snooze", duration],
+            fallbackErrorEN: "failed to pause notifications",
+            fallbackErrorZH: "暂停通知失败"
+        )
+    }
+
+    func handleResumeNotifications() {
+        runNotifyMutation(
+            ["resume"],
+            fallbackErrorEN: "failed to resume notifications",
+            fallbackErrorZH: "恢复通知失败"
+        )
+    }
+
+    func handleToggleDesktopBanners() {
+        let next = viewModel.snapshot.notificationPrefs.desktopBanners ? "off" : "on"
+        runNotifyMutation(
+            ["desktop", next],
+            fallbackErrorEN: "failed to toggle Mac banners",
+            fallbackErrorZH: "切换 Mac 弹窗失败"
+        )
+    }
+
+    func handleToggleMobilePush() {
+        let next = viewModel.snapshot.notificationPrefs.mobilePush ? "off" : "on"
+        runNotifyMutation(
+            ["mobile", next],
+            fallbackErrorEN: "failed to toggle phone push",
+            fallbackErrorZH: "切换手机推送失败"
+        )
     }
 
     @objc func handleToggleCamera() {

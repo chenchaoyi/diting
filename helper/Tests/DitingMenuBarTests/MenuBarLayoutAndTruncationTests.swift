@@ -155,14 +155,22 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
             return
         }
         let joined = rendered.ocrLines.joined(separator: " | ")
-        let normalizedJoined = joined
-            .replacingOccurrences(of: "：", with: ":")
-            .replacingOccurrences(of: ": ", with: ":")
-        let normalizedNeedle = needle
-            .replacingOccurrences(of: "：", with: ":")
-            .replacingOccurrences(of: ": ", with: ":")
+        func normalizeOCR(_ s: String) -> String {
+            s.replacingOccurrences(of: "：", with: ":")
+                .replacingOccurrences(of: ": ", with: ":")
+                .replacingOccurrences(of: "末", with: "未")
+                .replacingOccurrences(of: "丟", with: "丢")
+                .replacingOccurrences(of: "・", with: "·")
+                .replacingOccurrences(of: "•", with: "·")
+        }
+        let normalizedJoined = normalizeOCR(joined)
+        let normalizedNeedle = normalizeOCR(needle)
+        let spacelessJoined = normalizedJoined.replacingOccurrences(of: " ", with: "")
+        let spacelessNeedle = normalizedNeedle.replacingOccurrences(of: " ", with: "")
+        let matched = normalizedJoined.localizedCaseInsensitiveContains(normalizedNeedle)
+            || (!spacelessNeedle.isEmpty && spacelessJoined.localizedCaseInsensitiveContains(spacelessNeedle))
         XCTAssertTrue(
-            normalizedJoined.localizedCaseInsensitiveContains(normalizedNeedle),
+            matched,
             "Expected visible rendered text '\(needle)' in [\(scenario)]; OCR read: \(joined)"
         )
     }
@@ -307,27 +315,27 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
                 assertWidthAndNoVisualTruncation(r, scenario: name)
                 assertVisibleOCR(r, "Meituan", scenario: name)
                 assertVisibleOCR(r, zh ? "启动守护进程" : "Start Daemon", scenario: name)
-                assertVisibleOCR(r, zh ? "开机自启: 关" : "Auto-start: Off", scenario: name)
+                assertVisibleOCR(r, zh ? "开机自启: 关" : "Launch at login: Off", scenario: name)
                 assertVisibleOCR(r, zh ? "隐私体检" : "Checkup", scenario: name)
                 assertVisibleOCR(r, zh ? "终端面板" : "TUI", scenario: name)
             }
 
-            // 2. Daemon stopped + Wi-Fi disconnected + Auto-start On
+            // 2. Daemon stopped + Wi-Fi disconnected + Launch at login On
             do {
                 let vm = MenuBarViewModel()
                 var s = MenuSnapshot()
                 s.daemonRunning = false
                 s.plistInstalled = true
-                s.version = "3.1.0"
+                s.version = "3.4.0"
                 s.linkState = "disassociated"
                 vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
                 let name = "\(langTag)-02-stopped-disconnected"
                 let r = try renderPopover(vm, artifactName: name)
                 assertWidthAndNoVisualTruncation(r, scenario: name)
-                assertVisibleOCR(r, zh ? "开机自启: 开" : "Auto-start: On", scenario: name)
+                assertVisibleOCR(r, zh ? "开机自启: 开" : "Launch at login: On", scenario: name)
             }
 
-            // 3. Daemon running + healthy + 12 unconfirmed + paired + Cam On
+            // 3. Daemon running + healthy + office scene (calm monochrome, zero pid leak) + paired + Cam On
             var collapsedRunningHeight: CGFloat = 0
             do {
                 let vm = MenuBarViewModel()
@@ -335,7 +343,7 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
                 s.daemonRunning = true
                 s.daemonPid = 88475
                 s.plistInstalled = false
-                s.version = "3.1.0"
+                s.version = "3.4.0"
                 s.linkState = "associated"
                 s.ssid = "Meituan-Office-5G"
                 s.rssiDbm = -52
@@ -355,9 +363,12 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
                 let r = try renderPopover(vm, artifactName: name)
                 collapsedRunningHeight = r.size.height
                 assertWidthAndNoVisualTruncation(r, scenario: name)
-                assertVisibleOCR(r, "pid 88475", scenario: name)
+                assertVisibleOCR(r, zh ? "128 台设备" : "128 devices", scenario: name)
                 assertVisibleOCR(r, zh ? "相机已开" : "Cam On", scenario: name)
                 assertVisibleOCR(r, zh ? "手机端协同" : "Show QR", scenario: name)
+                let joined = r.ocrLines.joined(separator: " | ")
+                XCTAssertFalse(joined.contains("pid 88475"), "Menu Bar must never leak raw daemon PID (\(name)): \(joined)")
+                XCTAssertFalse(joined.contains("WAN / ISP"), "Menu Bar must not render ALL-CAPS WAN / ISP box (\(name)): \(joined)")
             }
 
             // 4. Daemon running + TCC-redacted SSID + Auto-start On
@@ -473,7 +484,7 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
                 let r = try renderPopover(vm, artifactName: name)
                 assertWidthAndNoVisualTruncation(r, scenario: name)
                 assertVisibleOCR(r, zh ? "房间隐私与路由体检" : "Security Checkup", scenario: name)
-                assertVisibleOCR(r, zh ? "未见异常" : "ALL CLEAR", scenario: name)
+                assertVisibleOCR(r, zh ? "未见异常" : "All clear", scenario: name)
             }
 
             // 10. Inline Checkup drawer — Multi-plane Findings
@@ -497,12 +508,13 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
                 )
             }
 
-            // Stress case: 64-character SSID must hold 408pt width while keeping Auto-start pill intact.
+            // Stress case: 64-character SSID must hold 408pt width while keeping telemetry strip intact.
             do {
                 let vm = MenuBarViewModel()
                 var s = MenuSnapshot()
                 s.daemonRunning = true
                 s.plistInstalled = false
+                s.lanCount = 31
                 s.linkState = "associated"
                 s.ssid = "LongEnterpriseSSID-Building09-Floor18-ConferenceRoom-NorthWest-5GHz"
                 vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
@@ -513,7 +525,34 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
                     scenario: name,
                     allowedTruncatedSubstring: "LongEnterpriseSSID"
                 )
-                assertVisibleOCR(r, zh ? "开机自启: 关" : "Auto-start: Off", scenario: name)
+                assertVisibleOCR(r, zh ? "31 台设备" : "31 devices", scenario: name)
+            }
+
+            // 11B. Inline Notifications & Startup Settings drawer renders cleanly with zero truncation.
+            do {
+                let vm = MenuBarViewModel()
+                var s = MenuSnapshot()
+                s.daemonRunning = true
+                s.plistInstalled = true
+                s.version = "3.4.0"
+                s.linkState = "associated"
+                s.ssid = "Home-5G"
+                s.scene = "home"
+                s.notificationPrefs = NotificationPrefsSnapshot(
+                    mode: "important",
+                    snoozed: false,
+                    desktopBanners: false,
+                    mobilePush: true,
+                    cooldownS: 900
+                )
+                vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
+                vm.notificationsExpanded = true
+                let name = "\(langTag)-18-notifications-drawer"
+                let r = try renderPopover(vm, artifactName: name)
+                assertWidthAndNoVisualTruncation(r, scenario: name)
+                assertVisibleOCR(r, zh ? "通知与启动设置" : "Notifications & Startup", scenario: name)
+                assertVisibleOCR(r, zh ? "仅重要" : "Important", scenario: name)
+                assertVisibleOCR(r, zh ? "仅安全" : "Security", scenario: name)
             }
         }
     }
@@ -525,33 +564,40 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
             s.daemonRunning = true
             s.daemonPid = 88475
             s.plistInstalled = false
-            s.version = "3.1.0"
+            s.version = "3.4.0"
             s.linkState = "associated"
             s.ssid = "LongEnterpriseSSID-Building09-Floor18-ConferenceRoom-NorthWest-5GHz"
             s.rssiDbm = -51
-            s.gatewayRttMs = 2.1
-            s.wanRttMs = 15.4
+            s.gatewayRttMs = 2.0
+            s.wanRttMs = 15.0
             s.lanCount = 128
             s.bleCount = 256
+            s.scene = "home"
             s.weekly = sampleWeekly(withIssues: true)
             vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
 
             let baseline = try renderPopover(vm, runOCR: false)
 
-            s.plistInstalled = true
+            // Mutate rightmost count on the telemetry strip (`128 devices` -> `129 devices`).
+            s.lanCount = 129
             vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
-            let afterAutoStart = try renderPopover(vm, runOCR: false)
-            XCTAssertNotEqual(baseline.pngData, afterAutoStart.pngData)
+            let afterLanTail = try renderPopover(vm, runOCR: false)
+            XCTAssertNotEqual(baseline.pngData, afterLanTail.pngData)
 
-            s.daemonPid = 88479
-            vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
-            let afterPidTail = try renderPopover(vm, runOCR: false)
-            XCTAssertNotEqual(afterAutoStart.pngData, afterPidTail.pngData)
-
-            s.version = "3.1.9"
+            // Mutate footer version tail digit (`v3.4.0` -> `v3.4.9`).
+            s.version = "3.4.9"
             vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
             let afterVersionTail = try renderPopover(vm, runOCR: false)
-            XCTAssertNotEqual(afterPidTail.pngData, afterVersionTail.pngData)
+            XCTAssertNotEqual(afterLanTail.pngData, afterVersionTail.pngData)
+
+            // Expand Notifications & Startup drawer and mutate right-edge `Launch at login` toggle (`Off` -> `On`).
+            vm.notificationsExpanded = true
+            let notifOff = try renderPopover(vm, runOCR: false)
+            s.plistInstalled = true
+            vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
+            let notifOn = try renderPopover(vm, runOCR: false)
+            XCTAssertNotEqual(notifOff.pngData, notifOn.pngData)
+            vm.notificationsExpanded = false
 
             s.companionPaired = true
             s.companionChannel = "ebYm1234567890abcdef"
@@ -629,6 +675,7 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
                         dwellEwmaS: 1800
                     ),
                 ]
+                s.scene = "home"
                 s.weekly = w
                 vm.applySnapshot(s, cliAvailable: true, forceZh: zh)
                 let name = "\(langTag)-13-top-unconfirmed"

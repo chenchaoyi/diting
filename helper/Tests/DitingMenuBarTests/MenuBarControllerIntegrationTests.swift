@@ -111,8 +111,39 @@ final class MenuBarControllerIntegrationTests: XCTestCase {
                 printf '{"installed":true}\\n'
                 ;;
               uninstall)
+                if [ "${3:-}" != "--keep-running" ]; then
+                  /bin/rm -f "$DITING_STATE_DIR/daemon.lock"
+                fi
                 /bin/rm -f "$DITING_LAUNCH_AGENTS_DIR/dev.ccy.diting.daemon.plist"
                 printf '{"installed":false}\\n'
+                ;;
+            esac
+            ;;
+          notify)
+            subcmd="${2:-status}"
+            case "$subcmd" in
+              mode)
+                val="${3:-important}"
+                python3 -c 'import json, os, sys; p=os.environ["DITING_CONFIG_DIR"]+"/notifications.json"; d=json.load(open(p)) if os.path.exists(p) else {}; d["mode"]=sys.argv[1]; open(p,"w").write(json.dumps(d))' "$val"
+                printf '{"ok":true,"mode":"%s"}\\n' "$val"
+                ;;
+              snooze)
+                python3 -c 'import json, os; p=os.environ["DITING_CONFIG_DIR"]+"/notifications.json"; d=json.load(open(p)) if os.path.exists(p) else {}; d["snooze_until"]="2099-01-01T00:00:00Z"; open(p,"w").write(json.dumps(d))'
+                printf '{"ok":true,"snoozed":true}\\n'
+                ;;
+              resume)
+                python3 -c 'import json, os; p=os.environ["DITING_CONFIG_DIR"]+"/notifications.json"; d=json.load(open(p)) if os.path.exists(p) else {}; d["snooze_until"]=None; open(p,"w").write(json.dumps(d))'
+                printf '{"ok":true,"snoozed":false}\\n'
+                ;;
+              desktop)
+                val="${3:-off}"
+                python3 -c 'import json, os, sys; p=os.environ["DITING_CONFIG_DIR"]+"/notifications.json"; d=json.load(open(p)) if os.path.exists(p) else {}; d["desktop_banners"]=(sys.argv[1]=="on"); open(p,"w").write(json.dumps(d))' "$val"
+                printf '{"ok":true}\\n'
+                ;;
+              mobile)
+                val="${3:-on}"
+                python3 -c 'import json, os, sys; p=os.environ["DITING_CONFIG_DIR"]+"/notifications.json"; d=json.load(open(p)) if os.path.exists(p) else {}; d["mobile_push"]=(sys.argv[1]=="on"); open(p,"w").write(json.dumps(d))' "$val"
+                printf '{"ok":true}\\n'
                 ;;
             esac
             ;;
@@ -289,6 +320,24 @@ final class MenuBarControllerIntegrationTests: XCTestCase {
         controller.handleToggleLoginAgent()
         XCTAssertTrue(waitUntil { !controller.viewModel.daemonBusy && controller.viewModel.snapshot.plistInstalled })
 
+        // Toggling Launch-at-login OFF must pass `--keep-running` so the live daemon stays running!
+        controller.handleToggleLoginAgent()
+        XCTAssertTrue(waitUntil { !controller.viewModel.daemonBusy && !controller.viewModel.snapshot.plistInstalled })
+        XCTAssertTrue(
+            controller.viewModel.snapshot.daemonRunning,
+            "Disabling Launch at login must keep the active daemon running"
+        )
+
+        // Notification controls mutate notifications.json and refresh Menu Bar state.
+        controller.handleSetNotificationMode("threats_only")
+        XCTAssertTrue(waitUntil { !controller.viewModel.notifyBusy && controller.viewModel.snapshot.notificationPrefs.mode == "threats_only" })
+        controller.handleSnoozeNotifications("1h")
+        XCTAssertTrue(waitUntil { !controller.viewModel.notifyBusy && controller.viewModel.snapshot.notificationPrefs.snoozed })
+        controller.handleResumeNotifications()
+        XCTAssertTrue(waitUntil { !controller.viewModel.notifyBusy && !controller.viewModel.snapshot.notificationPrefs.snoozed })
+        controller.handleToggleDesktopBanners()
+        XCTAssertTrue(waitUntil { !controller.viewModel.notifyBusy && controller.viewModel.snapshot.notificationPrefs.desktopBanners })
+
         // 4. Unpair companion.
         controller.unpairCompanion()
         XCTAssertTrue(waitUntil { !controller.viewModel.pairingBusy && !controller.viewModel.snapshot.companionPaired })
@@ -309,6 +358,11 @@ final class MenuBarControllerIntegrationTests: XCTestCase {
         XCTAssertTrue(logLines.contains("companion camera on --json"))
         XCTAssertTrue(logLines.contains("daemon start --json"))
         XCTAssertTrue(logLines.contains("daemon install --json"))
+        XCTAssertTrue(logLines.contains("daemon uninstall --keep-running --json"))
+        XCTAssertTrue(logLines.contains("notify mode threats_only --json"))
+        XCTAssertTrue(logLines.contains("notify snooze 1h --json"))
+        XCTAssertTrue(logLines.contains("notify resume --json"))
+        XCTAssertTrue(logLines.contains("notify desktop on --json"))
         XCTAssertTrue(logLines.contains("companion unpair --json"))
 
         // 6. Device Review drawer loads devices, mutates trust, and coordinates single-drawer accordion.

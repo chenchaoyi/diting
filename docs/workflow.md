@@ -95,8 +95,9 @@ Structured Release Test Report end-to-end without pausing for confirmation
 |---|---|---|
 | Python unit + CLI + TUI smoke (EN & ZH) | `uv run pytest` & `DITING_LANG=zh uv run pytest` | `tests/test_*.py` |
 | Relay Worker + Durable Object + D1 | `(cd relay && npm test)` | `relay/test/` |
+| Swift Helper + Menu Bar Vision Pixel-OCR & Tail-Pixel-Diff | `(cd helper && swift test)` | `helper/Tests/DitingMenuBarTests/` |
 | Synthetic TUI visual snapshot regression | `uv run python scripts/tui_snapshot.py --mode regression --check` | `snapshot-output/` |
-| Design, OpenSpec, hygiene, docs parity & protocol manifest | `./scripts/check-design.sh` | `scripts/` |
+| Design, OpenSpec, hygiene, docs parity, protocol manifest & calm-UX gate | `./scripts/check-design.sh` (`scripts/check_calm_ux.py`) | `scripts/` |
 
 Real-environment snapshot exploration (`uv run python scripts/tui_snapshot.py --mode explore`)
 is for live Mac audits and is not part of hermetic CI.
@@ -128,6 +129,7 @@ uv run ruff check src tests scripts
 uv run pytest
 DITING_LANG=zh uv run pytest
 (cd relay && npm test)
+(cd helper && swift test)
 uv run python scripts/tui_snapshot.py --mode regression --check
 ./scripts/check-design.sh
 ```

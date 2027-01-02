@@ -136,26 +136,39 @@ def should_notify_stir(payload: dict, gate: str) -> bool:
 
 
 def notify_message(payload: dict) -> str:
-    """Compose a short macOS notification body from an event dict."""
+    """Compose a short localized macOS notification body from an event dict."""
+    from .i18n import t
+
     kind = payload.get("type")
     if kind == "rf_stir":
-        return (
-            f"RF stir at {payload.get('location', '?')} — "
-            f"σ {payload.get('magnitude_db', '?')} dB"
+        return t(
+            "RF stir at {loc} — σ {mag} dB",
+            loc=payload.get("location", "?"),
+            mag=payload.get("magnitude_db", "?"),
         )
     if kind == "latency_spike":
-        return (
-            f"Latency spike on {payload.get('target', '?')}: "
-            f"{payload.get('rtt_ms', '?')} ms"
+        return t(
+            "Latency spike on {target}: {rtt} ms",
+            target=payload.get("target", "?"),
+            rtt=payload.get("rtt_ms", "?"),
         )
     if kind == "loss_burst":
-        return (
-            f"Loss burst on {payload.get('target', '?')}: "
-            f"{payload.get('loss_pct', '?')}%"
+        return t(
+            "Loss burst on {target}: {loss}%",
+            target=payload.get("target", "?"),
+            loss=payload.get("loss_pct", "?"),
         )
+    if kind == "lan_host_seen":
+        name = (
+            payload.get("bonjour_name")
+            or payload.get("hostname")
+            or payload.get("vendor")
+            or payload.get("ip")
+            or payload.get("mac")
+            or "?"
+        )
+        return t("New device joined your home Wi-Fi: {name}", name=name)
     if kind == "insight":
-        # The caller passes the already-localised one-liner; fall back to the
-        # stable code if it didn't.
         return str(payload.get("summary") or payload.get("code", "insight"))
     return f"event {kind}"
 
@@ -170,29 +183,62 @@ async def maybe_notify(
     clock: SilenceClock,
     config: WatchdogConfig,
     notifier: NotifierCallable | None = None,
+    prefs: object | None = None,
+    familiarity: object | None = None,
+    scene: str = "home",
+    explicit_opt_in: bool = False,
 ) -> None:
-    """Apply severity gate + silence window; fire ``osascript`` when both pass.
+    """Apply user notification preferences + severity gate + silence window."""
+    kind = str(payload.get("type") or "")
+    code = str(payload.get("code") or "")
+    if code == "camera_session":
+        return
 
-    Call sites:
+    if familiarity is not None:
+        is_muted = getattr(familiarity, "is_muted", None)
+        if callable(is_muted) and (
+            is_muted(f"alert:{kind}")
+            or is_muted(f"alert:{target}")
+            or (code and is_muted(f"alert:{code}"))
+            or is_muted(kind)
+            or is_muted(target)
+        ):
+            return
 
-    * ``cli._run_monitor`` (headless ``monitor --notify``)
-    * ``tui.DitingApp`` (interactive ``diting --notify``)
+    coalesce_target = target
+    if prefs is not None:
+        allows_fn = getattr(prefs, "allows_alert", None)
+        if callable(allows_fn):
+            allowed, key = allows_fn(
+                payload,
+                surface="desktop",
+                scene=scene,
+                explicit_desktop_opt_in=explicit_opt_in,
+            )
+            if not allowed:
+                return
+            if key:
+                coalesce_target = key
+        snap_fn = getattr(prefs, "snapshot", None)
+        if callable(snap_fn):
+            try:
+                cd_s = int(snap_fn().get("cooldown_s") or config.silence_window_s)
+                clock._window_s = max(config.silence_window_s, cd_s)
+            except Exception:
+                pass
 
-    Both pass a ``clock`` and ``config`` constructed once at startup.
-    ``notifier`` defaults to :func:`_macos_notify`; tests inject a stub.
-    """
-    kind = payload.get("type")
     if kind == "rf_stir":
         if not should_notify_stir(payload, config.stir_confidence):
             return
     elif kind == "insight":
-        # note/warn/critical insights raise a banner; info stays log + TUI only.
-        # critical is the threat tier — always notifies.
         if payload.get("severity") not in ("note", "warn", "critical"):
+            return
+    elif kind == "lan_host_seen":
+        if prefs is None:
             return
     elif kind not in ("latency_spike", "loss_burst"):
         return
-    if not clock.should_fire(kind, target, time.monotonic()):
+    if not clock.should_fire(kind, coalesce_target, time.monotonic()):
         return
     fn = notifier if notifier is not None else _macos_notify
     await fn(title="diting", message=notify_message(payload))

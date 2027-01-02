@@ -707,6 +707,78 @@ async def run_gateway_audit(
     )
 
 
+def _build_gateway_findings_detail(audit: GatewayAuditReport) -> list[dict[str, str]]:
+    """Build structured plain-language explanations and next-step remediation
+    items for each gateway security finding."""
+    from .i18n import t
+
+    details: list[dict[str, str]] = []
+    if audit.risky_ports:
+        labels = ", ".join(
+            f"{p} ({GATEWAY_PORT_LABELS.get(p, str(p))})" for p in audit.risky_ports
+        )
+        details.append(
+            {
+                "code": "risky_ports",
+                "title": t("Router legacy management port open: {ports}", ports=labels),
+                "why": t(
+                    "Unencrypted or debug services (such as Telnet/FTP) let devices on your Wi-Fi read or guess the router password."
+                ),
+                "remediation": t(
+                    "Open router settings ({gw}) -> System / Local Management -> disable Telnet, FTP, or remote debug ports.",
+                    gw=audit.gateway_ip or "192.168.1.1",
+                ),
+            }
+        )
+    active_mappings = [m for m in audit.upnp_mappings if m.enabled]
+    if active_mappings:
+        details.append(
+            {
+                "code": "upnp_mappings",
+                "title": t(
+                    "Router UPnP exposed {count} internal port(s) to the internet",
+                    count=len(active_mappings),
+                ),
+                "why": t(
+                    "Apps or devices on your Wi-Fi automatically opened external ports without asking you."
+                ),
+                "remediation": t(
+                    "Review mapped devices below; disable UPnP in router settings ({gw}) unless online gaming or P2P requires it.",
+                    gw=audit.gateway_ip or "192.168.1.1",
+                ),
+            }
+        )
+    if audit.nat_pmp_enabled:
+        details.append(
+            {
+                "code": "nat_pmp",
+                "title": t("NAT-PMP automatic port forwarding is enabled"),
+                "why": t(
+                    "Any device on your Wi-Fi can request inbound internet port forwards via UDP 5351."
+                ),
+                "remediation": t(
+                    "Open router settings ({gw}) -> Port Forwarding / UPnP -> turn off NAT-PMP if unused.",
+                    gw=audit.gateway_ip or "192.168.1.1",
+                ),
+            }
+        )
+    if audit.dns_nxdomain_hijacked:
+        ips = ", ".join(audit.dns_hijack_ips[:3]) or "unknown"
+        details.append(
+            {
+                "code": "dns_hijack",
+                "title": t("Router or ISP is redirecting unknown domain lookups ({ips})", ips=ips),
+                "why": t(
+                    "Mistyped domains are redirected instead of failing cleanly, which can intercept browsing or inject ads."
+                ),
+                "remediation": t(
+                    "Set Wi-Fi or router DNS to a trusted resolver such as 223.5.5.5, 1.1.1.1, or 8.8.8.8 (unless on a hotel login page)."
+                ),
+            }
+        )
+    return details
+
+
 def gateway_audit_to_dict(audit: GatewayAuditReport | None) -> dict[str, Any] | None:
     """Serialize ``GatewayAuditReport`` to stable English JSON keys."""
     if audit is None:
@@ -736,4 +808,5 @@ def gateway_audit_to_dict(audit: GatewayAuditReport | None) -> dict[str, Any] | 
         "dns_hijack_ips": list(audit.dns_hijack_ips),
         "dns_fake_ip_proxy": audit.dns_fake_ip_proxy,
         "findings": list(audit.findings),
+        "findings_detail": _build_gateway_findings_detail(audit),
     }

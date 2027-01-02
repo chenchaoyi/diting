@@ -619,7 +619,8 @@ def test_devices_and_history_cli_workflows_and_outage_artifact_parity(
             "loss_pct": 100.0,
             "lost_in_window": 5,
         },
-        # Standalone latency spike -> MUST appear under `network`
+        # Standalone single-ping latency spike -> suppressed by default calm timeline,
+        # visible when `--verbose` is explicitly requested.
         {
             "ts": (now_utc - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "type": "latency_spike",
@@ -665,17 +666,29 @@ def test_devices_and_history_cli_workflows_and_outage_artifact_parity(
     _run_history(["--since", "24h", "--json"])
     hist_doc = json.loads(capsys.readouterr().out)
     assert hist_doc["counts"] == {
+        "all": 3,
+        "outages": 1,
+        "network": 0,
+        "devices": 1,
+        "security": 1,
+    }
+    # Overlapping loss_burst, single-ping latency_spike, and anonymous BLE pass-by were suppressed!
+    ev_types = [e["event_type"] for e in hist_doc["entries"]]
+    assert "loss_burst" not in ev_types
+    assert "latency_spike" not in ev_types
+    assert "ble_device_seen" not in ev_types
+    assert any("Home-NAS" in e["title"] for e in hist_doc["entries"])
+
+    _run_history(["--since", "24h", "--verbose", "--json"])
+    hist_spikes_doc = json.loads(capsys.readouterr().out)
+    assert hist_spikes_doc["counts"] == {
         "all": 4,
         "outages": 1,
         "network": 1,
         "devices": 1,
         "security": 1,
     }
-    # Overlapping loss_burst and anonymous BLE pass-by were both suppressed!
-    ev_types = [e["event_type"] for e in hist_doc["entries"]]
-    assert "loss_burst" not in ev_types
-    assert "ble_device_seen" not in ev_types
-    assert any("Home-NAS" in e["title"] for e in hist_doc["entries"])
+    assert "latency_spike" in [e["event_type"] for e in hist_spikes_doc["entries"]]
 
     # Search filter + Markdown export in ZH
     i18n.set_lang("zh")

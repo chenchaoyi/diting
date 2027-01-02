@@ -570,5 +570,78 @@ final class MenuBarModelAndSnapshotTests: XCTestCase {
         let parsedHist = HistoryTimelineItem.parseResponse(Data(histJSON.utf8))
         XCTAssertEqual(parsedHist?.items.count, 1)
         XCTAssertEqual(parsedHist?.counts["outages"], 1)
+
+        // 5. NotificationPrefsSnapshot parsing + notification collapse ID + known_device checkup filtering.
+        let npRaw: [String: Any] = [
+            "mode": "threats_only",
+            "desktop_banners": true,
+            "mobile_push": false,
+            "cooldown_s": 1800,
+            "snooze_until": "2027-01-02T14:00:00Z",
+        ]
+        let nowBefore = parseISO8601EpochSeconds("2027-01-02T13:30:00Z")!
+        let npActive = NotificationPrefsSnapshot.parse(npRaw, nowEpoch: nowBefore)
+        XCTAssertEqual(npActive.mode, "threats_only")
+        XCTAssertTrue(npActive.desktopBanners)
+        XCTAssertFalse(npActive.mobilePush)
+        XCTAssertEqual(npActive.cooldownS, 1800)
+        XCTAssertTrue(npActive.snoozed)
+
+        let nowAfter = parseISO8601EpochSeconds("2027-01-02T14:30:00Z")!
+        XCTAssertFalse(NotificationPrefsSnapshot.parse(npRaw, nowEpoch: nowAfter).snoozed)
+
+        let parsedNotify = parseNotifyArgs(["--title", "diting", "--body", "ARP spoofing detected", "--id", "custom.id"])
+        XCTAssertEqual(parsedNotify.title, "diting")
+        XCTAssertEqual(parsedNotify.identifier, "custom.id")
+        XCTAssertEqual(
+            collapseIdentifierForNotification(title: "diting", body: "ARP spoofing detected"),
+            "diting.alert.security"
+        )
+        XCTAssertEqual(
+            collapseIdentifierForNotification(title: "diting", body: "ISP outage recovered"),
+            "diting.alert.connectivity"
+        )
+
+        let knownCamCheckup: [String: Any] = [
+            "verdict": "clear",
+            "lan_hosts_scanned": 31,
+            "ports_probed": true,
+            "lan_findings": [
+                [
+                    "ip": "192.168.124.9",
+                    "vendor": "Hikvision",
+                    "known_device": true,
+                    "confidence": "high",
+                    "reasons": ["Open RTSP port 554"],
+                ],
+                [
+                    "ip": "192.168.124.10",
+                    "vendor": "Hikvision",
+                    "known_device": true,
+                    "confidence": "high",
+                    "reasons": ["Open RTSP port 554"],
+                ],
+            ],
+            "gateway_audit": [
+                "gateway_ip": "192.168.124.1",
+                "verdict": "findings",
+                "risky_ports": [23],
+                "findings": ["Telnet 23 open"],
+                "findings_detail": [
+                    [
+                        "code": "telnet_exposed",
+                        "severity": "high",
+                        "title": "Router Telnet port 23 is open",
+                        "why": "Telnet exposes unencrypted login on your LAN.",
+                        "remediation": "Disable Telnet in router admin.",
+                    ]
+                ],
+            ],
+        ]
+        let knownParsed = CheckupReportSnapshot.parse(try JSONSerialization.data(withJSONObject: knownCamCheckup))
+        XCTAssertEqual(knownParsed?.lanFindings.count, 0, "Confirmed household cameras must not appear as unknown alarm findings")
+        XCTAssertEqual(knownParsed?.knownCamerasCount, 2)
+        XCTAssertEqual(knownParsed?.gateway?.findingsDetail.count, 1)
+        XCTAssertEqual(knownParsed?.gateway?.findingsDetail.first?.code, "telnet_exposed")
     }
 }

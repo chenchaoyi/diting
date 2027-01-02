@@ -79,6 +79,7 @@ class CaptureEngine:
         familiarity_flush_interval_s: float = 60.0,
         on_status_change=None,
         close_companion_on_teardown: bool = True,
+        is_daemon: bool = False,
     ) -> None:
         self._backend = backend
         self._inv = inv
@@ -97,6 +98,8 @@ class CaptureEngine:
         self._familiarity_flush_interval_s = familiarity_flush_interval_s
         self._on_status_change = on_status_change
         self._close_companion_on_teardown = close_companion_on_teardown
+        self._is_daemon = bool(is_daemon)
+        self._notify_prefs = None
         self._prepared = False
 
         self._active = self._resolve_active()
@@ -134,8 +137,10 @@ class CaptureEngine:
         # Watchdog (notify) state — mirrors `_run_monitor`'s prior wiring.
         if notify:
             from ._watchdog import SilenceClock, WatchdogConfig
+            from .notify_prefs import NotificationPrefsStore
             self._watchdog_cfg = WatchdogConfig.from_env()
             self._silence_clock = SilenceClock(self._watchdog_cfg.silence_window_s)
+            self._notify_prefs = NotificationPrefsStore()
         else:
             self._watchdog_cfg = None
             self._silence_clock = None
@@ -440,13 +445,26 @@ class CaptureEngine:
                 inventory=self._inv, calibration=load_calibration(),
             )
 
+        # Yield companion sequence/command polling and OutageStore writing when
+        # an external `diting daemon` is already active so standalone `diting stream`
+        # or `diting capture` never collides on `seq` or steals mobile commands.
+        external_daemon_active = False
+        if not self._is_daemon:
+            try:
+                from .daemon import is_daemon_running
+
+                external_daemon_active, _ = is_daemon_running(exclude_self=True)
+            except Exception:
+                external_daemon_active = False
+
         # Companion forwarding (opt-in via `diting companion pair`).
-        try:
-            from .companion import runtime as _companion_runtime
-            self._companion_runtime = _companion_runtime
-            self._companion_sink = _companion_runtime.build_sink()
-        except Exception:
-            self._companion_sink = None
+        if not external_daemon_active:
+            try:
+                from .companion import runtime as _companion_runtime
+                self._companion_runtime = _companion_runtime
+                self._companion_sink = _companion_runtime.build_sink()
+            except Exception:
+                self._companion_sink = None
         if self._companion_sink is not None:
             self._companion_channel = (
                 getattr(self._companion_sink, "channel", None)
@@ -466,10 +484,14 @@ class CaptureEngine:
         # Live insight + threat + outage engines.
         self._insight_engine = InsightEngine()
         self._logger.add_observer(self._insight_engine.observe)
-        self._threat_engine = ThreatEngine()
+        self._threat_engine = ThreatEngine(
+            familiarity=self._familiarity,
+            follows_min_locations=3,
+        )
         self._logger.add_observer(self._threat_engine.observe)
-        from .outage_log import OutageStore, OutageTracker
-        self._outage_tracker = OutageTracker(OutageStore())
+        if not external_daemon_active:
+            from .outage_log import OutageStore, OutageTracker
+            self._outage_tracker = OutageTracker(OutageStore())
 
         # `ble` requested but unavailable → tell the user once.
         if ("ble" in self._sensors) and not self._active["ble"]:
@@ -757,10 +779,17 @@ class CaptureEngine:
     async def _notify(self, payload: dict, target: str) -> None:
         if not self._notify_enabled:
             return
+        from . import scene as _scene_mod
         from ._watchdog import maybe_notify
         await maybe_notify(
-            payload, target=target,
-            clock=self._silence_clock, config=self._watchdog_cfg,
+            payload,
+            target=target,
+            clock=self._silence_clock,
+            config=self._watchdog_cfg,
+            prefs=self._notify_prefs,
+            familiarity=self._familiarity,
+            scene=_scene_mod.get_scene(),
+            explicit_opt_in=not self._is_daemon,
         )
 
     def _should_fire(self, kind: str, target: str, cooldown_s: float = 30.0) -> bool:

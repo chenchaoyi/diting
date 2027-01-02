@@ -55,6 +55,8 @@ def build_sink(state_path: Path | None = None) -> "CompanionSink | None":
     if path is None:
         return None
     # Heavy imports happen only when actually paired.
+    from .. import scene as _scene_mod
+    from ..notify_prefs import NotificationPrefsStore
     from .push_policy import PushPolicy
     from .relay_client import RelayClient
     from .sink import CompanionSink
@@ -64,7 +66,11 @@ def build_sink(state_path: Path | None = None) -> "CompanionSink | None":
     if st is None:
         return None
     client = RelayClient(st.relay_url, st.channel, st.relay_token())
-    return CompanionSink(st, client, PushPolicy(), state_path=path)
+    policy = PushPolicy(
+        prefs=NotificationPrefsStore(),
+        scene_provider=_scene_mod.get_scene,
+    )
+    return CompanionSink(st, client, policy, state_path=path)
 
 
 def _sink_unpaired(sink: Any) -> bool:
@@ -279,6 +285,7 @@ def build_desktop_status_payload(
     daemon_active: bool | None = None,
     recent_outages: int | None = None,
     weekly_summary: dict[str, Any] | None = None,
+    notification_prefs: dict[str, Any] | None = None,
     now=None,
 ) -> dict[str, Any]:
     """Build a protocol-v4 silent ``desktop_status`` telemetry payload."""
@@ -316,6 +323,8 @@ def build_desktop_status_payload(
         payload["recent_outages"] = max(0, int(recent_outages))
     if isinstance(weekly_summary, dict):
         payload["weekly_summary"] = weekly_summary
+    if isinstance(notification_prefs, dict):
+        payload["notification_prefs"] = notification_prefs
     from .protocol.events_schema import validate_event
 
     validate_event(payload)
@@ -352,6 +361,18 @@ class DesktopStatusThrottle:
         weekly_grade = (
             weekly.get("grade") if isinstance(weekly, dict) else None
         )
+        nprefs = payload.get("notification_prefs")
+        nprefs_sig = (
+            (
+                nprefs.get("mode"),
+                nprefs.get("snoozed"),
+                nprefs.get("cooldown_s"),
+                bool(nprefs.get("desktop_banners")),
+                bool(nprefs.get("mobile_push")),
+            )
+            if isinstance(nprefs, dict)
+            else None
+        )
         sig = (
             payload.get("online"),
             payload.get("link_state"),
@@ -362,6 +383,7 @@ class DesktopStatusThrottle:
             payload.get("gateway_rtt_ms") is not None,
             payload.get("wan_rtt_ms") is not None,
             weekly_grade,
+            nprefs_sig,
             payload.get("lan_count"),
             payload.get("daemon_active"),
             payload.get("recent_outages"),
@@ -373,7 +395,7 @@ class DesktopStatusThrottle:
             self._last_ble_count = ble_count
             return True
         elapsed = now - self._last_sent_at
-        critical_changed = sig[:9] != self._last_sig[:9]
+        critical_changed = sig[:10] != self._last_sig[:10]
         other_changed = (
             sig != self._last_sig
             or abs(ble_count - self._last_ble_count) >= self._ble_delta_threshold
@@ -775,6 +797,26 @@ def _apply_control_command_inner(
             ok=True,
             message="peer registered",
             detail={"peer_id": rec["peer_id"]},
+            now=now,
+        )
+
+    if name == "notifications.configure":
+        from ..notify_prefs import NotificationPrefsStore
+
+        store = NotificationPrefsStore()
+        updated = store.update(args, now=now)
+        if callable(on_lan_dirty):
+            try:
+                on_lan_dirty()
+            except Exception:
+                pass
+        return _emit_ack(
+            sink,
+            cmd_id=cmd_id,
+            cmd=name,
+            ok=True,
+            message="notification preferences updated",
+            detail=updated,
             now=now,
         )
 

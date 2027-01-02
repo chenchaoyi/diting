@@ -45,7 +45,7 @@
 | Surface | Entry | What it owns |
 |---|---|---|
 | **TUI** | `diting` | High-density four-panel terminal instrument: Wi-Fi BSSID grouping, BLE decoders, Bonjour TXT inspection, LAN host actions, live σ sparklines, and 7-day weekly digest (`w`). |
-| **Menu Bar** | `diting.app` | Native SwiftUI `.accessory` popover: live SSID / RSSI / gateway / WAN health, 7-day stability sparkline, zero-terminal QR phone pairing, daemon & Login Item toggles, remote camera privacy switch, and one-click TUI / Checkup launchers. |
+| **Menu Bar** | `diting.app` | Calm monochrome-first SwiftUI `.accessory` popover: plain-language live Wi-Fi & internet verdict, quiet metrics strip, inline notification controls (`Important` / `Security` / `All` / `Off` + pause), 7-day stability summary, zero-terminal QR phone pairing, inline Device Review / History / Checkup drawers, and TUI launcher. |
 | **Daemon** | `diting daemon` | User-level `launchd` 24x7 sentinel (`dev.ccy.diting.daemon`): unattended LAN arrival tracking, Wi-Fi / gateway / WAN outage logging, 7-day stability & newcomer reporting, and encrypted mobile command execution. |
 | **Agent & Script CLI** | `diting <cmd> --json` | Self-describing (`diting capabilities --json`), JSON-first command surface with canonical JSONL streaming, stable English keys, zero tracebacks, and deterministic exit codes (`0` / `1` / `2`). |
 | **Blind Relay** | `relay/` (`diting-relay.ccy.dev`) | Zero-knowledge Cloudflare Worker + Durable Object WebSocket + D1 relay: forwards libsodium `secretbox` ciphertext only and rings content-free `opaque` APNs doorbells. |
@@ -139,16 +139,17 @@ For instance: you walk from the study to the living room and your Mac stays glue
 You do not need an open terminal window to keep watching your network:
 
 - **`diting daemon` (`launchd` background service).** `diting daemon install` registers and starts `~/Library/LaunchAgents/dev.ccy.diting.daemon.plist` under your user account (no `sudo`, no root daemon). It continuously monitors Wi-Fi link state, gateway/WAN outages, LAN host arrivals/departures, unfamiliar device dwell times, and encrypted `diting-mobile` sync, writing atomic status snapshots to `~/.diting/daemon-status.json` (`0600`).
-- **`diting.app` Menu Bar popover.** Running `open -a diting` (or toggling **Auto-start: On** inside the popover) places a lightweight native SwiftUI instrument (`408 pt`) in the macOS Menu Bar:
-  - Instant (`< 50 ms`) live Wi-Fi SSID / AP and RSSI directly from in-process CoreWLAN + `SCDynamicStore`, overlaid with `kqueue`-driven gateway RTT, WAN RTT, LAN/BLE inventory, and active scene from `diting daemon`.
-  - 7-day network stability score (`0–100`), grade, daily stability bars with per-day hover breakdowns, clickable outage attribution drill-down, active-subnet newcomer count, and one-click **Copy 7d Report** Markdown export.
-  - Inline **Device Review** drawer — click the unconfirmed badge or LAN counter to inspect online and 7-day devices, read identification guidance, confirm known household devices (or baseline all online LAN hosts in two clicks), and flag suspicious peers.
-  - Inline **History & Outage Timeline** drawer — browse 24h / 7d outages, network transitions, device arrivals, and security alerts with category chips, instant search, technical detail expansion, and Markdown export.
-  - Inline **Privacy & Router Checkup** drawer — fuses warm 24x7 daemon LAN + BLE inventory with active probes to audit LAN cameras, Wi-Fi spy-APs, separated BLE trackers, and router UPnP port-forwarding rules (with host-enriched rule breakdown, per-plane remediation steps, and validated RFC 1918 router admin launch).
-  - Inline **Mobile Companion QR pairing** with E2E-encrypted peer identity display (`<Phone Name / Model> · v<app> · <OS>` vs `Awaiting phone scan`), relay reachability check, and **Remote Camera** privacy toggle — no terminal required.
-  - One-click daemon start/stop/restart, **Auto-start** Login Item toggle, and a self-cleaning Terminal launcher for the full engineer **TUI**.
+- **`diting.app` Menu Bar popover.** Running `open -a diting` (or toggling **Launch at login: On** inside the popover's settings drawer) places a calm, monochrome-first native SwiftUI instrument (`408 pt`) in the macOS Menu Bar:
+  - Instant (`< 50 ms`) live Wi-Fi SSID / AP and plain-language health verdict directly from in-process CoreWLAN + `SCDynamicStore`, paired with a single quiet metrics strip (`Signal · Router · Internet · N devices`) where only degraded metrics take semantic color.
+  - Inline **Notifications & Startup** settings drawer (`bell` icon) — one-click alert level (`Important` default, `Security`, `All`, `Off`), temporary pause (`1h` / `8h`), `Mac banners` and `Phone push` switches, and non-destructive **Launch at login** toggle (`--keep-running`).
+  - Calm **Past 7 days** stability summary with monochrome daily bars, plain-language outage attribution drill-down (filtering out laptop away-from-Wi-Fi commute intervals), and one-click **Copy report** Markdown export.
+  - Inline **Device Review** drawer — review online and 7-day devices, confirm recognized household devices (or baseline all online LAN hosts in two clicks), and flag unknown peers without nagging on shared `office`/`public` networks.
+  - Inline **Activity & Outage Log** drawer — browse 24h / 7d outages, network transitions, device arrivals, and security alerts with inline next-step guidance, category chips, search, and Markdown export.
+  - Inline **Security Checkup** drawer — fuses warm 24x7 daemon LAN + BLE inventory with active probes to audit unknown LAN cameras (distinguishing confirmed household cameras), Wi-Fi spy-APs, separated BLE trackers, and router exposures (Telnet/management ports, UPnP port-forwarding rules, NAT-PMP, DNS hijack) with plain-language remediation and RFC 1918 router admin launch.
+  - Inline **Mobile Companion QR pairing** with E2E-encrypted peer identity display (`<Phone Name / Model> · v<app> · <age>` vs `Awaiting phone scan`), relay reachability check, and **Remote Camera** privacy toggle — no terminal required.
+  - One-click daemon start/stop/restart and a self-cleaning Terminal launcher for the full engineer **TUI**.
 - **Seamless TUI coexistence.** Launching `diting` in a terminal while the daemon is running automatically detects `~/.diting/daemon.lock`, displays `daemon: active` in the header, and mutes duplicate companion egress and outage writes from the TUI process.
-- **Outage ledger & 7-day weekly report (`diting outages` & `diting report` / TUI `w`).** Every Wi-Fi drop, gateway failure, or upstream ISP blackout is recorded to `~/.diting/outages.jsonl` with root-cause attribution (`wifi_drop`, `gateway_unreachable`, `wan_unreachable`). Press `w` in the TUI or run `diting report --days 7 --markdown` to get a 7-day health score, ISP vs router vs Wi-Fi blame breakdown, 24-hour peak jitter window detection, and unfamiliar LAN/BLE newcomer dwell summaries.
+- **Outage ledger & 7-day weekly report (`diting outages` & `diting report` / TUI `w`).** Every Wi-Fi drop, gateway failure, or upstream ISP blackout is recorded to `~/.diting/diting-outages.jsonl` with root-cause attribution (`wifi`, `router`, `wan`). Press `w` in the TUI or run `diting report --days 7 --markdown` to get a 7-day health score, ISP vs router vs Wi-Fi blame breakdown, 24-hour peak slowdown window detection, and unfamiliar LAN/BLE newcomer dwell summaries.
 
 ## Room privacy & router checkup (`diting checkup`)
 
@@ -247,7 +248,7 @@ Writes one self-contained `./diting-analysis-for-llm-<timestamp>.md` (domain ana
 Every read and control verb is JSON-first and self-describing. Discover the live schema with `diting capabilities --json`:
 
 ```bash
-diting capabilities --json | jq '.commands[].name'           # discover all 18 canonical verbs
+diting capabilities --json | jq '.commands[].name'           # discover all 19 canonical verbs
 diting status --json | jq .connection.rssi_dbm               # current RSSI (exits 1 if disassociated)
 diting scan --wifi --ble --lan --mdns --json                 # multi-sensor one-shot snapshot
 diting checkup --json | jq '{verdict, gateway_audit}'        # room privacy + router security verdict
@@ -255,12 +256,13 @@ diting troubleshoot zoom --json | jq .recommendations        # scenario-guided l
 diting outages --days 7 --json | jq .uptime_pct              # 7-day uptime & outage ledger
 diting history --since 24h --category outages --json         # unified historical activity & outage timeline
 diting devices --unconfirmed --json                          # online + 7-day device review & trust actions
+diting notify --json                                         # alert mode, snooze, cooldown & channel prefs
 diting report --days 7 --json | jq '{score, grade, devices}' # 7-day stability & newcomer digest
 diting daemon status --json                                  # 24x7 launchd sentinel state
 diting stream --sensors all --duration 5m | jq -c 'select(.type=="roam")'
 ```
 
-- **`--json`-capable commands (`json-object` / `json-lines`):** `status` / `scan` / `analyze` / `replay` / `troubleshoot` / `checkup` / `outages` / `history` / `devices` / `report` / `companion` / `daemon` / `capture` / `setup` / `update` / `capabilities` accept `--json`; `stream` and `replay --json` emit canonical newline-delimited JSONL.
+- **`--json`-capable commands (`json-object` / `json-lines`):** `status` / `scan` / `analyze` / `replay` / `troubleshoot` / `checkup` / `outages` / `history` / `devices` / `notify` / `report` / `companion` / `daemon` / `capture` / `setup` / `update` / `capabilities` accept `--json`; `stream` and `replay --json` emit canonical newline-delimited JSONL.
 - **Hard contracts:** under `--json`, `stdout` carries pure JSON only; banners, scene notices, and structured errors (`{"error": "...", "code": N}`) go to `stderr`. JSON keys remain stable English even under `--lang zh`. Python tracebacks are never printed unless `DITING_DEBUG=1` is set. Exit codes: `0` ok · `1` runtime / sensor / unassociated state · `2` usage error.
 - Full patterns and schema notes live in [`docs/agents.md`](docs/agents.md).
 
@@ -288,7 +290,7 @@ diting stream --sensors all --duration 5m | jq -c 'select(.type=="roam")'
 
 ## CLI reference
 
-All 18 non-TUI subcommands — `status`, `scan`, `stream`, `calibrate`, `analyze`, `replay`, `troubleshoot`, `checkup`, `outages`, `history`, `devices`, `report`, `companion`, `daemon`, `capture`, `setup`, `update`, `capabilities` — run headlessly without launching the dashboard:
+All 19 non-TUI subcommands — `status`, `scan`, `stream`, `calibrate`, `analyze`, `replay`, `troubleshoot`, `checkup`, `outages`, `history`, `devices`, `notify`, `report`, `companion`, `daemon`, `capture`, `setup`, `update`, `capabilities` — run headlessly without launching the dashboard:
 
 ```bash
 diting --lang zh                              # launch TUI in Chinese (autodetects zh_CN locale by default)
@@ -303,6 +305,7 @@ diting checkup [--no-ports] [--no-wifi] [--no-ble] [--no-gateway] [--json]
 diting outages [--days 7] [--raw] [--json]    # recorded Wi-Fi / gateway / WAN outage history & uptime %
 diting history [--since 7d] [--category all|outages|network|devices|security] [--search Q] [--markdown] [--json]
 diting devices [list|trust|flag|reset|trust-active] [ID] [--unconfirmed] [--active] [--alias NAME] [--json]
+diting notify [status|mode|snooze|resume|desktop|mobile|cooldown|category|quiet-hours] [--json]
 diting report [--days 7] [--markdown] [--json]    # 7-day stability score, fault attribution & newcomer dwell
 diting daemon <install|uninstall|start|stop|restart|status|logs> [--json]
 diting companion <pair|status|unpair|camera> [--relay URL] [--json]
@@ -335,8 +338,8 @@ Copy each AP's management MAC from your controller's AP list (Ubiquiti, Aruba, H
 | Variable | Default | Effect |
 |---|---|---|
 | `DITING_LANG` | autodetected | Interface language (`en` or `zh`), equivalent to `--lang`. |
-| `DITING_CONFIG_DIR` | `~/.config/diting` (`$XDG_CONFIG_HOME/diting`) | Directory for `aps.yaml`, `scenes.yaml`, `diting-familiarity.json`, and `diting-companion.json` (falls back to existing `./<file>` in CWD). |
-| `DITING_STATE_DIR` | `~/.diting` | Runtime directory for `daemon-status.json`, `daemon.lock`, `outages.jsonl`, managed `capture` sessions, and rolling daemon logs. |
+| `DITING_CONFIG_DIR` | `~/.config/diting` (`$XDG_CONFIG_HOME/diting`) | Directory for `aps.yaml`, `scenes.yaml`, `notifications.json`, `diting-familiarity.json`, and `diting-companion.json` (falls back to existing `./<file>` in CWD). |
+| `DITING_STATE_DIR` | `~/.diting` | Runtime directory for `daemon-status.json`, `daemon.lock`, `diting-outages.jsonl`, managed `capture` sessions, and rolling daemon logs. |
 | `DITING_INVENTORY` | `~/.config/diting/aps.yaml` | Explicit path to `aps.yaml`. |
 | `DITING_SCENES_FILE` | `~/.config/diting/scenes.yaml` | Explicit path to `scenes.yaml`; `DITING_SCENE` overrides the active scene directly. |
 | `DITING_HELPER` | auto-discovered | Explicit path to `diting.app` (or legacy `diting-tianer.app`). Search order: `<repo>/helper/diting.app` → `/Applications/diting.app` → `~/Applications/diting.app` → `~/Library/Application Support/diting/diting.app`. |

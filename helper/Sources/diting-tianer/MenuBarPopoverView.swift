@@ -609,6 +609,47 @@ func localizeCheckupTitle(_ raw: String, zh: Bool) -> String {
     }
 }
 
+struct NotificationPrefsSnapshot: Equatable {
+    var mode: String = "important" // "off" | "threats_only" | "important" | "all"
+    var snoozed: Bool = false
+    var snoozeUntil: String? = nil
+    var desktopBanners: Bool = false
+    var mobilePush: Bool = true
+    var cooldownS: Int = 900
+
+    static func parse(_ raw: [String: Any]?, nowEpoch: Double = Date().timeIntervalSince1970) -> NotificationPrefsSnapshot {
+        guard let raw else { return NotificationPrefsSnapshot() }
+        var p = NotificationPrefsSnapshot()
+        if let m = (raw["mode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           ["off", "threats_only", "important", "all"].contains(m) {
+            p.mode = m
+        }
+        if let db = raw["desktop_banners"] as? Bool { p.desktopBanners = db }
+        if let mp = raw["mobile_push"] as? Bool { p.mobilePush = mp }
+        if let cd = (raw["cooldown_s"] as? NSNumber)?.intValue { p.cooldownS = max(0, cd) }
+        if let su = (raw["snooze_until"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !su.isEmpty {
+            p.snoozeUntil = su
+            if let exp = parseISO8601EpochSeconds(su) {
+                p.snoozed = exp > nowEpoch
+            }
+        }
+        if let explicitSnoozed = raw["snoozed"] as? Bool {
+            p.snoozed = explicitSnoozed
+        }
+        return p
+    }
+}
+
+struct CheckupGatewayDetailItem: Equatable, Identifiable {
+    var id: String
+    var code: String
+    var severity: String
+    var title: String
+    var why: String
+    var remediation: String
+}
+
 struct CheckupGatewaySnapshot: Equatable {
     var gatewayIP: String? = nil
     var verdict: String = "unavailable" // "clear" | "findings" | "unavailable"
@@ -618,6 +659,7 @@ struct CheckupGatewaySnapshot: Equatable {
     var riskyPorts: [Int] = []
     var dnsHijacked: Bool = false
     var findings: [String] = []
+    var findingsDetail: [CheckupGatewayDetailItem] = []
 }
 
 struct CheckupReportSnapshot: Equatable {
@@ -626,6 +668,7 @@ struct CheckupReportSnapshot: Equatable {
     var lanHostsScanned: Int = 0
     var wifiApsScanned: Int = 0
     var bleDevicesScanned: Int = 0
+    var knownCamerasCount: Int = 0
     var portsProbed: Bool = false
     var wifiProbed: Bool = false
     var bleProbed: Bool = false
@@ -675,6 +718,7 @@ struct CheckupReportSnapshot: Equatable {
         snap.lanHostsScanned = (obj["lan_hosts_scanned"] as? Int) ?? 0
         snap.wifiApsScanned = (obj["wifi_aps_scanned"] as? Int) ?? 0
         snap.bleDevicesScanned = (obj["ble_devices_scanned"] as? Int) ?? 0
+        snap.knownCamerasCount = (obj["known_cameras_count"] as? Int) ?? 0
         snap.portsProbed = (obj["ports_probed"] as? Bool) ?? false
         snap.wifiProbed = (obj["wifi_probed"] as? Bool) ?? false
         snap.bleProbed = (obj["ble_probed"] as? Bool) ?? false
@@ -682,7 +726,13 @@ struct CheckupReportSnapshot: Equatable {
         snap.errors = (obj["errors"] as? [String]) ?? []
 
         if let lanArr = obj["lan_findings"] as? [[String: Any]] {
-            snap.lanFindings = lanArr.enumerated().map { idx, item in
+            var knownCount = 0
+            var unknownFindings: [CheckupFindingItem] = []
+            for (idx, item) in lanArr.enumerated() {
+                if (item["known_device"] as? Bool) == true {
+                    knownCount += 1
+                    continue
+                }
                 let ip = (item["ip"] as? String) ?? ""
                 let mac = (item["mac"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let label = (item["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -690,17 +740,21 @@ struct CheckupReportSnapshot: Equatable {
                 let knownLabel = hostLabelsByIP[ip]
                 let title = (label?.isEmpty == false ? label! : (knownLabel?.isEmpty == false ? knownLabel! : (vendor?.isEmpty == false ? vendor! : ip)))
                 let sub = (title == ip || ip.isEmpty) ? nil : ip
-                return CheckupFindingItem(
-                    id: "lan:\(idx):\(ip)",
-                    plane: "lan",
-                    title: title.isEmpty ? "LAN Host" : title,
-                    subtitle: sub,
-                    confidence: (item["confidence"] as? String) ?? "medium",
-                    reasons: (item["reasons"] as? [String]) ?? [],
-                    hostIP: ip.isEmpty ? nil : ip,
-                    hostMAC: (mac?.isEmpty == false) ? mac : nil
+                unknownFindings.append(
+                    CheckupFindingItem(
+                        id: "lan:\(idx):\(ip)",
+                        plane: "lan",
+                        title: title.isEmpty ? "LAN Host" : title,
+                        subtitle: sub,
+                        confidence: (item["confidence"] as? String) ?? "medium",
+                        reasons: (item["reasons"] as? [String]) ?? [],
+                        hostIP: ip.isEmpty ? nil : ip,
+                        hostMAC: (mac?.isEmpty == false) ? mac : nil
+                    )
                 )
             }
+            snap.lanFindings = unknownFindings
+            snap.knownCamerasCount = max(snap.knownCamerasCount, knownCount)
         }
 
         if let wifiArr = obj["wifi_findings"] as? [[String: Any]] {
@@ -774,6 +828,23 @@ struct CheckupReportSnapshot: Equatable {
             }
             gw.dnsHijacked = (gwObj["dns_nxdomain_hijacked"] as? Bool) ?? false
             gw.findings = (gwObj["findings"] as? [String]) ?? []
+            if let detArr = gwObj["findings_detail"] as? [[String: Any]] {
+                gw.findingsDetail = detArr.enumerated().compactMap { idx, d in
+                    let title = ((d["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let why = ((d["why"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let rem = ((d["remediation"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !title.isEmpty || !why.isEmpty else { return nil }
+                    let code = (d["code"] as? String) ?? "gw_\(idx)"
+                    return CheckupGatewayDetailItem(
+                        id: "\(code):\(idx)",
+                        code: code,
+                        severity: (d["severity"] as? String) ?? "medium",
+                        title: title.replacingOccurrences(of: "…", with: ".."),
+                        why: why.replacingOccurrences(of: "…", with: ".."),
+                        remediation: rem.replacingOccurrences(of: "…", with: "..")
+                    )
+                }
+            }
             snap.gateway = gw
         }
 
@@ -884,6 +955,7 @@ struct MenuSnapshot: Equatable {
     var companionRelayURL: String? = nil
     var companionQRURI: String? = nil
     var weekly: WeeklySummarySnapshot? = nil
+    var notificationPrefs: NotificationPrefsSnapshot = NotificationPrefsSnapshot()
 
     var isAssociated: Bool {
         ssid != nil || linkState == "associated" || rssiDbm != nil
@@ -956,6 +1028,8 @@ final class MenuBarViewModel: ObservableObject {
     @Published var cliAvailable: Bool = false
 
     @Published var daemonBusy: Bool = false
+    @Published var notificationsExpanded: Bool = false
+    @Published var notifyBusy: Bool = false
     @Published var pairingExpanded: Bool = false
     @Published var pairingBusy: Bool = false
     @Published var cameraBusy: Bool = false
@@ -1004,6 +1078,11 @@ final class MenuBarViewModel: ObservableObject {
     var onToggleDaemon: (() -> Void)?
     var onRestartDaemon: (() -> Void)?
     var onToggleLoginItem: (() -> Void)?
+    var onSetNotificationMode: ((_ mode: String) -> Void)?
+    var onSnoozeNotifications: ((_ duration: String) -> Void)?
+    var onResumeNotifications: (() -> Void)?
+    var onToggleDesktopBanners: (() -> Void)?
+    var onToggleMobilePush: (() -> Void)?
     var onMintOrRotatePairing: (() -> Void)?
     var onUnpair: (() -> Void)?
     var onToggleCamera: (() -> Void)?
@@ -1048,6 +1127,9 @@ final class MenuBarViewModel: ObservableObject {
     }
 
     private func collapseOtherDrawers(except target: String) {
+        if target != "notifications" {
+            notificationsExpanded = false
+        }
         if target != "pairing" {
             pairingExpanded = false
             probeTask?.cancel()
@@ -1062,6 +1144,16 @@ final class MenuBarViewModel: ObservableObject {
         if target != "history" {
             historyExpanded = false
         }
+    }
+
+    func toggleNotificationsDrawer() {
+        inlineNotice = nil
+        if notificationsExpanded {
+            notificationsExpanded = false
+            return
+        }
+        collapseOtherDrawers(except: "notifications")
+        notificationsExpanded = true
     }
 
     func togglePairingDrawer() {
@@ -1380,6 +1472,10 @@ struct MenuBarPopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             headerBar
+            if vm.notificationsExpanded {
+                dividerLine
+                notificationsSection
+            }
             dividerLine
             liveLinkSection
             if vm.devicesExpanded {
@@ -1412,10 +1508,12 @@ struct MenuBarPopoverView: View {
             .frame(height: 1)
     }
 
-    // MARK: Zone 1 — Header Bar (symmetrical 12pt vertical padding)
+    // MARK: Zone 1 — Calm Monochrome Header Bar (symmetrical 12pt vertical padding)
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
+        let np = vm.snapshot.notificationPrefs
+        let alertsMuted = (np.mode == "off") || np.snoozed
+        return HStack(spacing: 8) {
             DitingBeastMarkView(
                 width: 21,
                 color: vm.snapshot.daemonRunning
@@ -1426,9 +1524,18 @@ struct MenuBarPopoverView: View {
                 .font(.system(size: 14, weight: .bold, design: .monospaced))
                 .foregroundStyle(DitingPopoverTheme.fgPrimary)
 
-            statusCapsule
+            headerStatusLabel
 
             Spacer(minLength: 4)
+
+            PopoverIconButton(
+                symbol: alertsMuted ? "bell.slash" : "bell",
+                help: tr("Notifications & startup settings", "通知与自启设置"),
+                active: vm.notificationsExpanded || alertsMuted,
+                disabled: !vm.cliAvailable
+            ) {
+                vm.toggleNotificationsDrawer()
+            }
 
             PopoverIconButton(
                 symbol: "qrcode",
@@ -1464,7 +1571,7 @@ struct MenuBarPopoverView: View {
         .padding(.vertical, 12)
     }
 
-    private var statusCapsule: some View {
+    private var headerStatusLabel: some View {
         let running = vm.snapshot.daemonRunning
         let dotColor: Color = {
             switch dotStateForSnapshot(vm.snapshot) {
@@ -1474,48 +1581,238 @@ struct MenuBarPopoverView: View {
             case .alert: return DitingPopoverTheme.alertRed
             }
         }()
-        let scenePart: String = {
-            guard running, let sc = vm.snapshot.scene, !sc.isEmpty else { return "" }
-            return " · \(localizedScene(sc))"
+        let label: String = {
+            guard running else { return tr("Stopped", "未运行") }
+            if let sc = vm.snapshot.scene, !sc.isEmpty {
+                return localizedScene(sc)
+            }
+            return tr("Active", "监听中")
         }()
-        let label = running
-            ? (tr("running", "运行中") + scenePart)
-            : tr("stopped", "未运行")
 
         return HStack(spacing: 5) {
             Circle()
                 .fill(dotColor)
                 .frame(width: 6, height: 6)
             Text(label)
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(running ? DitingPopoverTheme.fgSecondary : DitingPopoverTheme.fgTertiary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(
-            Capsule()
-                .fill(DitingPopoverTheme.bgElevated)
-        )
+        .padding(.leading, 2)
     }
 
-    // MARK: Zone 2 — Live Wi-Fi Link, Radio KPIs & Daemon Auto-Start
+    // MARK: Zone 1B — Inline Notifications & Startup Settings Drawer
 
-    private var loginAutoStartPill: some View {
-        PopoverPillButton(
-            title: vm.snapshot.plistInstalled
-                ? tr("Auto-start: On", "开机自启：开")
-                : tr("Auto-start: Off", "开机自启：关"),
-            symbol: vm.snapshot.plistInstalled ? "checkmark.circle.fill" : "circle",
-            tint: vm.snapshot.plistInstalled ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgTertiary,
-            disabled: !vm.cliAvailable || vm.daemonBusy,
-            helpText: tr(
-                "Launch diting background daemon automatically when you log in to macOS",
-                "登录 macOS 时自动在后台启动 diting 守护进程"
-            )
-        ) {
-            vm.onToggleLoginItem?()
+    private var notificationsSection: some View {
+        let np = vm.snapshot.notificationPrefs
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Text(tr("Notifications & Startup", "通知与启动设置"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DitingPopoverTheme.fgPrimary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                PopoverIconButton(
+                    symbol: "xmark",
+                    help: tr("Close settings", "收起设置")
+                ) {
+                    vm.notificationsExpanded = false
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(tr("Alert level", "提醒范围"))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
+
+                HStack(spacing: 5) {
+                    notifyModeChip("important", label: tr("Important", "仅重要"), current: np.mode)
+                    notifyModeChip("threats_only", label: tr("Security", "仅安全"), current: np.mode)
+                    notifyModeChip("all", label: tr("All", "全部"), current: np.mode)
+                    notifyModeChip("off", label: tr("Off", "关闭"), current: np.mode)
+                    Spacer(minLength: 0)
+                }
+
+                Text(notifyModeSummaryText(np.mode))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 6) {
+                if np.snoozed {
+                    Text(tr("Paused temporarily", "当前已暂停提醒"))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(DitingPopoverTheme.brandOrange)
+                    PopoverPillButton(
+                        title: tr("Resume", "恢复提醒"),
+                        tint: DitingPopoverTheme.brandOrange,
+                        disabled: vm.notifyBusy
+                    ) {
+                        vm.onResumeNotifications?()
+                    }
+                } else {
+                    Text(tr("Temporary pause", "临时免打扰"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                    PopoverPillButton(
+                        title: tr("1h", "暂停 1h"),
+                        disabled: vm.notifyBusy || np.mode == "off"
+                    ) {
+                        vm.onSnoozeNotifications?("1h")
+                    }
+                    PopoverPillButton(
+                        title: tr("8h", "暂停 8h"),
+                        disabled: vm.notifyBusy || np.mode == "off"
+                    ) {
+                        vm.onSnoozeNotifications?("8h")
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                calmSettingToggleRow(
+                    title: tr("Mac banners", "Mac 桌面弹窗"),
+                    valueText: np.desktopBanners ? tr("On", "开启") : tr("Off", "关闭"),
+                    isOn: np.desktopBanners,
+                    disabled: vm.notifyBusy || np.mode == "off"
+                ) {
+                    vm.onToggleDesktopBanners?()
+                }
+                calmSettingToggleRow(
+                    title: tr("Phone push", "手机远程推送"),
+                    valueText: np.mobilePush ? tr("On", "开启") : tr("Off", "关闭"),
+                    isOn: np.mobilePush,
+                    disabled: vm.notifyBusy || np.mode == "off"
+                ) {
+                    vm.onToggleMobilePush?()
+                }
+                calmSettingToggleRow(
+                    title: tr("Launch at login", "登录 Mac 时自动启动"),
+                    valueText: vm.snapshot.plistInstalled ? tr("On", "开启") : tr("Off", "关闭"),
+                    isOn: vm.snapshot.plistInstalled,
+                    disabled: !vm.cliAvailable || vm.daemonBusy
+                ) {
+                    vm.onToggleLoginItem?()
+                }
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 5).fill(DitingPopoverTheme.bgPanel))
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func notifyModeChip(_ mode: String, label: String, current: String) -> some View {
+        let selected = current == mode
+        return Button {
+            vm.onSetNotificationMode?(mode)
+        } label: {
+            Text(label)
+                .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? DitingPopoverTheme.fgPrimary : DitingPopoverTheme.fgSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(selected ? DitingPopoverTheme.bgHover : DitingPopoverTheme.bgPanel)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(
+                            selected ? Color.white.opacity(0.28) : Color.white.opacity(0.07),
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(vm.notifyBusy)
+    }
+
+    private func notifyModeSummaryText(_ mode: String) -> String {
+        switch mode {
+        case "off":
+            return tr(
+                "All Mac banners and phone pushes are silenced.",
+                "已关闭所有 Mac 弹窗与手机推送，仅在面板内静默记录。"
+            )
+        case "threats_only":
+            return tr(
+                "Only notify on Wi-Fi spoofing, ARP tampering, or tracking risks.",
+                "仅在检测到钓鱼热点、网关篡改或疑似追踪器时提醒。"
+            )
+        case "all":
+            return tr(
+                "Notify on security risks, internet drops, new home devices, and link jitter.",
+                "对安全风险、断网、家庭新设备与明显网络抖动均发送提醒。"
+            )
+        default:
+            return tr(
+                "Only notify on security risks, real internet drops, and new devices at home.",
+                "仅在安全风险、真实断网或家庭网络出现陌生设备时提醒。"
+            )
+        }
+    }
+
+    private func calmSettingToggleRow(
+        title: String,
+        valueText: String,
+        isOn: Bool,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            Button(action: action) {
+                Text(valueText)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(isOn ? DitingPopoverTheme.fgPrimary : DitingPopoverTheme.fgTertiary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(isOn ? DitingPopoverTheme.bgHover : DitingPopoverTheme.bgElevated)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .strokeBorder(
+                                isOn ? Color.white.opacity(0.22) : Color.white.opacity(0.07),
+                                lineWidth: 1
+                            )
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .opacity(disabled ? 0.45 : 1.0)
+        }
+    }
+
+    // MARK: Zone 2 — Calm Live Wi-Fi Verdict, Metrics Strip & Home Review Callout
+
+    private var quietLoginToggleLink: some View {
+        Button {
+            vm.onToggleLoginItem?()
+        } label: {
+            Text(
+                vm.snapshot.plistInstalled
+                    ? tr("Launch at login: On", "开机自启：开")
+                    : tr("Launch at login: Off", "开机自启：关")
+            )
+            .font(.system(size: 11))
+            .foregroundStyle(DitingPopoverTheme.fgTertiary)
+            .lineLimit(1)
+        }
+        .buttonStyle(.plain)
+        .disabled(!vm.cliAvailable || vm.daemonBusy)
     }
 
     @ViewBuilder
@@ -1549,16 +1846,79 @@ struct MenuBarPopoverView: View {
         }
     }
 
+    private var liveVerdictAndTint: (text: String, color: Color) {
+        if !vm.snapshot.isAssociated {
+            return (
+                tr(
+                    "Wi-Fi is disconnected — connect to a network to monitor link quality.",
+                    "当前未连接 Wi-Fi，连接网络后将自动持续监测。"
+                ),
+                DitingPopoverTheme.alertRed
+            )
+        }
+        if let loss = vm.snapshot.wanLossPct, loss >= 20.0 {
+            return (
+                tr(
+                    "Internet connection is dropping packets (\(Int(loss.rounded()))% loss) — check optical modem or ISP.",
+                    "外网连接出现明显丢包（\(Int(loss.rounded()))%），建议检查光猫或运营商线路。"
+                ),
+                DitingPopoverTheme.alertRed
+            )
+        }
+        if let loss = vm.snapshot.wanLossPct, loss >= 3.0 {
+            return (
+                tr(
+                    "Internet upstream has minor packet loss (\(Int(loss.rounded()))%) — calls may stutter.",
+                    "外网出现轻微丢包（\(Int(loss.rounded()))%），音视频通话可能偶发卡顿。"
+                ),
+                DitingPopoverTheme.brandOrange
+            )
+        }
+        if let gw = vm.snapshot.gatewayRttMs, gw >= 35.0 {
+            return (
+                tr(
+                    "High delay to your router (\(Int(gw.rounded())) ms) — local Wi-Fi interference or router load.",
+                    "到路由器的内网延迟偏高（\(Int(gw.rounded())) ms），可能受同频干扰或路由器负载影响。"
+                ),
+                DitingPopoverTheme.brandOrange
+            )
+        }
+        if let wan = vm.snapshot.wanRttMs, wan >= 110.0 {
+            return (
+                tr(
+                    "Internet response is slow (\(Int(wan.rounded())) ms) — router is fine, upstream ISP is congested.",
+                    "外网响应偏慢（\(Int(wan.rounded())) ms），内网正常，建议留意运营商网络波动。"
+                ),
+                DitingPopoverTheme.brandOrange
+            )
+        }
+        if let rssi = vm.snapshot.rssiDbm, rssi <= -74 {
+            return (
+                tr(
+                    "Weak Wi-Fi signal (\(rssi) dBm) — move closer to the router or switch band.",
+                    "当前 Wi-Fi 信号偏弱（\(rssi) dBm），建议靠近路由器或切换频段。"
+                ),
+                DitingPopoverTheme.brandOrange
+            )
+        }
+        return (
+            tr(
+                "Wi-Fi and internet are working normally.",
+                "当前 Wi-Fi 与外网连接流畅。"
+            ),
+            DitingPopoverTheme.fgSecondary
+        )
+    }
+
     @ViewBuilder
     private var liveLinkSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Live Wi-Fi association row — always populated in <50ms via CoreWLAN + SCDynamicStore
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: vm.snapshot.isAssociated ? "wifi" : "wifi.slash")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(
                         vm.snapshot.isAssociated
-                            ? DitingPopoverTheme.infoCyan
+                            ? DitingPopoverTheme.fgSecondary
                             : DitingPopoverTheme.alertRed
                     )
 
@@ -1566,33 +1926,25 @@ struct MenuBarPopoverView: View {
 
                 Spacer(minLength: 6)
 
-                if vm.snapshot.daemonRunning {
-                    loginAutoStartPill
-                } else if let rssi = vm.snapshot.rssiDbm {
+                if !vm.snapshot.daemonRunning, let rssi = vm.snapshot.rssiDbm {
                     Text("\(String(rssi)) dBm")
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(rssiColor(rssi))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(DitingPopoverTheme.bgPanel)
-                        )
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(calmRssiColor(rssi))
                 }
             }
 
             if !vm.snapshot.daemonRunning {
                 VStack(alignment: .leading, spacing: 9) {
                     Text(tr(
-                        "(daemon stopped — 7×24 link probes, LAN/BLE inventory, and mobile sync are paused)",
-                        "（守护进程未运行 — 7×24 链路探测、局域网/蓝牙盘点与手机同步已暂停）"
+                        "(background monitoring is paused — start daemon for continuous link health and device tracking)",
+                        "（后台监测未运行 — 启动守护进程即可开启断网归因与设备核查）"
                     ))
                     .font(.system(size: 11))
                     .italic()
                     .foregroundStyle(DitingPopoverTheme.fgSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 8) {
+                    HStack(spacing: 10) {
                         PopoverPillButton(
                             title: vm.daemonBusy
                                 ? tr("Starting…", "正在启动…")
@@ -1604,174 +1956,166 @@ struct MenuBarPopoverView: View {
                             vm.onToggleDaemon?()
                         }
 
-                        loginAutoStartPill
+                        quietLoginToggleLink
 
                         Spacer(minLength: 0)
                     }
                 }
             } else {
-                // 3-Column Monospaced KPI Readouts
-                HStack(spacing: 8) {
-                    kpiCell(
-                        label: tr("SIGNAL", "信号强度"),
+                let verdict = liveVerdictAndTint
+                Text(verdict.text)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(verdict.color)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                // Single calm monochrome telemetry strip (only degraded metrics take color)
+                HStack(spacing: 5) {
+                    calmMetricPair(
+                        label: tr("Signal", "信号"),
                         value: vm.snapshot.rssiDbm.map { "\($0) dBm" } ?? "—",
-                        valueColor: rssiColor(vm.snapshot.rssiDbm)
+                        valueColor: calmRssiColor(vm.snapshot.rssiDbm)
                     )
-                    kpiCell(
-                        label: tr("GATEWAY", "网关延迟"),
-                        value: vm.snapshot.gatewayRttMs.map { String(format: "%.1f ms", $0) } ?? "—",
-                        valueColor: rttColor(vm.snapshot.gatewayRttMs, warn: 25, bad: 80)
+                    metricDotSeparator
+                    calmMetricPair(
+                        label: tr("Router", "路由"),
+                        value: vm.snapshot.gatewayRttMs.map { String(format: "%.0f ms", $0) } ?? "—",
+                        valueColor: calmRttColor(vm.snapshot.gatewayRttMs, warn: 25, bad: 80)
                     )
-                    kpiCell(
-                        label: tr("WAN / ISP", "外网延迟"),
-                        value: wanValueText,
-                        valueColor: wanValueColor
+                    metricDotSeparator
+                    calmMetricPair(
+                        label: tr("Internet", "外网"),
+                        value: compactWanMetricText,
+                        valueColor: calmWanColor
                     )
+                    Spacer(minLength: 4)
+                    Button {
+                        vm.toggleDevicesDrawer(filter: .online)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(tr("\(vm.snapshot.lanCount) devices", "\(vm.snapshot.lanCount) 台设备"))
+                                .font(.system(size: 11, weight: .medium))
+                            Image(systemName: (vm.devicesExpanded && vm.devicesFilter == .online) ? "chevron.up" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        .foregroundStyle(
+                            (vm.devicesExpanded && vm.devicesFilter == .online)
+                                ? DitingPopoverTheme.brandOrange
+                                : DitingPopoverTheme.fgSecondary
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!vm.cliAvailable)
+                    .help(tr("View active Wi-Fi/LAN devices", "查看当前在线局域网设备"))
                 }
 
-                // Environment Inventory Strip + Daemon PID
-                HStack(spacing: 6) {
-                    interactiveInventoryBadge(
-                        symbol: "network",
-                        text: tr("LAN \(vm.snapshot.lanCount)", "局域网 \(vm.snapshot.lanCount) 台"),
-                        tint: DitingPopoverTheme.fgSecondary,
-                        active: vm.devicesExpanded && vm.devicesFilter == .online,
-                        helpText: tr(
-                            "Inspect active LAN hosts and manage device trust",
-                            "查看当前在线局域网设备并管理信任状态"
-                        )
-                    ) {
-                        vm.toggleDevicesDrawer(filter: .online)
-                    }
-                    inventoryBadge(
-                        symbol: "dot.radiowaves.left.and.right",
-                        text: tr("BLE \(vm.snapshot.bleCount)", "蓝牙 \(vm.snapshot.bleCount) 个"),
-                        tint: DitingPopoverTheme.fgSecondary
-                    )
-                    if let unconf = vm.snapshot.weekly?.unconfirmedLanCount, unconf > 0 {
-                        interactiveInventoryBadge(
-                            symbol: "exclamationmark.shield",
-                            text: tr("\(unconf) unconfirmed", "未确认 \(unconf) 台"),
-                            tint: DitingPopoverTheme.brandOrange,
-                            active: vm.devicesExpanded && vm.devicesFilter == .unconfirmed,
-                            chevron: vm.devicesExpanded && vm.devicesFilter == .unconfirmed ? "chevron.up" : "chevron.down",
-                            helpText: tr(
-                                "Review unconfirmed devices — confirm known household devices or flag unknown peers",
-                                "核查未确认设备 — 确认自家已知设备或标记可疑终端"
-                            )
-                        ) {
-                            vm.toggleDevicesDrawer(filter: .unconfirmed)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    if let pid = vm.snapshot.daemonPid {
-                        Text("pid \(String(pid))")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(DitingPopoverTheme.fgTertiary)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
+                homeUnconfirmedCalloutView
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
     }
 
-    private func kpiCell(label: String, value: String, valueColor: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(DitingPopoverTheme.fgTertiary)
-                .lineLimit(1)
-            Text(value)
-                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(valueColor)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 4)
-                .fill(DitingPopoverTheme.bgPanel)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 4)
-                .strokeBorder(Color.white.opacity(0.07), lineWidth: 1)
-        )
+    private var metricDotSeparator: some View {
+        Text("·")
+            .font(.system(size: 10.5))
+            .foregroundStyle(DitingPopoverTheme.fgTertiary)
     }
 
-    private func inventoryBadge(symbol: String, text: String, tint: Color) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: symbol)
-                .font(.system(size: 10.5, weight: .medium))
-            Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
+    private func calmMetricPair(label: String, value: String, valueColor: Color) -> some View {
+        HStack(spacing: 3) {
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(DitingPopoverTheme.fgTertiary)
+            Text(value)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(valueColor)
         }
         .fixedSize(horizontal: true, vertical: false)
-        .foregroundStyle(tint)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(
-            RoundedRectangle(cornerRadius: 4)
-                .fill(DitingPopoverTheme.bgPanel)
-        )
     }
 
-    private func interactiveInventoryBadge(
-        symbol: String,
-        text: String,
-        tint: Color,
-        active: Bool,
-        chevron: String? = nil,
-        helpText: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.system(size: 10.5, weight: .medium))
-                Text(text)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                if let chevron {
-                    Image(systemName: chevron)
-                        .font(.system(size: 8.5, weight: .bold))
+    @ViewBuilder
+    private var homeUnconfirmedCalloutView: some View {
+        let activeScene = (vm.snapshot.scene ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isSharedScene = activeScene == "office" || activeScene == "public"
+        let rawUnconf = vm.snapshot.weekly?.unconfirmedLanCount ?? 0
+        let topList = vm.snapshot.weekly?.topUnconfirmed ?? []
+        let unconf = max(rawUnconf, topList.count)
+
+        if !isSharedScene && unconf > 0 {
+            let leadName: String? = topList.first.map { dev in
+                let cleanId = dev.id.replacingOccurrences(of: "…", with: "..")
+                if let alias = dev.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
+                    return alias.replacingOccurrences(of: "…", with: "..")
                 }
+                if let lbl = dev.label?.trimmingCharacters(in: .whitespacesAndNewlines), !lbl.isEmpty {
+                    return lbl.replacingOccurrences(of: "…", with: "..")
+                }
+                if let vendor = dev.vendor?.trimmingCharacters(in: .whitespacesAndNewlines), !vendor.isEmpty {
+                    return vendor
+                }
+                return cleanId
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(active ? DitingPopoverTheme.brandOrange : tint)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(active ? DitingPopoverTheme.brandOrange.opacity(0.16) : DitingPopoverTheme.bgPanel)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 4)
-                    .strokeBorder(
-                        active ? DitingPopoverTheme.brandOrange.opacity(0.45) : Color.white.opacity(0.08),
-                        lineWidth: 1
+            let summaryText: String = {
+                if let lead = leadName, !lead.isEmpty {
+                    if unconf > 1 {
+                        return tr(
+                            "\(lead) +\(unconf - 1) unreviewed on home Wi-Fi",
+                            "\(lead) 等 \(unconf) 台家庭设备尚未确认"
+                        )
+                    }
+                    return tr(
+                        "\(lead) is unreviewed on home Wi-Fi",
+                        "\(lead) 尚未确认是否为自家设备"
                     )
-            )
+                }
+                return tr(
+                    "\(unconf) devices on home Wi-Fi haven't been reviewed yet",
+                    "家庭网络中有 \(unconf) 台设备尚未确认归属"
+                )
+            }()
+
+            Button {
+                vm.toggleDevicesDrawer(filter: .unconfirmed)
+            } label: {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(DitingPopoverTheme.brandOrange)
+                        .frame(width: 5.5, height: 5.5)
+                    Text(summaryText)
+                        .font(.system(size: 11))
+                        .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Text(tr("Review", "去核查"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(DitingPopoverTheme.brandOrange)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: (vm.devicesExpanded && vm.devicesFilter == .unconfirmed) ? "chevron.up" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(DitingPopoverTheme.brandOrange)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 5).fill(DitingPopoverTheme.bgPanel))
+            }
+            .buttonStyle(.plain)
+            .disabled(!vm.cliAvailable)
+            .help(tr(
+                "Mark recognized household devices so diting only alerts on true newcomers",
+                "确认自家已知设备后不再重复提醒，仅在新陌生设备接入时通知"
+            ))
         }
-        .buttonStyle(.plain)
-        .disabled(!vm.cliAvailable)
-        .help(helpText)
     }
 
-    // MARK: Zone 3 — 7-Day Stability & Newcomer Insights (Direction B)
+    // MARK: Zone 3 — Calm 7-Day Network Stability Summary
 
     @ViewBuilder
     private var weeklyHealthSection: some View {
         if let w = vm.snapshot.weekly {
-            let gradeTint = gradeColor(w.grade)
-
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
-                    Text(tr("7-Day Network Health", "7天网络与设备洞察"))
+                    Text(tr("Past 7 days", "最近 7 天"))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(DitingPopoverTheme.fgSecondary)
                         .lineLimit(1)
@@ -1782,121 +2126,81 @@ struct MenuBarPopoverView: View {
 
                     Spacer(minLength: 4)
 
-                    HStack(spacing: 5) {
-                        Text("\(w.score)/100")
-                            .font(.system(size: 12, weight: .bold, design: .monospaced))
-                            .foregroundStyle(DitingPopoverTheme.fgPrimary)
-                        Text(w.grade)
-                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(Color.black)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(gradeTint)
-                            )
-                    }
-                }
-
-                // Uptime + Clickable Outage Attribution drill-down line
-                HStack(spacing: 6) {
-                    Text(String(
-                        format: tr("Uptime %.2f%%", "可用率 %.2f%%"),
-                        w.uptimePct
-                    ))
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(w.uptimePct >= 99.5 ? DitingPopoverTheme.okGreen : DitingPopoverTheme.brandOrange)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                    Text("·")
-                        .foregroundStyle(DitingPopoverTheme.fgTertiary)
-
                     Button {
-                        vm.toggleHistoryDrawer(preferredCategory: "outages", preferredSince: "7d")
+                        vm.onCopyWeeklyReport?()
                     } label: {
-                        HStack(spacing: 4) {
-                            if w.outageCount == 0 {
-                                Text(tr("0 outages", "0 次持续断网"))
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(DitingPopoverTheme.fgSecondary)
-                                    .lineLimit(1)
-                            } else {
-                                Text(tr(
-                                    "Outages \(w.outageCount) (ISP \(w.wanOutages) · GW \(w.routerOutages) · Wi-Fi \(w.wifiOutages))",
-                                    "断网 \(w.outageCount) 次（外网 \(w.wanOutages) · 网关 \(w.routerOutages) · Wi-Fi \(w.wifiOutages)）"
-                                ))
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(
-                                    vm.historyExpanded && vm.historyCategory == "outages"
-                                        ? DitingPopoverTheme.brandOrange
-                                        : DitingPopoverTheme.fgSecondary
-                                )
-                                .lineLimit(1)
-                            }
-                            Image(systemName: (vm.historyExpanded && vm.historyCategory == "outages") ? "chevron.up" : "chevron.right")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                        HStack(spacing: 3) {
+                            Image(systemName: vm.copiedReport ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10, weight: .medium))
+                            Text(vm.copiedReport ? tr("Copied", "已复制") : tr("Copy report", "复制报告"))
+                                .font(.system(size: 11))
                         }
+                        .foregroundStyle(vm.copiedReport ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgTertiary)
                     }
                     .buttonStyle(.plain)
                     .disabled(!vm.cliAvailable)
                     .help(tr(
-                        "Click to inspect 7-day outage timestamps, durations, and fault diagnosis",
-                        "点击查看最近 7 天每次断网的起止时间、持续时长与故障归因"
+                        "Copy 7-day Markdown network stability report to clipboard",
+                        "将最近 7 天网络稳定性 Markdown 报告复制到剪贴板"
                     ))
-
-                    Spacer(minLength: 0)
                 }
 
-                // Jitter pattern + newcomer summary + clear Copy 7d Report button
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if let peak = w.peakIssueWindow {
-                            Text(tr("Peak jitter: \(peak)", "高频抖动时段：\(peak)"))
-                                .font(.system(size: 11))
-                                .foregroundStyle(DitingPopoverTheme.brandOrange)
-                                .lineLimit(1)
+                Button {
+                    vm.toggleHistoryDrawer(preferredCategory: "outages", preferredSince: "7d")
+                } label: {
+                    HStack(spacing: 5) {
+                        if w.outageCount == 0 {
+                            Text(String(
+                                format: tr(
+                                    "No internet drops in 7 days (%.2f%% uptime)",
+                                    "近 7 天无断网记录（可用率 %.2f%%）"
+                                ),
+                                w.uptimePct
+                            ))
+                            .font(.system(size: 11))
+                            .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                            .lineLimit(1)
                         } else {
-                            Text(tr("Jitter: no recurring peak", "抖动规律：无周期性高峰"))
-                                .font(.system(size: 11))
-                                .foregroundStyle(DitingPopoverTheme.fgTertiary)
-                                .lineLimit(1)
+                            Text(String(
+                                format: tr(
+                                    "%d brief drops (%.1f%% uptime · %d ISP, %d router, %d Wi-Fi)",
+                                    "发生 %d 次短暂中断（可用率 %.1f%% · 外网 %d / 路由 %d / Wi-Fi %d）"
+                                ),
+                                w.outageCount,
+                                w.uptimePct,
+                                w.wanOutages,
+                                w.routerOutages,
+                                w.wifiOutages
+                            ))
+                            .font(.system(size: 11))
+                            .foregroundStyle(
+                                (vm.historyExpanded && vm.historyCategory == "outages")
+                                    ? DitingPopoverTheme.brandOrange
+                                    : DitingPopoverTheme.fgPrimary
+                            )
+                            .lineLimit(1)
                         }
-
-                        Text(tr(
-                            "7d newcomers: +\(w.newLanCount) LAN · +\(w.newBleCount) BLE",
-                            "7天新出现：LAN +\(w.newLanCount) · BLE +\(w.newBleCount)"
-                        ))
-                        .font(.system(size: 11))
-                        .foregroundStyle(DitingPopoverTheme.fgTertiary)
-                        .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    PopoverPillButton(
-                        title: vm.copiedReport
-                            ? tr("Copied Report", "已复制报告")
-                            : tr("Copy 7d Report", "复制 7 天报告"),
-                        symbol: vm.copiedReport ? "checkmark" : "doc.on.doc",
-                        tint: vm.copiedReport ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgSecondary,
-                        disabled: !vm.cliAvailable,
-                        helpText: tr(
-                            "Copy 7-day Markdown network stability & newcomer report to clipboard",
-                            "将最近 7 天网络稳定性与新设备 Markdown 报告复制到剪贴板"
-                        )
-                    ) {
-                        vm.onCopyWeeklyReport?()
+                        Spacer(minLength: 2)
+                        Image(systemName: (vm.historyExpanded && vm.historyCategory == "outages") ? "chevron.up" : "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(DitingPopoverTheme.fgTertiary)
                     }
                 }
+                .buttonStyle(.plain)
+                .disabled(!vm.cliAvailable)
+                .help(tr(
+                    "Click to inspect 7-day outage timestamps, durations, and fault diagnosis",
+                    "点击查看最近 7 天每次断网的起止时间、持续时长与故障归因"
+                ))
 
-                if !w.topUnconfirmed.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(Array(w.topUnconfirmed.prefix(2))) { dev in
-                            weeklyUnconfirmedRow(dev)
-                        }
-                    }
-                    .padding(.top, 2)
+                if let peak = w.peakIssueWindow {
+                    Text(tr(
+                        "Slowdowns clustered around \(peak)",
+                        "网络波动多集中在 \(peak)"
+                    ))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(DitingPopoverTheme.brandOrange)
+                    .lineLimit(1)
                 }
             }
             .padding(.horizontal, 16)
@@ -1904,7 +2208,7 @@ struct MenuBarPopoverView: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Text(tr("7-Day Network Health", "7天网络与设备洞察"))
+                    Text(tr("Past 7 days", "最近 7 天"))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(DitingPopoverTheme.fgSecondary)
                         .lineLimit(1)
@@ -1918,7 +2222,7 @@ struct MenuBarPopoverView: View {
                             "（正在采集首批 7 天网络稳定性与设备基线）"
                         )
                         : tr(
-                            "(no 7-day history yet — start daemon to record link health and newcomers)",
+                            "(no 7-day history yet — start daemon to record link health)",
                             "（暂无 7 天历史数据 — 启动守护进程即可持续记录）"
                         )
                 )
@@ -1932,66 +2236,14 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private func weeklyUnconfirmedRow(_ dev: WeeklyDeviceDwellItem) -> some View {
-        let isSuspicious = dev.trustState == "suspicious"
-        let tagColor = isSuspicious ? DitingPopoverTheme.alertRed : DitingPopoverTheme.brandOrange
-        let cleanId = dev.id.replacingOccurrences(of: "…", with: "..")
-        let label: String = {
-            if let alias = dev.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
-                return alias.replacingOccurrences(of: "…", with: "..")
-            }
-            if let lbl = dev.label?.trimmingCharacters(in: .whitespacesAndNewlines), !lbl.isEmpty {
-                return lbl.replacingOccurrences(of: "…", with: "..")
-            }
-            if let vendor = dev.vendor?.trimmingCharacters(in: .whitespacesAndNewlines), !vendor.isEmpty {
-                return "\(vendor) (\(dev.lastIp ?? cleanId))"
-            }
-            return cleanId
-        }()
-        let dwell = formatWeeklyDwellShort(dev.dwellEwmaS)
-        let meta = tr("\(dev.daysSeen)d · \(dwell)", "\(dev.daysSeen)天 · \(dwell)")
-
-        return Button {
-            vm.toggleDevicesDrawer(filter: .unconfirmed)
-        } label: {
-            HStack(spacing: 6) {
-                Text("[\(dev.kind.uppercased())]")
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(tagColor)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                Text(label)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(DitingPopoverTheme.fgSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 4)
-
-                Text(meta)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
-            }
-        }
-        .buttonStyle(.plain)
-        .disabled(!vm.cliAvailable)
-        .help(tr("Click to review, confirm, or flag this device", "点击核查此设备，可确认已知或标记可疑"))
-    }
-
     private func dailyStabilityBars(_ scores: [Int], buckets: [WeeklyDailyBucketItem]) -> some View {
         let tailScores = Array(scores.suffix(7))
         let tailBuckets = Array(buckets.filter { $0.score != nil }.suffix(7))
         return HStack(alignment: .bottom, spacing: 2.5) {
             ForEach(Array(tailScores.enumerated()), id: \.offset) { idx, s in
-                let h = max(4.0, CGFloat(s) / 100.0 * 13.0)
-                let c: Color = s >= 90
-                    ? DitingPopoverTheme.okGreen
+                let h = max(4.0, CGFloat(s) / 100.0 * 12.0)
+                let c: Color = s >= 85
+                    ? DitingPopoverTheme.fgSecondary.opacity(0.45)
                     : (s >= 70 ? DitingPopoverTheme.brandOrange : DitingPopoverTheme.alertRed)
                 let tip: String = {
                     guard idx < tailBuckets.count else {
@@ -1999,17 +2251,17 @@ struct MenuBarPopoverView: View {
                     }
                     let b = tailBuckets[idx]
                     return tr(
-                        "\(b.date) · \(s)/100 · outages \(b.outages) (\(Int(b.downtimeS.rounded()))s) · spikes \(b.spikes)",
-                        "\(b.date) · \(s)/100 · 断网 \(b.outages) 次 (\(Int(b.downtimeS.rounded()))秒) · 延迟尖峰 \(b.spikes) 次"
+                        "\(b.date) · \(s)/100 · outages \(b.outages) (\(Int(b.downtimeS.rounded()))s)",
+                        "\(b.date) · \(s)/100 · 断网 \(b.outages) 次 (\(Int(b.downtimeS.rounded()))秒)"
                     )
                 }()
                 RoundedRectangle(cornerRadius: 1)
                     .fill(c)
-                    .frame(width: 4, height: h)
+                    .frame(width: 3.5, height: h)
                     .help(tip)
             }
         }
-        .frame(height: 14, alignment: .bottom)
+        .frame(height: 13, alignment: .bottom)
         .padding(.leading, 4)
     }
 
@@ -2180,18 +2432,14 @@ struct MenuBarPopoverView: View {
         let isConfirmed = item.trustState == "confirmed"
         let isSuspicious = item.trustState == "suspicious"
         let busy = vm.devicesMutatingKey == item.key
-        let statusTag = item.activeNow ? tr("ONLINE", "在线") : "\(item.daysSeen)d"
-        let statusColor = item.activeNow ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgTertiary
+        let statusTag = item.activeNow ? tr("online", "在线") : "\(item.daysSeen)d"
+        let statusColor = item.activeNow ? DitingPopoverTheme.fgSecondary : DitingPopoverTheme.fgTertiary
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text(statusTag)
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(statusColor)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(RoundedRectangle(cornerRadius: 2.5).fill(statusColor.opacity(0.14)))
-                    .fixedSize(horizontal: true, vertical: false)
+                Circle()
+                    .fill(item.activeNow ? DitingPopoverTheme.okGreen : DitingPopoverTheme.fgTertiary)
+                    .frame(width: 5.5, height: 5.5)
 
                 Text(item.cleanTitle)
                     .font(.system(size: 11, weight: .semibold))
@@ -2201,14 +2449,19 @@ struct MenuBarPopoverView: View {
                 Spacer(minLength: 4)
 
                 if isSuspicious {
-                    Text(tr("FLAGGED", "已标可疑"))
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    Text(tr("Flagged", "已标可疑"))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(DitingPopoverTheme.alertRed)
                         .fixedSize(horizontal: true, vertical: false)
                 } else if isConfirmed {
-                    Text(tr("KNOWN", "已确认"))
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(DitingPopoverTheme.okGreen)
+                    Text(tr("Known", "已确认"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                        .fixedSize(horizontal: true, vertical: false)
+                } else {
+                    Text(statusTag)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(statusColor)
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
@@ -2501,11 +2754,12 @@ struct MenuBarPopoverView: View {
 
     private func historyEventRow(_ item: HistoryTimelineItem) -> some View {
         let expanded = vm.historyExpandedItemID == item.id
+        let isActionable = (item.severity == "critical" || item.severity == "warn")
         let sevColor: Color = {
             switch item.severity {
             case "critical": return DitingPopoverTheme.alertRed
             case "warn": return DitingPopoverTheme.brandOrange
-            default: return DitingPopoverTheme.infoCyan
+            default: return DitingPopoverTheme.fgTertiary
             }
         }()
 
@@ -2535,6 +2789,12 @@ struct MenuBarPopoverView: View {
                         Text(item.summary)
                             .font(.system(size: 10.5))
                             .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !expanded && isActionable, let todo = item.todo, !todo.isEmpty {
+                        Text(todo)
+                            .font(.system(size: 10))
+                            .foregroundStyle(DitingPopoverTheme.fgTertiary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -2642,7 +2902,7 @@ struct MenuBarPopoverView: View {
                                 : tr("Cam Off", "相机已关")),
                         symbol: vm.snapshot.cameraEnabled ? "video.fill" : "video.slash",
                         tint: vm.snapshot.cameraEnabled
-                            ? DitingPopoverTheme.infoCyan
+                            ? DitingPopoverTheme.fgSecondary
                             : DitingPopoverTheme.fgTertiary,
                         disabled: !vm.cliAvailable || vm.cameraBusy,
                         helpText: tr(
@@ -2739,18 +2999,12 @@ struct MenuBarPopoverView: View {
                         relayReachabilityLine
 
                         Text(tr(
-                            "Open diting-mobile → tap top-left node capsule → Pair Mac. Keys stay end-to-end encrypted.",
-                            "打开 diting-mobile → 点击左上角节点胶囊 → 添加 Mac 扫码配对。密钥仅通过此二维码端到端传递。"
+                            "Open diting-mobile → tap top-left listening post header → Pair Mac. Keys stay end-to-end encrypted.",
+                            "打开 diting-mobile → 点击左上角节点栏 → 添加 Mac 扫码配对。密钥仅通过此二维码端到端传递。"
                         ))
                         .font(.system(size: 11))
                         .foregroundStyle(DitingPopoverTheme.fgSecondary)
                         .fixedSize(horizontal: false, vertical: true)
-
-                        if let ch = vm.activeChannel ?? vm.snapshot.companionChannel, !ch.isEmpty {
-                            Text("ch: \(shortChannelLabel(ch))")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(DitingPopoverTheme.fgTertiary)
-                        }
 
                         PopoverPillButton(
                             title: vm.copiedLink
@@ -2948,10 +3202,7 @@ struct MenuBarPopoverView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     checkupPlaneRow(
                         label: tr("LAN Cameras", "局域网摄像设备"),
-                        detail: tr(
-                            "\(rep.lanFindings.count) findings · \(rep.lanHostsScanned) hosts",
-                            "发现 \(rep.lanFindings.count) 项 · \(rep.lanHostsScanned) 台主机"
-                        ),
+                        detail: lanCamerasDetailText(rep),
                         status: rep.lanFindings.isEmpty ? (rep.portsProbed ? .ok : .info) : .warn
                     )
                     checkupPlaneRow(
@@ -3045,6 +3296,19 @@ struct MenuBarPopoverView: View {
         case info
     }
 
+    private func lanCamerasDetailText(_ rep: CheckupReportSnapshot) -> String {
+        if rep.lanFindings.isEmpty && rep.knownCamerasCount > 0 {
+            return tr(
+                "0 unknown · \(rep.knownCamerasCount) known",
+                "0 项陌生 · \(rep.knownCamerasCount) 台已知"
+            )
+        }
+        return tr(
+            "\(rep.lanFindings.count) findings · \(rep.lanHostsScanned) hosts",
+            "发现 \(rep.lanFindings.count) 项 · \(rep.lanHostsScanned) 台主机"
+        )
+    }
+
     @ViewBuilder
     private var checkupVerdictBadge: some View {
         if vm.checkupRunning {
@@ -3053,27 +3317,22 @@ struct MenuBarPopoverView: View {
             let (text, color): (String, Color) = {
                 switch rep.verdict {
                 case "clear":
-                    return (tr("ALL CLEAR", "未见异常"), DitingPopoverTheme.okGreen)
+                    return (tr("All clear", "未见异常"), DitingPopoverTheme.okGreen)
                 case "findings":
                     return (
-                        tr("\(rep.totalFindingsCount) FINDINGS", "\(rep.totalFindingsCount) 项提示"),
+                        tr("\(rep.totalFindingsCount) to review", "\(rep.totalFindingsCount) 项待核查"),
                         DitingPopoverTheme.brandOrange
                     )
                 default:
-                    return (tr("UNAVAILABLE", "暂不可用"), DitingPopoverTheme.fgTertiary)
+                    return (tr("Unavailable", "暂不可用"), DitingPopoverTheme.fgTertiary)
                 }
             }()
             Text(text)
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(color)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(color.opacity(0.14))
-                )
+                .padding(.leading, 2)
         }
     }
 
@@ -3117,27 +3376,31 @@ struct MenuBarPopoverView: View {
             ? DitingPopoverTheme.alertRed
             : (isLow ? DitingPopoverTheme.fgSecondary : DitingPopoverTheme.brandOrange)
         let badgeLabel = isHigh
-            ? tr("HIGH", "高危")
-            : (isLow ? tr("LOW", "提示") : tr("MED", "中危"))
+            ? tr("High risk", "高风险")
+            : (isLow ? tr("Note", "提示") : tr("Review", "需关注"))
         let joinedReasons = item.reasons
             .prefix(3)
             .map { localizeCheckupReason($0, zh: vm.zh) }
             .filter { !$0.isEmpty }
-            .joined(separator: vm.zh ? " · " : " · ")
+            .joined(separator: " · ")
         let upnpRules: [CheckupUpnpRuleItem] = (item.plane == "gateway")
             ? (vm.checkupReport?.gateway?.upnpRules ?? [])
+            : []
+        let gwDetails: [CheckupGatewayDetailItem] = (item.plane == "gateway")
+            ? (vm.checkupReport?.gateway?.findingsDetail ?? [])
             : []
         let gwIP = (item.plane == "gateway") ? vm.checkupReport?.gateway?.gatewayIP : nil
         let canOpenRouter = isPrivateRouterIPv4(gwIP)
 
         return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
+                Circle()
+                    .fill(badgeColor)
+                    .frame(width: 5.5, height: 5.5)
+
                 Text(badgeLabel)
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Color.black)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(RoundedRectangle(cornerRadius: 2.5).fill(badgeColor))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(badgeColor)
                     .fixedSize(horizontal: true, vertical: false)
 
                 Text(localizeCheckupTitle(item.title, zh: vm.zh).replacingOccurrences(of: "…", with: ".."))
@@ -3153,7 +3416,32 @@ struct MenuBarPopoverView: View {
                         .lineLimit(1)
                 }
             }
-            if !joinedReasons.isEmpty {
+            if !gwDetails.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(gwDetails.prefix(3)) { det in
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            if !det.title.isEmpty {
+                                Text(det.title)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(DitingPopoverTheme.fgPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if !det.why.isEmpty {
+                                Text(det.why)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(DitingPopoverTheme.fgSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if !det.remediation.isEmpty {
+                                Text(det.remediation)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                }
+            } else if !joinedReasons.isEmpty {
                 Text(joinedReasons)
                     .font(.system(size: 10.5))
                     .foregroundStyle(DitingPopoverTheme.fgSecondary)
@@ -3165,7 +3453,7 @@ struct MenuBarPopoverView: View {
                     ForEach(upnpRules.prefix(8)) { rule in
                         Text(rule.formattedLine())
                             .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(DitingPopoverTheme.infoCyan)
+                            .foregroundStyle(DitingPopoverTheme.fgSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if upnpRules.count > 8 {
@@ -3179,10 +3467,12 @@ struct MenuBarPopoverView: View {
                 .background(RoundedRectangle(cornerRadius: 4).fill(DitingPopoverTheme.bgElevated))
             }
 
-            Text(checkupNextStepGuidance(for: item, hasUpnpRules: !upnpRules.isEmpty))
-                .font(.system(size: 10))
-                .foregroundStyle(DitingPopoverTheme.fgTertiary)
-                .fixedSize(horizontal: false, vertical: true)
+            if gwDetails.isEmpty {
+                Text(checkupNextStepGuidance(for: item, hasUpnpRules: !upnpRules.isEmpty))
+                    .font(.system(size: 10))
+                    .foregroundStyle(DitingPopoverTheme.fgTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             checkupFindingActionsRow(item, gwIP: gwIP, canOpenRouter: canOpenRouter, upnpRules: upnpRules)
         }
@@ -3446,28 +3736,22 @@ struct MenuBarPopoverView: View {
         return tr("Paired · E2E encrypted", "已配对 · 端到端加密")
     }
 
-    private func shortChannelLabel(_ ch: String) -> String {
-        if ch.count <= 14 { return ch }
-        return "\(ch.prefix(6))…\(ch.suffix(4))"
-    }
-
     private func localizedScene(_ sc: String) -> String {
-        guard vm.zh else { return sc }
-        switch sc {
-        case "home": return "家庭"
-        case "office": return "办公"
-        case "public": return "公共"
-        case "audit": return "排查"
+        switch sc.lowercased() {
+        case "home": return vm.zh ? "家庭" : "Home"
+        case "office": return vm.zh ? "办公" : "Office"
+        case "public": return vm.zh ? "公共" : "Public"
+        case "audit": return vm.zh ? "排查" : "Audit"
         default: return sc
         }
     }
 
-    private var wanValueText: String {
+    private var compactWanMetricText: String {
         if let rtt = vm.snapshot.wanRttMs {
             if let loss = vm.snapshot.wanLossPct, loss >= 1.0 {
                 return String(format: "%.0fms · %.0f%%", rtt, loss)
             }
-            return String(format: "%.1f ms", rtt)
+            return String(format: "%.0f ms", rtt)
         }
         if let loss = vm.snapshot.wanLossPct, loss >= 50.0 {
             return tr("down", "断流")
@@ -3475,36 +3759,27 @@ struct MenuBarPopoverView: View {
         return "—"
     }
 
-    private var wanValueColor: Color {
+    private var calmWanColor: Color {
         if let loss = vm.snapshot.wanLossPct, loss >= 20.0 {
             return DitingPopoverTheme.alertRed
         }
         if let loss = vm.snapshot.wanLossPct, loss >= 2.0 {
             return DitingPopoverTheme.brandOrange
         }
-        return rttColor(vm.snapshot.wanRttMs, warn: 60, bad: 150)
+        return calmRttColor(vm.snapshot.wanRttMs, warn: 60, bad: 150)
     }
 
-    private func rssiColor(_ rssi: Int?) -> Color {
+    private func calmRssiColor(_ rssi: Int?) -> Color {
         guard let rssi else { return DitingPopoverTheme.fgTertiary }
-        if rssi >= -65 { return DitingPopoverTheme.okGreen }
-        if rssi >= -75 { return DitingPopoverTheme.brandOrange }
+        if rssi >= -70 { return DitingPopoverTheme.fgSecondary }
+        if rssi >= -78 { return DitingPopoverTheme.brandOrange }
         return DitingPopoverTheme.alertRed
     }
 
-    private func rttColor(_ rtt: Double?, warn: Double, bad: Double) -> Color {
+    private func calmRttColor(_ rtt: Double?, warn: Double, bad: Double) -> Color {
         guard let rtt else { return DitingPopoverTheme.fgTertiary }
-        if rtt < warn { return DitingPopoverTheme.okGreen }
+        if rtt < warn { return DitingPopoverTheme.fgSecondary }
         if rtt < bad { return DitingPopoverTheme.brandOrange }
         return DitingPopoverTheme.alertRed
-    }
-
-    private func gradeColor(_ grade: String) -> Color {
-        switch grade {
-        case "A": return DitingPopoverTheme.okGreen
-        case "B": return DitingPopoverTheme.infoCyan
-        case "C": return DitingPopoverTheme.brandOrange
-        default: return DitingPopoverTheme.alertRed
-    }
     }
 }

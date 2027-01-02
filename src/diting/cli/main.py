@@ -25,6 +25,7 @@ _LAZY_SUBMODULE_ALIASES = frozenset({
     "_companion_cmd",
     "_devices_cmd",
     "_history_cmd",
+    "_notify_cmd",
     "_replay_cmd",
     "_report_cmd",
     "_sensors_cmd",
@@ -150,6 +151,10 @@ def _dispatch_devices(rest: list[str], _scene_cli: str | None) -> None:
     _cmd_module("devices_cmd")._run_devices(rest)
 
 
+def _dispatch_notify(rest: list[str], _scene_cli: str | None) -> None:
+    _cmd_module("notify_cmd")._run_notify_cmd(rest)
+
+
 def _dispatch_report(rest: list[str], _scene_cli: str | None) -> None:
     _cmd_module("report_cmd")._run_report(rest)
 
@@ -191,6 +196,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[list[str], str | None], None]] = {
     "outages": _dispatch_outages,
     "history": _dispatch_history,
     "devices": _dispatch_devices,
+    "notify": _dispatch_notify,
     "report": _dispatch_report,
     "companion": _dispatch_companion,
     "daemon": _dispatch_daemon,

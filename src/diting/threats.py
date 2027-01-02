@@ -84,18 +84,20 @@ class ThreatEngine:
         storm_min: int = _STORM_MIN,
         follows_min_locations: int = _FOLLOWS_MIN_LOCATIONS,
         cooldown_s: int = _COOLDOWN_S,
+        familiarity: Any = None,
     ) -> None:
         self._storm_window_s = storm_window_s
         self._storm_min = storm_min
         self._follows_min_locations = follows_min_locations
         self._cooldown_s = cooldown_s
+        self._familiarity = familiarity
         # evil_twin: vendors seen per SSID this session + a point-in-time queue.
         self._ssid_vendors: dict[str, set[str]] = {}
         self._pending: list[tuple[str, str, dict[str, Any], str]] = []
         # security_downgrade: the strongest cipher seen per SSID this session
-        # — ssid -> (rank, security string) — the baseline a later weaker
-        # association is judged against.
-        self._ssid_security: dict[str, tuple[int, str]] = {}
+        # — ssid -> (rank, security string, last_bssid) — the baseline a later
+        # weaker association is judged against.
+        self._ssid_security: dict[str, tuple[int, str, str | None]] = {}
         # deauth_storm: disassociation timestamps (bounded).
         self._disassoc: deque[datetime] = deque(maxlen=1024)
         # follows_you: location epoch + the epochs each unfamiliar device spans.
@@ -120,7 +122,13 @@ class ThreatEngine:
                     payload.get("ssid"), payload.get("bssid"),
                     payload.get("vendor"),
                 )
-                self._note_security(payload.get("ssid"), payload.get("security"))
+                qual = payload.get("quality") if isinstance(payload.get("quality"), dict) else {}
+                self._note_security(
+                    payload.get("ssid"),
+                    payload.get("security"),
+                    bssid=payload.get("bssid"),
+                    channel=payload.get("channel") or qual.get("channel"),
+                )
             elif state == "disassociated":
                 ts = _parse_ts(payload)
                 if ts is not None:
@@ -132,7 +140,12 @@ class ThreatEngine:
                 payload.get("new_bssid"),
                 payload.get("new_vendor"),
             )
-            self._note_security(roam_ssid, payload.get("security"))
+            self._note_security(
+                roam_ssid,
+                payload.get("security"),
+                bssid=payload.get("new_bssid"),
+                channel=payload.get("new_channel"),
+            )
         elif etype == "network_change":
             # Guard against VPN-only router flips on the exact same physical
             # AP (same SSID + BSSID) or no-op router transitions, which would
@@ -155,20 +168,35 @@ class ThreatEngine:
         elif etype == "ble_device_seen":
             self._observe_ble_sighting(payload)
 
+    def _is_trusted_key(self, key: str | None) -> bool:
+        if not key or self._familiarity is None:
+            return False
+        trust_fn = getattr(self._familiarity, "trust_state_for", None) or getattr(
+            self._familiarity, "trust_state", None
+        )
+        if callable(trust_fn):
+            try:
+                return trust_fn(key) == "confirmed"
+            except Exception:
+                return False
+        return False
+
     def _observe_ble_sighting(self, payload: dict[str, Any]) -> None:
+        if payload.get("connected"):
+            return
         fam = payload.get("familiarity")
         raw_dtype = payload.get("device_type")
         dtype = raw_dtype.strip().lower() if isinstance(raw_dtype, str) else ""
         is_unfamiliar = fam in _UNFAMILIAR
-        # Track separated personal trackers (e.g. unnamed Apple AirTags
-        # whose familiarity is None because Apple 0x004C omits ble:vg:)
-        # unless the user explicitly trusted/habitualized them.
         is_untrusted_tracker = (
             dtype in _TRACKER_TYPES and fam not in ("habitual", "returning")
         )
         if is_unfamiliar or is_untrusted_tracker:
             ident = payload.get("stable_id") or payload.get("identifier")
             if isinstance(ident, str) and ident and not ident.startswith(("ble:vg:", "ble:vn:")):
+                ble_key = ident if ident.startswith("ble:") else f"ble:{ident}"
+                if self._is_trusted_key(ble_key) or self._is_trusted_key(ident):
+                    return
                 self._track_device(ident, payload)
 
     def observe_active_ble(self, payloads: Any) -> None:
@@ -195,7 +223,16 @@ class ThreatEngine:
         ):
             return
         seen = self._ssid_vendors.setdefault(ssid, set())
-        if seen and vendor not in seen:
+        bssid_str = bssid.strip().lower() if isinstance(bssid, str) and bssid.strip() else None
+        is_confirmed_ap = bool(
+            bssid_str
+            and (
+                self._is_trusted_key(f"ap:{bssid_str}")
+                or self._is_trusted_key(f"lan:{bssid_str}")
+                or self._is_trusted_key(bssid_str)
+            )
+        )
+        if seen and vendor not in seen and not is_confirmed_ap:
             self._pending.append((
                 "evil_twin", "critical",
                 {
@@ -208,27 +245,46 @@ class ThreatEngine:
             ))
         seen.add(vendor)
 
-    def _note_security(self, ssid: Any, security: Any) -> None:
-        # security_downgrade: same SSID re-associated at a WEAKER cipher than
-        # the strongest seen this session (e.g. WPA2 → open) — the payoff of an
-        # evil-twin / forced-downgrade. Keys on the authoritative cipher, never
-        # trusting the SSID as identity. The first association sets the
-        # baseline (no fire); an unrankable cipher is skipped.
+    def _note_security(
+        self,
+        ssid: Any,
+        security: Any,
+        *,
+        bssid: Any = None,
+        channel: Any = None,
+    ) -> None:
         if not isinstance(ssid, str) or not ssid.strip():
             return
         rank = _security_rank(security)
         if rank is None:
             return
+        norm_bssid = bssid.strip().lower() if isinstance(bssid, str) and bssid.strip() else None
         baseline = self._ssid_security.get(ssid)
         if baseline is not None and rank < baseline[0]:
-            self._pending.append((
-                "security_downgrade", "critical",
-                {"ssid": ssid, "was": baseline[1], "now": security},
-                ssid,  # cooldown target
-            ))
-        # Keep the STRONGEST cipher as the baseline to judge future drops.
+            base_rank, base_sec, base_bssid = baseline
+            # Exempt benign dual-band consumer router roams from 5/6 GHz
+            # WPA3/WPA2-WPA3 Personal down to 2.4 GHz (ch 1..14) WPA2 Personal
+            # on a different radio BSSID (IoT compatibility band). Same-BSSID
+            # drops, Enterprise->Personal drops, or any drop below WPA2 still fire.
+            is_24ghz = isinstance(channel, int) and 1 <= channel <= 14
+            is_benign_dualband_personal = (
+                is_24ghz
+                and norm_bssid is not None
+                and base_bssid is not None
+                and norm_bssid != base_bssid
+                and base_rank == 4
+                and rank == 3
+                and "enterprise" not in base_sec.lower()
+                and "enterprise" not in str(security).lower()
+            )
+            if not is_benign_dualband_personal:
+                self._pending.append((
+                    "security_downgrade", "critical",
+                    {"ssid": ssid, "was": base_sec, "now": security},
+                    ssid,  # cooldown target
+                ))
         if baseline is None or rank > baseline[0]:
-            self._ssid_security[ssid] = (rank, str(security))
+            self._ssid_security[ssid] = (rank, str(security), norm_bssid)
 
     def _track_device(
         self, ident: str, payload: dict[str, Any] | None = None,

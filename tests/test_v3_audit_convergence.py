@@ -85,6 +85,7 @@ class _FakeControlSink:
         ("checkup.run", {}),
         ("lan.port_scan", {"ip": "192.168.10.25"}),
         ("companion.hello", {"peer_id": "0123456789abcdef", "device_name": "iPhone 16 Pro", "app_version": "0.9.3"}),
+        ("notifications.configure", {"mode": "threats_only", "cooldown_s": 1800}),
     ],
 )
 def test_camera_driver_dispatches_all_v4_commands_outside_stream_lock(
@@ -102,10 +103,12 @@ def test_camera_driver_dispatches_all_v4_commands_outside_stream_lock(
         "checkup.run",
         "lan.port_scan",
         "companion.hello",
+        "notifications.configure",
     }
     comp_path = tmp_path / "diting-companion.json"
     PairingState.generate("https://relay.example").save(comp_path)
     monkeypatch.setenv("DITING_COMPANION_STATE", str(comp_path))
+    monkeypatch.setenv("DITING_NOTIFY_PREFS", str(tmp_path / "notifications.json"))
     now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
     exp = (now + timedelta(minutes=2)).isoformat()
     cmd = {"cmd_id": f"cmd-{cmd_name}", "cmd": cmd_name, "exp": exp, "args": args}
@@ -230,6 +233,9 @@ def test_camera_driver_dispatches_all_v4_commands_outside_stream_lock(
     elif cmd_name == "device.alias":
         assert fam.alias_for("lan:aa:bb:cc:dd:ee:03") == "Living Room Apple TV"
         assert fam.trust_state_for("lan:aa:bb:cc:dd:ee:03") == "confirmed"
+        assert dirty_notified == [True]
+    elif cmd_name == "notifications.configure":
+        assert acks[0]["detail"]["mode"] == "threats_only"
         assert dirty_notified == [True]
 
 

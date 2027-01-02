@@ -51,6 +51,7 @@ CONTROL_COMMANDS: frozenset[str] = frozenset(
         "checkup.run",
         "lan.port_scan",
         "companion.hello",
+        "notifications.configure",
     }
 )
 

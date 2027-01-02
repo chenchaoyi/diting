@@ -45,7 +45,7 @@
 | 端面 | 入口 | 核心职责 |
 |---|---|---|
 | **TUI 终端仪表盘** | `diting` | 高密度四面板终端界面：物理 AP 聚簇、BLE 协议解码、Bonjour TXT 透视、LAN 主机交互操作、实时 σ 曲线与 7 天网络健康周报弹窗（`w`）。 |
-| **菜单栏控制中心** | `diting.app` | 原生 SwiftUI `.accessory` 暗色仪器浮窗：实时 SSID / RSSI / 网关 / 外网状态、7 天稳定性评分与趋势线、零终端扫码配对手机、守护进程与开机自启开关、远程摄像头隐私开关，以及一键拉起 TUI / 隐私体检 / 周报。 |
+| **菜单栏控制中心** | `diting.app` | 克制单色优先的原生 SwiftUI `.accessory` 浮窗：一句话实时网络诊断结论、低噪指标条、内联通知控制（`仅重要` / `仅安全` / `全部` / `关闭` + 临时免打扰）、7 天稳定性摘要、零终端扫码配对手机、内联设备核查 / 历史 / 隐私体检抽屉，以及一键拉起 TUI。 |
 | **7x24 后台哨兵** | `diting daemon` | 用户级 `launchd` 常驻服务（`dev.ccy.diting.daemon`）：关闭终端后持续记录局域网设备进出、Wi-Fi / 网关 / 外网断网账本、7 天故障归因与陌生设备驻留，并响应手机端加密远程指令。 |
 | **Agent 与脚本 CLI** | `diting <cmd> --json` | 自描述（`diting capabilities --json`）、JSON 优先的命令行接口：规范 JSONL 事件流、稳定英文键、零 traceback 泄露与确定性退出码（`0` / `1` / `2`）。 |
 | **零知识盲中继** | `relay/`（`diting-relay.ccy.dev`） | Cloudflare Worker + Durable Object WebSocket + D1 盲中继：只存储转发 libsodium `secretbox` 密文，默认发送无明文内容的 `opaque` APNs 门铃通知。 |
@@ -147,16 +147,17 @@ macOS 时刻感知着周围密集的无线与网络信号——Wi-Fi 广播进�
 日常守望网络无需一直开着终端窗口：
 
 - **`diting daemon`（用户级 `launchd` 常驻服务）。** 执行 `diting daemon install` 即可在当前用户下注册并启动 `~/Library/LaunchAgents/dev.ccy.diting.daemon.plist`（无需 `sudo` 或 root 权限）。守护进程在后台持续追踪链路切换、断网起止、局域网设备上下线、陌生设备驻留时长与 `diting-mobile` 加密指令同步，并将最新运行态原子写入 `~/.diting/daemon-status.json`（`0600`）。
-- **`diting.app` 菜单栏浮窗。** 启动 `diting.app`（或在浮窗守护栏开启**开机自启：开**）即可在 macOS 顶部菜单栏驻留原生 SwiftUI 暗色控制面板（`408 pt`）：
-  - 毫秒级（`< 50 ms`）直读进程内 CoreWLAN + `SCDynamicStore` 展示实时 Wi-Fi SSID 与信号强度，并通过 `kqueue` 文件事件即时同步 `diting daemon` 的网关/外网延迟、局域网/蓝牙设备数与当前场景；
-  - 内置 7 天网络稳定性评分（`0–100`）、等级、逐日悬浮详情趋势条、可点击下钻的断网归因、当前子网陌生设备提醒与一键**复制 7 天报告**；
-  - **菜单栏内联设备核查抽屉**：点击未确认提醒或局域网设备数即可查看当前在线与最近 7 天设备、阅读排查指引、一键确认已知设备（或两步将当前在线设备批量设为家庭基线）及标记可疑终端；
-  - **菜单栏内联历史活动与断网日志抽屉**：按 `全部 / 断网 / 网络 / 设备 / 安全` 分类与 `24h / 7d` 时间窗检索历史记录，支持关键词过滤、展开技术详情与复制 Markdown；
-  - **菜单栏内联房间隐私与路由体检**：融合后台守护进程热缓存 LAN/BLE 设备库与主动探测，直接在浮窗内排查隐藏摄像头、可疑热点、分离防丢器，并完整展开路由器 UPnP 端口映射规则表、处置建议与内网网关后台入口；
-  - **零终端扫码配对手机与对端设备识别**：展开配对二维码、端到端加密识别已绑定的具体手机型号/名称与版本（区分「等待手机扫码」与已连接手机）、检测中继可达性并随时开关**远程摄像头**隐私授权；
-  - 一键启停/重启后台守护、切换开机自启，或一键在终端拉起工程师 **TUI 面板**。
+- **`diting.app` 菜单栏浮窗。** 启动 `diting.app`（或在浮窗右上角设置抽屉开启**登录 Mac 时自动启动**）即可在 macOS 顶部菜单栏驻留克制、单色优先的原生 SwiftUI 浮窗（`408 pt`）：
+  - 毫秒级（`< 50 ms`）直读进程内 CoreWLAN + `SCDynamicStore` 展示实时 Wi-Fi SSID 与一句话直白状态结论，并以单行低噪指标条（`信号 · 路由 · 外网 · N 台设备`）汇总状态——正常指标保持中性灰白，仅异常指标高亮；
+  - **内联通知与启动设置抽屉**（顶栏铃铛图标）：一键切换提醒范围（默认 `仅重要`，可选 `仅安全` / `全部` / `关闭`）、临时免打扰（`暂停 1h` / `暂停 8h`）、独立开关 `Mac 桌面弹窗` 与 `手机远程推送`，以及不中断运行态守护进程的**开机自启**开关（`--keep-running`）；
+  - **最近 7 天稳定性摘要**：单色逐日趋势条、一句话断网归因下钻（自动排除带笔记本外出通勤离开 Wi-Fi 的时间段）与一键**复制报告**；
+  - **菜单栏内联设备核查抽屉**：仅在家庭场景温和提示未确认设备（办公/公共网络零打扰），支持查看当前在线与最近 7 天设备、两步批量设为家庭基线及标记可疑终端；
+  - **菜单栏内联历史活动与断网日志抽屉**：按 `全部 / 断网 / 网络 / 设备 / 安全` 分类与 `24h / 7d` 时间窗检索历史记录，告警行直接内联展示处置建议，支持关键词过滤与复制 Markdown；
+  - **菜单栏内联房间隐私与路由体检**：融合后台守护进程热缓存 LAN/BLE 设备库与主动探测，自动区分自家已确认摄像头与陌生摄像头，排查可疑直连热点、分离防丢器与路由器暴露项（Telnet 等高危端口、UPnP 端口映射规则、NAT-PMP、DNS 劫持）并给出人话修复步骤与内网网关后台入口；
+  - **零终端扫码配对手机与对端设备识别**：展开配对二维码、端到端加密展示已连接手机型号/名称与版本、检测中继可达性并随时开关**远程摄像头**隐私授权；
+  - 一键启停/重启后台守护，或一键在终端拉起工程师 **TUI 面板**。
 - **守护进程与 TUI 无缝共存。** 当后台 `daemon` 正在运行时打开终端 `diting` TUI，界面会自动识别 `~/.diting/daemon.lock` 并在顶栏提示 `守护进程：运行中`，同时自动静默 TUI 自身的重复推送与断网落盘，避免多进程序号竞争。
-- **断网账本与 7 天网络周报（`diting outages` 与 `diting report` / TUI `w`）。** 每次 Wi-Fi 掉线、网关失联或运营商外网中断都会连同根因归类（`wifi_drop` / `gateway_unreachable` / `wan_unreachable`）记录进 `~/.diting/outages.jsonl`。在 TUI 内按 `w` 或执行 `diting report --days 7 --markdown`，即可生成包含 0–100 健康度评分、运营商 vs 路由器 vs Wi-Fi 责任占比、24 小时抖动高发时段聚类与未确认新设备驻留明细的完整周报。
+- **断网账本与 7 天网络周报（`diting outages` 与 `diting report` / TUI `w`）。** 每次 Wi-Fi 掉线、网关失联或运营商外网中断都会连同根因归类（`wifi` / `router` / `wan`）记录进 `~/.diting/diting-outages.jsonl`。在 TUI 内按 `w` 或执行 `diting report --days 7 --markdown`，即可生成包含 0–100 健康度评分、运营商 vs 路由器 vs Wi-Fi 责任占比、24 小时波动高发时段聚类与未确认新设备驻留明细的完整周报。
 
 ## 房间隐私与路由器安全体检（`diting checkup`）
 
@@ -255,7 +256,7 @@ diting analyze diting-*.jsonl --since 30d --for-llm --anonymize
 所有查询与控制子命令均采用 JSON 优先、自描述设计。先用 `diting capabilities --json` 发现完整命令契约：
 
 ```bash
-diting capabilities --json | jq '.commands[].name'           # 枚举全部 18 个规范子命令
+diting capabilities --json | jq '.commands[].name'           # 枚举全部 19 个规范子命令
 diting status --json | jq .connection.rssi_dbm               # 读取当前 RSSI（未关联时退出码为 1）
 diting scan --wifi --ble --lan --mdns --json                 # 多传感器一次性快照
 diting checkup --json | jq '{verdict, gateway_audit}'        # 房间隐私与网关安全结构化结论
@@ -263,12 +264,13 @@ diting troubleshoot zoom --json | jq .recommendations        # 场景化网络�
 diting outages --days 7 --json | jq .uptime_pct              # 最近 7 天可用率与断网账本
 diting history --since 24h --category outages --json         # 统一历史活动与断网时间线
 diting devices --unconfirmed --json                          # 在线与最近 7 天设备核查与信任管理
+diting notify --json                                         # 通知等级、免打扰、冷却间隔与通道开关
 diting report --days 7 --json | jq '{score, grade, devices}' # 7 天稳定性评分与新设备摘要
 diting daemon status --json                                  # 7x24 后台守护进程状态
 diting stream --sensors all --duration 5m | jq -c 'select(.type=="roam")'
 ```
 
-- **支持 `--json` 的命令：** `status` / `scan` / `analyze` / `replay` / `troubleshoot` / `checkup` / `outages` / `history` / `devices` / `report` / `companion` / `daemon` / `capture` / `setup` / `update` / `capabilities` 均接受 `--json`；`stream` 与 `replay --json` 输出按行分隔的规范事件流 JSONL。
+- **支持 `--json` 的命令：** `status` / `scan` / `analyze` / `replay` / `troubleshoot` / `checkup` / `outages` / `history` / `devices` / `notify` / `report` / `companion` / `daemon` / `capture` / `setup` / `update` / `capabilities` 均接受 `--json`；`stream` 与 `replay --json` 输出按行分隔的规范事件流 JSONL。
 - **确定性契约：** `--json` 模式下 `stdout` 只输出纯净 JSON，横幅、场景提示与结构化错误（`{"error": "...", "code": N}`）一律走 `stderr`；无论 `--lang` 为何，JSON 键名恒为稳定英文；除非显式设置 `DITING_DEBUG=1`，否则绝不打印 Python traceback；退出码固定为 `0` 成功 · `1` 运行时/未关联错误 · `2` 参数用法错误。
 - 完整调用范式见 [`docs/zh/agents.md`](agents.md)。
 
@@ -296,7 +298,7 @@ diting stream --sensors all --duration 5m | jq -c 'select(.type=="roam")'
 
 ## 命令行速查
 
-全部 18 个非 TUI 子命令 —— `status`、`scan`、`stream`、`calibrate`、`analyze`、`replay`、`troubleshoot`、`checkup`、`outages`、`history`、`devices`、`report`、`companion`、`daemon`、`capture`、`setup`、`update`、`capabilities` —— 均可在无头模式下直接执行：
+全部 19 个非 TUI 子命令 —— `status`、`scan`、`stream`、`calibrate`、`analyze`、`replay`、`troubleshoot`、`checkup`、`outages`、`history`、`devices`、`notify`、`report`、`companion`、`daemon`、`capture`、`setup`、`update`、`capabilities` —— 均可在无头模式下直接执行：
 
 ```bash
 diting --lang zh                              # 强制中文启动 TUI（默认按 zh_CN 系统语言自动切换）
@@ -311,6 +313,7 @@ diting checkup [--no-ports] [--no-wifi] [--no-ble] [--no-gateway] [--json]
 diting outages [--days 7] [--raw] [--json]    # 查询最近 N 天 Wi-Fi / 网关 / 外网断网记录与可用率
 diting history [--since 7d] [--category all|outages|network|devices|security] [--search Q] [--markdown] [--json]
 diting devices [list|trust|flag|reset|trust-active] [ID] [--unconfirmed] [--active] [--alias NAME] [--json]
+diting notify [status|mode|snooze|resume|desktop|mobile|cooldown|category|quiet-hours] [--json]
 diting report [--days 7] [--markdown] [--json]    # 生成 7 天网络稳定性评分、故障归因与新设备驻留周报
 diting daemon <install|uninstall|start|stop|restart|status|logs> [--json]
 diting companion <pair|status|unpair|camera> [--relay URL] [--json]
@@ -343,8 +346,8 @@ aps:
 | 变量 | 默认值 | 作用 |
 |---|---|---|
 | `DITING_LANG` | 自动嗅探 | 界面语言（`en` 或 `zh`），等价于 `--lang`。 |
-| `DITING_CONFIG_DIR` | `~/.config/diting`（`$XDG_CONFIG_HOME/diting`） | `aps.yaml`、`scenes.yaml`、`diting-familiarity.json`、`diting-companion.json` 的默认目录（不存在时兼容回退当前工作目录同名文件）。 |
-| `DITING_STATE_DIR` | `~/.diting` | 运行态目录：存放 `daemon-status.json`、`daemon.lock`、`outages.jsonl`、`capture` 会话与滚动守护日志。 |
+| `DITING_CONFIG_DIR` | `~/.config/diting`（`$XDG_CONFIG_HOME/diting`） | `aps.yaml`、`scenes.yaml`、`notifications.json`、`diting-familiarity.json`、`diting-companion.json` 的默认目录（不存在时兼容回退当前工作目录同名文件）。 |
+| `DITING_STATE_DIR` | `~/.diting` | 运行态目录：存放 `daemon-status.json`、`daemon.lock`、`diting-outages.jsonl`、`capture` 会话与滚动守护日志。 |
 | `DITING_INVENTORY` | `~/.config/diting/aps.yaml` | 显式指定 `aps.yaml` 路径。 |
 | `DITING_SCENES_FILE` | `~/.config/diting/scenes.yaml` | 显式指定 `scenes.yaml` 路径；`DITING_SCENE` 可直接强制指定当前场景。 |
 | `DITING_HELPER` | 自动按序查找 | 显式指定 `diting.app`（或旧版 `diting-tianer.app`）路径。查找顺序：`<仓库>/helper/diting.app` → `/Applications/diting.app` → `~/Applications/diting.app` → `~/Library/Application Support/diting/diting.app`。 |
