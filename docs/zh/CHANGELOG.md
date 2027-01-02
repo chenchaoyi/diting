@@ -10,6 +10,19 @@
 
 ## [Unreleased]
 
+## [3.5.0] — 2027-01-02
+
+次版本发布。**通知文案全面去裸 IP 与协议黑话（零探测 IP / 私网 IP / 十六进制 MAC / `.local` 后缀直出）、macOS 通知横幅点击直达 `diting.app` 菜单栏对应抽屉、防跟踪 `follows_you` 有序场所面包屑（`detail.places`）与零原始十六进制泄露的 HMAC `sid:ble:` 远程一键信任反解，以及盲中继 APNs 兜底文案人话化。**
+
+### 新增
+
+- **macOS 通知横幅点击幂等直达菜单栏抽屉（`StatusAndNotify.swift`、`MenuBarController.swift`、`MenuBarPopoverView.swift`）。** 为 `helper notify` 新增 `--subtitle` 与 `--user-info <json>` 参数，在 `DesktopAppDelegate` 接入 `UNUserNotificationCenterDelegate`（含冷启动早期点击缓冲），点击通知即可直接打开并聚焦对应菜单栏内联抽屉（`devices` -> 设备核验「待确认」、`checkup` -> 隐私与安全体检、`history` -> 对应分类历史活动日志，重复点击不会反向折叠关闭）。
+- **防跟踪 `follows_you` 有序场所轨迹与 `companion-protocol` 设备身份增量字段（`threats.py`、`event_log.py`、`familiarity.py`、`_schema_spec.py`）。** 为 `follows_you` 洞察补充按时间排序的 `detail.places`（`ssid`、`scene`、`ts`）、`trust_key` 与设备名称/厂商/类别；为 `lan_host_*` 补充可选 `alias`、`device_class`、`upnp_friendly_name`，并为 `ble_device_seen` 补充隐私安全的 `trust_key`（`ble:sd:...` 或加盐 HMAC `sid:ble:...`，由 `FamiliarityStore` 原地反解一键信任且在诊断脱敏导出中完整清洗，绝不泄露原始广播十六进制载荷）。
+
+### 变更
+
+- **桌面弹窗、伴侣推送、历史日志与盲中继 APNs 兜底文案全面人话化（`_watchdog.py`、`insights.py`、`companion/push_summary.py`、`history_log.py`、`i18n.py`、`relay/src/apns.js`）。** 将 `wan` / `router` / `gw` 统一译为「外网连接 / 家庭路由器」，彻底剥离裸探测/局域网 IP（如 `223.5.5.5`、`192.168.x.x`）、十六进制 MAC/BSSID、`.local` 后缀、厂商工商后缀（`Communications Co., Ltd.`、`, Inc.`）以及未翻译协议术语（`evil twin`、`deauth storm`），并由 `scripts/check_calm_ux.py` 静态门禁统一卡控。
+
 ## [3.4.0] — 2027-01-02
 
 次版本发布。**端到端冷静通知控制体系（`diting notify`、`notifications.json`、`notifications.configure`、盲中继 `0007_push_prefs.sql` 零隐私推送过滤）、菜单栏单色克制化改版与「结论 → 原因 → 下一步建议」人话指引、笔记本通勤断开 Wi-Fi 的 7 天稳定性评分校准、历史记录/隐私体检/网关端口修复指引升级，以及 `scripts/check_calm_ux.py` 自动化门禁。**

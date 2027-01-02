@@ -11,6 +11,19 @@ behaviours between releases.
 
 ## [Unreleased]
 
+## [3.5.0] — 2027-01-02
+
+Minor release. **Human-friendly notification copy (zero raw probe/LAN IPs, raw MAC/BSSIDs, `.local` suffixes, or untranslated protocol jargon), direct macOS banner click-to-drawer deep-linking in `diting.app` Menu Bar, ordered `follows_you` place-trail breadcrumbs (`detail.places`) + privacy-safe BLE `trust_key` remote trust resolution, and humanized blind Relay APNs fallback alerts.**
+
+### Added
+
+- **macOS notification banner click-to-drawer deep-linking (`StatusAndNotify.swift`, `MenuBarController.swift`, `MenuBarPopoverView.swift`).** Extends `helper notify` with `--subtitle` and `--user-info <json>`, attaches `UNUserNotificationCenterDelegate` in `DesktopAppDelegate` (with early-launch click buffering), and opens the matching `diting.app` Menu Bar drawer idempotently (`devices` -> Device Review `Unconfirmed`, `checkup` -> Security Checkup, `history` -> category-filtered Event History).
+- **Ordered `follows_you` place breadcrumbs & additive `companion-protocol` identity metadata (`threats.py`, `event_log.py`, `familiarity.py`, `_schema_spec.py`).** Enriches `follows_you` insights with ordered `detail.places` (`ssid`, `scene`, `ts`), `trust_key`, and device identity fields; stamps optional `alias`, `device_class`, and `upnp_friendly_name` onto `lan_host_*` wire events and privacy-safe `trust_key` (`ble:sd:...` or salted HMAC `sid:ble:...` resolved by `FamiliarityStore` without exposing raw manufacturer payload hex) onto `ble_device_seen`.
+
+### Changed
+
+- **Humanized notification, companion push, history log, and blind Relay fallback copy (`_watchdog.py`, `insights.py`, `companion/push_summary.py`, `history_log.py`, `i18n.py`, `relay/src/apns.js`).** Translates canonical `wan` / `router` / `gw` probe targets into plain language (`Internet connection` / `Home router`, `外网连接` / `家庭路由器`), strips raw probe/LAN IPs (`223.5.5.5`, `192.168.x.x`), raw hex MAC/BSSIDs, `.local` mDNS suffixes, corporate OUI boilerplate (`Communications Co., Ltd.`, `, Inc.`), and raw security jargon (`evil twin`, `deauth storm`), backed by static AST/source enforcement in `scripts/check_calm_ux.py`.
+
 ## [3.4.0] — 2027-01-02
 
 Minor release. **End-to-end calm notification controls (`diting notify`, `notifications.json`, `notifications.configure`, blind Relay `0007_push_prefs.sql` zero-PII push filtering), monochrome-first Menu Bar redesign with plain-language `Verdict → Why → Next step` guidance, commute Wi-Fi disassociation 7-day stability calibration, calm history/checkup/gateway remediation upgrades, and `scripts/check_calm_ux.py`.**
