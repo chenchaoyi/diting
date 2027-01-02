@@ -385,6 +385,35 @@ final class MenuBarControllerIntegrationTests: XCTestCase {
         XCTAssertTrue(logLinesAfter.contains("devices list --json"))
         XCTAssertTrue(logLinesAfter.contains("devices trust lan:dc:a6:32:11:22:33 --json"))
         XCTAssertTrue(logLinesAfter.contains("history --since 7d --category outages --limit 80 --json"))
+
+        // 8. macOS notification banner clicks route idempotently to the matching Menu Bar drawer
+        //    (and never toggle-close an already open drawer when clicked twice).
+        controller.routeNotificationClick(userInfo: ["drawer": "devices", "category": "devices"])
+        XCTAssertTrue(controller.viewModel.devicesExpanded)
+        XCTAssertFalse(controller.viewModel.historyExpanded)
+        XCTAssertEqual(controller.viewModel.devicesFilter, .unconfirmed)
+        XCTAssertTrue(waitUntil { !controller.viewModel.devicesLoading })
+        controller.routeNotificationClick(userInfo: ["drawer": "devices", "category": "devices"])
+        XCTAssertTrue(
+            controller.viewModel.devicesExpanded,
+            "Clicking a second devices notification must keep Device Review open rather than toggling it closed"
+        )
+        XCTAssertTrue(waitUntil { !controller.viewModel.devicesLoading })
+
+        controller.routeNotificationClick(userInfo: ["drawer": "checkup", "category": "security", "code": "evil_twin"])
+        XCTAssertTrue(controller.viewModel.checkupExpanded)
+        XCTAssertFalse(controller.viewModel.devicesExpanded)
+
+        // DesktopAppDelegate buffers early notification click userInfo until MenuBarController attaches.
+        let appDelegate = DesktopAppDelegate(forceSetup: false, lockFD: -1)
+        appDelegate.handleNotificationUserInfo(["drawer": "history", "category": "network"])
+        XCTAssertNotNil(appDelegate.pendingNotificationUserInfo)
+        appDelegate.attachMenuBarForTesting(controller)
+        XCTAssertNil(appDelegate.pendingNotificationUserInfo)
+        XCTAssertTrue(controller.viewModel.historyExpanded)
+        XCTAssertEqual(controller.viewModel.historyCategory, "network")
+        XCTAssertFalse(controller.viewModel.checkupExpanded)
+        XCTAssertTrue(waitUntil { !controller.viewModel.historyLoading })
     }
 
     func testDirectoryFileWatcherEnforces0700OnNewlyCreatedPrivateDirectories() throws {

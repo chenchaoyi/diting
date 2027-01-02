@@ -142,9 +142,9 @@ public func runDitingAppMain() -> Never {
                                 Read-only Bluetooth TCC probe (no prompt, no
                                 radio). Exit 0 allowedAlways, 3 denied,
                                 4 notDetermined, 5 restricted.
-              notify --title T --body B
+              notify --title T --body B [--subtitle S] [--id ID] [--user-info JSON]
                                 Post a UserNotification with the bundle's
-                                identity (icon = diting logo).
+                                identity (icon = diting logo) and drawer routing.
               associate --ssid S [--bssid B]
                                 Associate to SSID S via CoreWLAN (password on
                                 STDIN or Keychain / AppKit sheet).

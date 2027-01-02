@@ -2,7 +2,7 @@
   "protocol_version": 4,
   "generated_by": "diting.companion.protocol._generate",
   "artifacts": {
-    "schema/event.schema.json": "581aa4d1634bdb7a40725d51d35b4d4fc1b3c4e8cd77ec9d502888ce7835ca51",
+    "schema/event.schema.json": "4d2f0fdfd005a6138ad0468adb1eb5d0fe33909b39c7a97d1ba8c1ba46f353fe",
     "schema/envelope.schema.json": "0c72e4ca1c225e04dc0a0c2c5199f24e68501fcdd868b94b62a070765636ea6e",
     "schema/pairing.schema.json": "1de3698e6ff86e93d0aebd051d11cbc7bdadc8e77d3599afd106d7e4b2e878d2",
     "schema/apns-trigger.schema.json": "33b064b2c4e9297c06b5e0c9976a81b4439a6c8f6ca1933da9beeb9cd0852160",

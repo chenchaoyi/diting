@@ -1232,6 +1232,38 @@ final class MenuBarViewModel: ObservableObject {
         onLoadHistory?(historySince, historyCategory)
     }
 
+    /// Idempotently open (never toggle-close) the drawer matching a clicked macOS notification.
+    func openDrawerForNotification(drawer: String, category: String? = nil) {
+        inlineNotice = nil
+        let cleanDrawer = drawer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch cleanDrawer {
+        case "devices":
+            collapseOtherDrawers(except: "devices")
+            checkupExpanded = false
+            confirmTrustActive = false
+            devicesFilter = .unconfirmed
+            devicesExpanded = true
+            onLoadDevices?()
+        case "checkup":
+            collapseOtherDrawers(except: "checkup")
+            checkupExpanded = true
+            if !checkupRunning && checkupReport == nil {
+                checkupCancelled = false
+                onRunCheckup?()
+            }
+        default:
+            let validCategories: Set<String> = ["all", "outages", "network", "devices", "security"]
+            let rawCat = category?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let resolvedCat = validCategories.contains(rawCat) ? rawCat : "all"
+            collapseOtherDrawers(except: "history")
+            checkupExpanded = false
+            historyCategory = resolvedCat
+            historyExpandedItemID = nil
+            historyExpanded = true
+            onLoadHistory?(historySince, historyCategory)
+        }
+    }
+
     var filteredDeviceItems: [DeviceReviewItem] {
         switch devicesFilter {
         case .unconfirmed:

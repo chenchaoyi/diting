@@ -273,7 +273,7 @@ describe("apns registration + unpair", () => {
       expect((await postOnce()).status).toBe(200); // idempotent retry
       expect(calls).toHaveLength(1);
       expect(calls[0].body.c).toBe("insight");
-      expect(calls[0].body.aps.alert.body).toBe("New insight activity");
+      expect(calls[0].body.aps.alert.body).toBe("Security or network check alert");
     } finally {
       fetchSpy.mockRestore();
     }

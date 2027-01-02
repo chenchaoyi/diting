@@ -618,9 +618,18 @@ class EventLogger:
             payload["device_class"] = event.device_class
         if event.at_launch:
             payload["at_launch"] = True
+        sid = self._stable_id(key)
+        if isinstance(key, str) and key.startswith("ble:sd:"):
+            payload["trust_key"] = key
+        elif (
+            sid is not None
+            and isinstance(key, str)
+            and key.startswith("ble:")
+            and not key.startswith(("ble:vg:", "ble:vn:"))
+        ):
+            payload["trust_key"] = sid
         if fam is not None:
             payload["familiarity"] = fam
-        sid = self._stable_id(key)
         if sid is not None:
             payload["stable_id"] = sid
         self._emit(payload)
@@ -716,7 +725,27 @@ class EventLogger:
             payload["vendor"] = event.vendor
         self._emit(payload)
 
-    def emit_lan_host_seen(self, event: LANHostSeenEvent) -> None:
+    def _enrich_lan_payload_identity(
+        self,
+        payload: dict[str, Any],
+        *,
+        key: str | None,
+        device_class: str | None,
+        upnp_friendly_name: str | None,
+    ) -> None:
+        store = self._familiarity
+        alias = store.alias_for(key) if (store is not None and key is not None) else None
+        rec_fn = getattr(store, "record", None) if store is not None else None
+        rec = rec_fn(key) if (callable(rec_fn) and key is not None) else None
+        resolved_cls = device_class or getattr(rec, "device_class", None)
+        if isinstance(alias, str) and alias.strip():
+            payload["alias"] = alias.strip()
+        if isinstance(resolved_cls, str) and resolved_cls.strip():
+            payload["device_class"] = resolved_cls.strip()
+        if isinstance(upnp_friendly_name, str) and upnp_friendly_name.strip():
+            payload["upnp_friendly_name"] = upnp_friendly_name.strip()
+
+    def emit_lan_host_seen(self, event: LANHostSeenEvent) -> dict[str, Any] | None:
         from . import scene as _scene_mod
 
         key = familiarity_key("lan", mac=event.mac)
@@ -725,15 +754,18 @@ class EventLogger:
             fam = self._classify_seen(key, "lan", event.timestamp)
         store = self._familiarity
         if store is not None and key is not None:
-            best_label = event.bonjour_name or event.hostname
+            best_label = (
+                event.upnp_friendly_name
+                or event.bonjour_name
+                or event.hostname
+            )
             store.enrich_lan_host(
                 key,
                 label=best_label,
+                device_class=event.device_class,
                 ip=event.ip,
                 scene=_scene_mod.get_scene(),
             )
-        if not self._can_write_file() and not self._observers:
-            return
         payload: dict[str, Any] = {
             "ts": _iso(event.timestamp),
             "type": "lan_host_seen",
@@ -747,12 +779,21 @@ class EventLogger:
             payload["hostname"] = event.hostname
         if event.bonjour_name is not None:
             payload["bonjour_name"] = event.bonjour_name
+        self._enrich_lan_payload_identity(
+            payload,
+            key=key,
+            device_class=event.device_class,
+            upnp_friendly_name=event.upnp_friendly_name,
+        )
         if fam is not None:
             payload["familiarity"] = fam
         sid = self._stable_id(key)
         if sid is not None:
             payload["stable_id"] = sid
+        if not self._can_write_file() and not self._observers:
+            return payload
         self._emit(payload)
+        return payload
 
     def emit_lan_host_left(self, event: LANHostLeftEvent) -> None:
         key = familiarity_key("lan", mac=event.mac)
@@ -777,6 +818,12 @@ class EventLogger:
             payload["last_reachable_ago_seconds"] = round(
                 event.last_reachable_ago_seconds, 1,
             )
+        self._enrich_lan_payload_identity(
+            payload,
+            key=key,
+            device_class=event.device_class,
+            upnp_friendly_name=event.upnp_friendly_name,
+        )
         sid = self._stable_id(key)
         if sid is not None:
             payload["stable_id"] = sid
@@ -801,6 +848,12 @@ class EventLogger:
             payload["hostname"] = event.hostname
         if event.bonjour_name is not None:
             payload["bonjour_name"] = event.bonjour_name
+        self._enrich_lan_payload_identity(
+            payload,
+            key=key,
+            device_class=event.device_class,
+            upnp_friendly_name=event.upnp_friendly_name,
+        )
         sid = self._stable_id(key)
         if sid is not None:
             payload["stable_id"] = sid

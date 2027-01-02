@@ -2884,4 +2884,52 @@ _ZH: dict[str, str] = {
         "diting notify snooze：无效的时长 {val!r}",
     "diting notify {sub}: expected on or off":
         "diting notify {sub}：需要传入 on 或 off",
+    # ---- human-notifications-and-place-breadcrumbs ----
+    "Internet connection": "外网连接",
+    "Home router": "家里路由器",
+    "Current Wi-Fi": "当前 Wi-Fi",
+    "Local network service": "局域网服务",
+    "Smart TV": "智能电视",
+    "Smart device": "智能设备",
+    "Storage": "网络存储",
+    "Unidentified device (private address)": "未识别设备（开启了随机隐私地址）",
+    "Unidentified Wi-Fi device": "未识别 Wi-Fi 设备",
+    "Unidentified Bluetooth device": "未识别蓝牙设备",
+    "New device on home Wi-Fi": "家里 Wi-Fi 接入了新设备",
+    "New devices nearby": "附近同时出现多台新设备",
+    "Tap to verify or mark as a trusted household device.":
+        "点击查看设备信息，若是自家设备可标记为熟识。",
+    "Internet connection lag": "外网连接出现卡顿",
+    "Home router lag": "家里路由器响应变慢",
+    "Internet packet loss": "外网连接出现丢包",
+    "Home router packet loss": "家里路由器连接丢包",
+    "Security alert": "无线与网络安全提醒",
+    "Network health notice": "网络稳定性提醒",
+    "Wireless signal change": "无线环境信号波动",
+    "Wireless signal change ({mag} dB)": "当前 Wi-Fi 信号明显波动（{mag} dB）",
+    "Wireless signal change near {loc}": "{loc} 附近无线信号波动",
+    "Switched Wi-Fi access point on {ssid}": "{ssid} 已切换至信号更佳的节点",
+    "Switched Wi-Fi access point": "Wi-Fi 已切换至新信号节点",
+    "Switched Wi-Fi network to {ssid}": "已切换至 Wi-Fi「{ssid}」",
+    "Wi-Fi network changed": "当前连接的网络已切换",
+    "Wi-Fi address refreshed for {name}": "{name} 更新了局域网地址",
+    "Unencrypted (Open)": "无密码开放网络",
+    "Possible impersonating Wi-Fi ({ssid}): router changed from {known} to {vendor}":
+        "发现疑似仿冒的同名 Wi-Fi（{ssid}）：设备厂商由 {known} 变为 {vendor}",
+    "Possible impersonating Wi-Fi ({ssid}) on {vendor} hardware":
+        "发现疑似仿冒的同名 Wi-Fi（{ssid}，来自 {vendor} 设备）",
+    "Wi-Fi forced off {n} times rapidly (possible signal interference)":
+        "Wi-Fi 短时间内异常断开 {n} 次（可能存在无线干扰或信号逼退）",
+    "Following alert: {device} stayed with you across {n} places":
+        "随行提醒：{device} 已跨 {n} 个地点持续出现在你附近",
+    "A device has stayed with you across {n} places":
+        "有设备已跨 {n} 个地点持续出现在你附近",
+    "Wi-Fi protection weakened on {ssid}: {was} → {now}":
+        "Wi-Fi 加密保护降级（{ssid}）：由 {was} 变为 {now}",
+    "Brief lag spikes without packet loss (likely network congestion)":
+        "网络偶发卡顿但未丢包（可能受大流量下载或信道拥挤影响）",
+    "Router switched Wi-Fi bands {n} times automatically":
+        "路由器自动切换了 {n} 次 2.4G/5G 频段",
+    "Packet loss spike observed on {target}": "{target}出现短暂丢包波动",
+    "Places: {trail}": "途经地点：{trail}",
 }

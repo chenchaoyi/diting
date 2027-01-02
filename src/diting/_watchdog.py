@@ -15,11 +15,21 @@ first notification after restart per active anomaly class is desirable).
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping
+
+_MAC_OR_BSSID_RE = re.compile(r"^(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}$", re.IGNORECASE)
+_IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+_CORP_SUFFIX_RE = re.compile(
+    r"(?:,?\s*(?:Communications?|Technologies|Technology|Electronics?|Corporation|Corp\.|"
+    r"Company|Co\.?,?\s*Ltd\.?|Inc\.?|LLC|Ltd\.?|GmbH|S\.A\.|B\.V\.))+\s*$",
+    re.IGNORECASE,
+)
 
 _VALID_STIR_GATES = ("high", "medium", "all")
 _DEFAULT_SILENCE_S = 60
@@ -135,42 +145,209 @@ def should_notify_stir(payload: dict, gate: str) -> bool:
     return confidence == "high"
 
 
+def clean_vendor_name(raw: Any) -> str:
+    """Strip corporate suffixes (`, Inc.`, `Communications Co., Ltd.`) for concise alerts."""
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    if not s or s == "—":
+        return ""
+    cleaned = _CORP_SUFFIX_RE.sub("", s).strip(" ,.-")
+    return cleaned or s
+
+
+def clean_host_label(raw: Any) -> str:
+    """Strip `.local`/`.lan` mDNS suffixes and reject bare IP/MAC strings as display names."""
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    if not s or s == "—":
+        return ""
+    for suffix in (".local.", ".local", ".lan"):
+        if s.lower().endswith(suffix) and len(s) > len(suffix):
+            s = s[: -len(suffix)]
+            break
+    if _IPV4_RE.match(s) or _MAC_OR_BSSID_RE.match(s):
+        return ""
+    return s
+
+
+def friendly_target_label(raw_target: Any) -> str:
+    """Translate canonical wire targets (`wan`, `router`) into plain human labels."""
+    from .i18n import t
+
+    if not isinstance(raw_target, str) or not raw_target.strip():
+        return t("Internet connection")
+    val = raw_target.strip()
+    if val == "wan":
+        return t("Internet connection")
+    if val in ("router", "gw"):
+        return t("Home router")
+    return val
+
+
+def friendly_device_class_label(raw_cls: Any) -> str:
+    from .i18n import t
+
+    if not isinstance(raw_cls, str) or not raw_cls.strip():
+        return ""
+    mapping = {
+        "phone": "Phone",
+        "computer": "Computer",
+        "tablet": "Tablet",
+        "tv": "Smart TV",
+        "speaker": "Speaker",
+        "camera": "Camera",
+        "printer": "Printer",
+        "router": "Router",
+        "iot": "Smart device",
+        "nas": "Storage",
+        "watch": "Watch",
+    }
+    en = mapping.get(raw_cls.strip().lower())
+    return t(en) if en else ""
+
+
+def friendly_lan_device_name(payload: Mapping[str, Any]) -> str:
+    """Resolve a human-friendly LAN device label without falling back to raw IP or MAC."""
+    from .i18n import t
+
+    for key in ("alias", "upnp_friendly_name", "bonjour_name", "hostname"):
+        lbl = clean_host_label(payload.get(key))
+        if lbl:
+            return lbl
+    vendor = clean_vendor_name(payload.get("vendor"))
+    cls_lbl = friendly_device_class_label(payload.get("device_class"))
+    if vendor and cls_lbl:
+        return f"{vendor} {cls_lbl}"
+    if vendor:
+        return vendor
+    if cls_lbl:
+        return cls_lbl
+    if payload.get("is_randomised_mac"):
+        return t("Unidentified device (private address)")
+    return t("Unidentified Wi-Fi device")
+
+
 def notify_message(payload: dict) -> str:
     """Compose a short localized macOS notification body from an event dict."""
     from .i18n import t
 
     kind = payload.get("type")
     if kind == "rf_stir":
+        raw_loc = str(payload.get("location") or "").strip()
+        mag = payload.get("magnitude_db", "?")
+        if not raw_loc or raw_loc == "?" or _MAC_OR_BSSID_RE.match(raw_loc):
+            return t("Wireless signal change ({mag} dB)", mag=mag)
         return t(
             "RF stir at {loc} — σ {mag} dB",
-            loc=payload.get("location", "?"),
-            mag=payload.get("magnitude_db", "?"),
+            loc=raw_loc,
+            mag=mag,
         )
     if kind == "latency_spike":
         return t(
             "Latency spike on {target}: {rtt} ms",
-            target=payload.get("target", "?"),
+            target=friendly_target_label(payload.get("target", "?")),
             rtt=payload.get("rtt_ms", "?"),
         )
     if kind == "loss_burst":
         return t(
             "Loss burst on {target}: {loss}%",
-            target=payload.get("target", "?"),
+            target=friendly_target_label(payload.get("target", "?")),
             loss=payload.get("loss_pct", "?"),
         )
     if kind == "lan_host_seen":
-        name = (
-            payload.get("bonjour_name")
-            or payload.get("hostname")
-            or payload.get("vendor")
-            or payload.get("ip")
-            or payload.get("mac")
-            or "?"
-        )
+        name = friendly_lan_device_name(payload)
         return t("New device joined your home Wi-Fi: {name}", name=name)
     if kind == "insight":
-        return str(payload.get("summary") or payload.get("code", "insight"))
+        summary = payload.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            return summary
+        from .insights import format_insight_summary
+
+        code = str(payload.get("code") or "insight")
+        detail = payload.get("detail") if isinstance(payload.get("detail"), dict) else None
+        return format_insight_summary(code, detail)
     return f"event {kind}"
+
+
+def notify_content(payload: dict) -> dict[str, Any]:
+    """Compose structured macOS notification fields + Menu Bar drawer routing metadata."""
+    from .i18n import t
+
+    kind = str(payload.get("type") or "")
+    code = str(payload.get("code") or "")
+    body = notify_message(payload)
+    title = "diting"
+    subtitle = ""
+    drawer = "history"
+    category = "network"
+    identifier = "diting.alert.general"
+
+    if kind == "lan_host_seen":
+        title = t("New device on home Wi-Fi")
+        subtitle = friendly_lan_device_name(payload)
+        body = t("Tap to verify or mark as a trusted household device.")
+        drawer = "devices"
+        category = "devices"
+        identifier = "diting.alert.devices"
+    elif kind == "latency_spike":
+        raw_t = str(payload.get("target") or "")
+        title = t("Home router lag") if raw_t in ("router", "gw") else t("Internet connection lag")
+        subtitle = f"{friendly_target_label(raw_t)} · {payload.get('rtt_ms', '?')} ms"
+        drawer = "history"
+        category = "network"
+        identifier = "diting.alert.connectivity"
+    elif kind == "loss_burst":
+        raw_t = str(payload.get("target") or "")
+        title = t("Home router packet loss") if raw_t in ("router", "gw") else t("Internet packet loss")
+        subtitle = f"{friendly_target_label(raw_t)} · {payload.get('loss_pct', '?')}%"
+        drawer = "history"
+        category = "network"
+        identifier = "diting.alert.connectivity"
+    elif kind == "rf_stir":
+        title = t("Wireless signal change")
+        drawer = "history"
+        category = "network"
+        identifier = "diting.alert.rf"
+    elif kind == "insight":
+        if code == "new_device_cluster":
+            title = t("New devices nearby")
+            drawer = "devices"
+            category = "devices"
+            identifier = "diting.alert.devices"
+        elif code in (
+            "evil_twin",
+            "deauth_storm",
+            "security_downgrade",
+            "follows_you",
+            "arp_spoof",
+            "dns_hijack",
+        ) or str(payload.get("severity") or "").lower() == "critical":
+            title = t("Security alert")
+            drawer = "checkup"
+            category = "security"
+            identifier = f"diting.alert.security.{code or 'threat'}"
+        else:
+            title = t("Network health notice")
+            drawer = "history"
+            category = "network"
+            identifier = "diting.alert.connectivity"
+
+    user_info: dict[str, str] = {
+        "drawer": drawer,
+        "category": category,
+        "event_type": kind,
+    }
+    if code:
+        user_info["code"] = code
+    return {
+        "title": title,
+        "subtitle": subtitle,
+        "body": body,
+        "identifier": identifier,
+        "user_info": user_info,
+    }
 
 
 NotifierCallable = Callable[..., Awaitable[None]]
@@ -240,11 +417,28 @@ async def maybe_notify(
         return
     if not clock.should_fire(kind, coalesce_target, time.monotonic()):
         return
-    fn = notifier if notifier is not None else _macos_notify
-    await fn(title="diting", message=notify_message(payload))
+    if notifier is not None:
+        await notifier(title="diting", message=notify_message(payload))
+        return
+    content = notify_content(payload)
+    await _macos_notify(
+        title=content["title"],
+        subtitle=content["subtitle"],
+        message=content["body"],
+        identifier=content["identifier"],
+        user_info=content["user_info"],
+    )
 
 
-async def _macos_notify(*, title: str, message: str, timeout_s: float = 3.0) -> None:
+async def _macos_notify(
+    *,
+    title: str,
+    message: str,
+    subtitle: str = "",
+    identifier: str = "",
+    user_info: Mapping[str, Any] | None = None,
+    timeout_s: float = 3.0,
+) -> None:
     """Post a macOS notification via the diting helper bundle.
 
     The helper's `notify` subcommand uses `UNUserNotificationCenter`
@@ -269,10 +463,21 @@ async def _macos_notify(*, title: str, message: str, timeout_s: float = 3.0) -> 
         return
     proc = None
     try:
+        extra_args: list[str] = []
+        if subtitle:
+            extra_args.extend(["--subtitle", subtitle])
+        if identifier:
+            extra_args.extend(["--id", identifier])
+        if user_info:
+            extra_args.extend([
+                "--user-info",
+                json.dumps(dict(user_info), separators=(",", ":"), ensure_ascii=False),
+            ])
         argv = _helper._helper_argv(
             binary, "notify",
             "--title", title,
             "--body", message,
+            *extra_args,
         )
         proc = await asyncio.create_subprocess_exec(
             *argv,

@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from ._watchdog import friendly_lan_device_name, friendly_target_label
 from .environment import RFStirEvent
 from .events import (
     Event,
@@ -340,13 +341,9 @@ def _jsonl_event_to_history_entry(
         rtt = float(ev.get("rtt_ms") or 0.0)
         loss = float(ev.get("loss_pct") or 0.0)
         ip = ev.get("target_ip")
-        tgt_label = t("Router") if tgt == "router" else "ISP/WAN"
+        tgt_label = friendly_target_label(tgt)
         title = t("{target} latency spike ({rtt:.0f} ms)", target=tgt_label, rtt=rtt)
-        summary = (
-            f"{ip} · {t('loss')} {loss:.0f}%"
-            if ip
-            else f"{t('loss')} {loss:.0f}%"
-        )
+        summary = f"{tgt_label} · {t('loss')} {loss:.0f}%"
         return {
             "id": f"ev:{ev.get('ts')}:latency_spike:{tgt}",
             "ts": ts_local,
@@ -370,9 +367,9 @@ def _jsonl_event_to_history_entry(
         tgt = str(ev.get("target") or "wan")
         loss = float(ev.get("loss_pct") or 0.0)
         ip = ev.get("target_ip")
-        tgt_label = t("Router") if tgt == "router" else "ISP/WAN"
+        tgt_label = friendly_target_label(tgt)
         title = t("{target} packet loss burst ({loss:.0f}%)", target=tgt_label, loss=loss)
-        summary = str(ip or tgt_label)
+        summary = t("Packet loss spike observed on {target}", target=tgt_label)
         return {
             "id": f"ev:{ev.get('ts')}:loss_burst:{tgt}",
             "ts": ts_local,
@@ -413,14 +410,10 @@ def _jsonl_event_to_history_entry(
         mac = str(ev.get("mac") or "").strip().lower()
         ip = str(ev.get("new_ip") or ev.get("ip") or "")
         fam_label = fam_labels.get(mac)
-        raw_name = (
-            fam_label
-            or ev.get("bonjour_name")
-            or ev.get("hostname")
-            or ev.get("vendor")
-            or mac
-            or "?"
-        )
+        merged_ev = dict(ev)
+        if not merged_ev.get("alias") and fam_label:
+            merged_ev["alias"] = fam_label
+        raw_name = friendly_lan_device_name(merged_ev)
         fam_class = str(ev.get("familiarity") or "")
         if ev_type == "lan_host_seen":
             is_new = fam_class == "first_time" or fam_class in {"new"}
@@ -539,7 +532,17 @@ def _jsonl_event_to_history_entry(
         }
         if code in threat_codes:
             cat_bucket = "security"
-            summary = t("Wireless security warning — review nearby networks or trackers")
+            trail_labels: list[str] = []
+            if code == "follows_you" and isinstance(detail.get("places"), list):
+                for p_item in detail["places"]:
+                    if isinstance(p_item, dict):
+                        lbl = str(p_item.get("ssid") or p_item.get("scene") or "").strip()
+                        if lbl and (not trail_labels or trail_labels[-1] != lbl):
+                            trail_labels.append(lbl)
+            if trail_labels:
+                summary = t("Places: {trail}", trail=" → ".join(trail_labels))
+            else:
+                summary = t("Wireless security warning — review nearby networks or trackers")
             todo = t("Run Privacy Checkup and verify your Wi-Fi or nearby Bluetooth devices.")
         elif code == "new_device_cluster":
             cat_bucket = "devices"

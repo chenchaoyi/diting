@@ -1854,7 +1854,12 @@ class DitingApp(App):
                         t_ev, self._inv,
                     )
                     if isinstance(t_ev, LANHostSeenEvent):
-                        self._event_logger.emit_lan_host_seen(t_ev)
+                        seen_payload = self._event_logger.emit_lan_host_seen(t_ev)
+                        if seen_payload is not None:
+                            await self._maybe_notify(
+                                seen_payload,
+                                target=f"lan:{t_ev.mac.lower()}",
+                            )
                     elif isinstance(t_ev, LANHostLeftEvent):
                         self._event_logger.emit_lan_host_left(t_ev)
                     elif isinstance(t_ev, LANHostDHCPRotationEvent):

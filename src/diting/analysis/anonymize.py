@@ -242,9 +242,9 @@ _SCRUB_FIELDS: dict[str, tuple[str, ...]] = {
         "gateway_ip", "router_ip", "new_router_ip", "previous_router_ip",
     ),
     "host": ("host", "hostname", "bonjour_name"),
-    "ble": ("identifier", "stable_id", "service_data_id", "manufacturer_hex"),
+    "ble": ("identifier", "stable_id", "trust_key", "service_data_id", "manufacturer_hex"),
     "mac": ("mac",),
-    "location": ("location", "previous_location", "new_location"),
+    "location": ("location", "previous_location", "new_location", "place_name"),
     "name": ("name", "nbns_name", "upnp_friendly_name"),
 }
 
@@ -282,6 +282,13 @@ def _scrub_mapping(
                 out[k] = anonymizer.scrub_text(v)
             elif isinstance(v, dict):
                 out[k] = _scrub_mapping(v, anonymizer, scrub_free_text=True)
+            elif isinstance(v, list):
+                out[k] = [
+                    _scrub_mapping(item, anonymizer, scrub_free_text=True)
+                    if isinstance(item, dict)
+                    else (anonymizer.scrub_text(item) if isinstance(item, str) and item else item)
+                    for item in v
+                ]
     return out
 
 

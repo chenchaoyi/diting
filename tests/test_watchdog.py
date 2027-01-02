@@ -269,7 +269,7 @@ def test_notify_message_latency_spike() -> None:
     msg = notify_message({
         "type": "latency_spike", "target": "gw", "rtt_ms": 240.5,
     })
-    assert "Latency spike on gw" in msg
+    assert "Latency spike on Home router" in msg
     assert "240.5 ms" in msg
 
 
