@@ -777,6 +777,13 @@ def test_sink_sets_push_critical_only_for_critical_insights():
         "severity": "info",
         "detail": {"roams": 3},
     })
-    assert client.flush().sent == 2
+    assert sink.offer({
+        "type": "insight",
+        "code": "loss_observed",
+        "severity": "warn",
+        "detail": {"bursts": 2, "peak_pct": 40.0},
+    })
+    assert client.flush().sent == 3
     assert posted[0]["push"].get("critical") is True
-    assert "critical" not in posted[1]["push"]
+    assert "push" not in posted[1]
+    assert "critical" not in posted[2]["push"]

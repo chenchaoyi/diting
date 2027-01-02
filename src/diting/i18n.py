@@ -76,6 +76,34 @@ def set_lang(lang: str) -> None:
     _lang = lang
 
 
+_macos_apple_lang_cache: str | None = None
+
+
+def _detect_macos_apple_lang() -> str:
+    """Detect macOS Aqua preferred language when POSIX ``LANG``/``LC_*`` are
+    absent (for example inside ``launchd`` background jobs)."""
+    global _macos_apple_lang_cache
+    if _macos_apple_lang_cache is not None:
+        return _macos_apple_lang_cache
+    import sys
+
+    if sys.platform != "darwin":
+        _macos_apple_lang_cache = EN
+        return EN
+    try:
+        from Foundation import NSLocale  # type: ignore[import-not-found]
+
+        langs = NSLocale.preferredLanguages()
+        if langs:
+            first = str(langs[0] or "").strip().lower()
+            _macos_apple_lang_cache = ZH if first.startswith("zh") else EN
+            return _macos_apple_lang_cache
+    except Exception:
+        pass
+    _macos_apple_lang_cache = EN
+    return EN
+
+
 def detect_default_lang(env: dict[str, str] | None = None) -> str:
     """Pick a default language from explicit env vars, then locale.
 
@@ -87,9 +115,15 @@ def detect_default_lang(env: dict[str, str] | None = None) -> str:
     if explicit in _VALID:
         return explicit
     for var in ("LC_ALL", "LC_MESSAGES", "LANG"):
-        value = (src.get(var) or "").lower()
-        if value.startswith("zh"):
+        raw = (src.get(var) or "").strip().lower()
+        if not raw:
+            continue
+        if raw.startswith("zh"):
             return ZH
+        if raw.startswith("en"):
+            return EN
+    if env is None:
+        return _detect_macos_apple_lang()
     return EN
 
 
@@ -2756,4 +2790,98 @@ _ZH: dict[str, str] = {
         "{target} 延迟尖峰 ({rtt:.0f} ms)",
     "{target} packet loss burst ({loss:.0f}%)":
         "{target} 突发丢包 ({loss:.0f}%)",
+    "All activity (includes jitter, link & RF motion)":
+        "全部动态（含延迟波动、漫游与信号走动扰动）",
+    "Any device on your Wi-Fi can request inbound internet port forwards via UDP 5351.":
+        "同 Wi-Fi 下任意设备均可通过 UDP 5351 自动向路由器申请外网端口映射。",
+    "Apps or devices on your Wi-Fi automatically opened external ports without asking you.":
+        "局域网内的软件或设备在未提示你的情况下自动在路由器上开启了外网端口映射。",
+    "Categories":
+        "通知类别",
+    "Check router placement or ISP modem link if drops continue.":
+        "若持续出现掉线，请检查路由器摆放位置或光猫宽带线路。",
+    "Check signal strength or reconnect closer to your Wi-Fi router if drops repeat.":
+        "若反复掉线，请检查当前位置信号强度或靠近路由器重新连接。",
+    "Cooldown":
+        "同类合并间隔",
+    "Latency spike on {target}: {rtt} ms":
+        "{target} 延迟偏高：{rtt} ms",
+    "If video calls stutter, pause large downloads or enable router QoS.":
+        "若视频会议卡顿，建议暂停大文件下载或在路由器后台开启智能流控（QoS）。",
+    "Important only (threats, home strangers, sustained drops)":
+        "仅重要提醒（安全威胁、家里新陌生设备、持续断网）",
+    "Mac banners":
+        "Mac 桌面弹窗",
+    "Marked suspicious — block this device in your router settings if unfamiliar.":
+        "已标记可疑：若确认非本人设备，请在路由器后台拉黑该设备。",
+    "Marked suspicious — block {mac} in your router settings or change your Wi-Fi password if unfamiliar.":
+        "已标记可疑：若确认非本人设备，请在路由器后台拉黑 {mac} 或修改 Wi-Fi 密码。",
+    "Mistyped domains are redirected instead of failing cleanly, which can intercept browsing or inject ads.":
+        "不存在的域名被强行跳转到指定地址而非正常报错，可能存在运营商劫持或广告注入。",
+    "Mobile push":
+        "手机远程推送",
+    "Multiple unfamiliar devices appeared on this network together":
+        "当前网络短时间内同时出现多台未识别新设备",
+    "NAT-PMP automatic port forwarding is enabled":
+        "路由器开启了 NAT-PMP 自动端口映射",
+    "Network quality observation from recent link probes":
+        "基于近期链路探测生成的网络质量诊断",
+    "New device joined your home Wi-Fi: {name}":
+        "新设备接入家里 Wi-Fi：{name}",
+    "Notification mode":
+        "通知模式",
+    "Off (silent timeline only)":
+        "已关闭（仅静默记录历史，不弹通知）",
+    "Open Device Review to mark your own devices or inspect unknown hosts.":
+        "打开「设备核验」将自家设备标记为熟识，或排查未知设备。",
+    "Open router settings ({gw}) -> Port Forwarding / UPnP -> turn off NAT-PMP if unused.":
+        "打开路由器后台（{gw}）-> 端口转发 / UPnP -> 若无需使用请关闭 NAT-PMP。",
+    "Open router settings ({gw}) -> System / Local Management -> disable Telnet, FTP, or remote debug ports.":
+        "打开路由器后台（{gw}）-> 系统管理 / 本地管理 -> 关闭 Telnet、FTP 等明文调试端口。",
+    "Loss burst on {target}: {loss}%":
+        "{target} 发生丢包：{loss}%",
+    "Paired mobile remote-camera preview audit":
+        "已配对手机发起的远程摄像头预览审计记录",
+    "Paused until":
+        "已暂停通知至",
+    "Quiet hours":
+        "免打扰时段",
+    "Review mapped devices below; disable UPnP in router settings ({gw}) unless online gaming or P2P requires it.":
+        "请核对下方映射的内网设备；若无联机游戏或 P2P 需求，建议在路由器后台（{gw}）关闭 UPnP。",
+    "Router UPnP exposed {count} internal port(s) to the internet":
+        "路由器 UPnP 向公网开放了 {count} 个内网端口",
+    "Router legacy management port open: {ports}":
+        "路由器开放了不安全的旧版管理端口：{ports}",
+    "Router or ISP is redirecting unknown domain lookups ({ips})":
+        "路由器或宽带运营商劫持了未知域名解析（{ips}）",
+    "Run Privacy Checkup and verify your Wi-Fi or nearby Bluetooth devices.":
+        "建议运行「隐私体检」，核实当前连接的 Wi-Fi 热点或随行蓝牙设备。",
+    "Security threats only":
+        "仅高危安全告警",
+    "Set Wi-Fi or router DNS to a trusted resolver such as 223.5.5.5, 1.1.1.1, or 8.8.8.8 (unless on a hotel login page).":
+        "若非酒店/机场认证页，建议将 Wi-Fi 或路由器 DNS 改为 223.5.5.5、1.1.1.1 或 8.8.8.8。",
+    "Unencrypted or debug services (such as Telnet/FTP) let devices on your Wi-Fi read or guess the router password.":
+        "Telnet、FTP 等未加密服务会让同一 Wi-Fi 下的设备有机会截获或猜解路由器后台密码。",
+    "Wireless security warning — review nearby networks or trackers":
+        "无线安全风险提醒，请留意周边热点或随行追踪器",
+    "RF stir at {loc} — σ {mag} dB":
+        "{loc} 附近无线信号明显波动（{mag} dB）",
+    "diting notify category: expected <{cats}> <on|off>":
+        "diting notify category：需要传入 <{cats}> <on|off>",
+    "diting notify cooldown: duration must be between 60s and 24h":
+        "diting notify cooldown：合并间隔需在 60s 到 24h 之间",
+    "diting notify cooldown: expected duration (e.g. 5m, 15m, 1h)":
+        "diting notify cooldown：需要提供时长（例如 5m、15m、1h）",
+    "diting notify mode: expected one of {modes}":
+        "diting notify mode：模式必须属于 {modes}",
+    "diting notify quiet-hours: expected off or HH:MM-HH:MM":
+        "diting notify quiet-hours：需要传入 off 或 HH:MM-HH:MM 时段",
+    "diting notify quiet-hours: invalid HH:MM-HH:MM range":
+        "diting notify quiet-hours：无效的 HH:MM-HH:MM 时间范围",
+    "diting notify snooze: expected duration (e.g. 1h, 8h, 24h, off)":
+        "diting notify snooze：需要提供暂停时长（例如 1h、8h、24h、off）",
+    "diting notify snooze: invalid duration {val!r}":
+        "diting notify snooze：无效的时长 {val!r}",
+    "diting notify {sub}: expected on or off":
+        "diting notify {sub}：需要传入 on 或 off",
 }

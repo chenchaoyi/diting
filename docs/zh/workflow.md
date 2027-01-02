@@ -85,8 +85,9 @@ npx --yes @fission-ai/openspec@2.2.0 archive <kebab-name> --yes
 |---|---|---|
 | Python 单元 + CLI + TUI 烟雾测试（EN & ZH） | `uv run pytest` 与 `DITING_LANG=zh uv run pytest` | `tests/test_*.py` |
 | Relay Worker + Durable Object + D1 单测 | `(cd relay && npm test)` | `relay/test/` |
+| Swift Helper + 菜单栏 Vision 像素 OCR 与末尾像素差分 | `(cd helper && swift test)` | `helper/Tests/DitingMenuBarTests/` |
 | TUI 合成视觉快照回归 | `uv run python scripts/tui_snapshot.py --mode regression --check` | `snapshot-output/` |
-| 工作流、OpenSpec、归档卫生、双语对称与协议哈希校验 | `./scripts/check-design.sh` | `scripts/` |
+| 工作流、OpenSpec、归档卫生、双语对称、协议哈希与克制 UX 校验 | `./scripts/check-design.sh`（含 `scripts/check_calm_ux.py`） | `scripts/` |
 
 真机探索快照（`uv run python scripts/tui_snapshot.py --mode explore`）仅用于本地实机巡检，不纳入无状态 CI。
 
@@ -108,6 +109,7 @@ uv run ruff check src tests scripts
 uv run pytest
 DITING_LANG=zh uv run pytest
 (cd relay && npm test)
+(cd helper && swift test)
 uv run python scripts/tui_snapshot.py --mode regression --check
 ./scripts/check-design.sh
 ```

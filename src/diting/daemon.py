@@ -603,6 +603,22 @@ def render_menubar_launchd_plist(
         "PATH": _merged_daemon_path(),
         "HOME": str(Path.home()),
     }
+    try:
+        from . import i18n as _i18n
+
+        resolved_lang = _i18n.detect_default_lang()
+        if resolved_lang in ("en", "zh"):
+            env_vars["DITING_LANG"] = resolved_lang
+    except Exception:
+        pass
+    for tunable in (
+        "DITING_NOTIFY_SILENCE_S",
+        "DITING_NOTIFY_STIR_CONFIDENCE",
+        "DITING_PUSH_MIN_SALIENCE",
+    ):
+        val = (os.environ.get(tunable) or "").strip()
+        if val:
+            env_vars[tunable] = val
     if root is not None:
         env_vars["DITING_STATE_DIR"] = str(base)
     doc: dict[str, Any] = {
@@ -641,6 +657,22 @@ def render_launchd_plist(
         "PATH": _merged_daemon_path(),
         "HOME": str(Path.home()),
     }
+    try:
+        from . import i18n as _i18n
+
+        resolved_lang = _i18n.detect_default_lang()
+        if resolved_lang in ("en", "zh"):
+            env_vars["DITING_LANG"] = resolved_lang
+    except Exception:
+        pass
+    for tunable in (
+        "DITING_NOTIFY_SILENCE_S",
+        "DITING_NOTIFY_STIR_CONFIDENCE",
+        "DITING_PUSH_MIN_SALIENCE",
+    ):
+        val = (os.environ.get(tunable) or "").strip()
+        if val:
+            env_vars[tunable] = val
     if root is not None:
         env_vars["DITING_STATE_DIR"] = str(base)
     doc: dict[str, Any] = {
@@ -828,7 +860,15 @@ def install_launch_agent(
         # bootstrapping `KeepAlive: True` so `launchd` adopts cleanly without
         # entering a lock-contention respawn loop.
         stop_daemon(root=base, use_launchctl=False)
-        rc, detail = _run_launchctl(["bootstrap", domain, str(plist_path)])
+        rc, detail = 1, ""
+        for attempt in range(3):
+            rc, detail = _run_launchctl(["bootstrap", domain, str(plist_path)])
+            if rc == 0:
+                break
+            if _run_launchctl is _DEFAULT_RUN_LAUNCHCTL and attempt < 2:
+                time.sleep(0.25)
+            else:
+                break
         loaded = rc == 0
         if loaded:
             effective_wait = (
@@ -867,13 +907,17 @@ def uninstall_launch_agent(
     root: Path | None = None,
     unload_with_launchctl: bool = True,
     stop_menubar: bool = False,
+    stop_running: bool = True,
 ) -> dict[str, Any]:
-    """Unload ``dev.ccy.diting.daemon`` from ``launchd``, stop any running
-    daemon, and delete both daemon and Menu Bar login plists.
+    """Unload ``dev.ccy.diting.daemon`` from ``launchd``, optionally stop any
+    running daemon, and delete both daemon and Menu Bar login plists.
 
-    By default `stop_menubar=False` so clicking `Auto-start: Off` inside the
-    Menu Bar disables next-login launch without killing the live UI session.
+    When ``stop_running=False`` (Menu Bar ``Launch at login: Off``), removes
+    the login LaunchAgent plists while re-spawning an unmanaged live daemon if
+    ``bootout`` stopped the launchd-managed one so current session monitoring
+    stays uninterrupted.
     """
+    was_running, _ = is_daemon_running(root, exclude_self=False)
     plist_path = launch_agent_plist_path()
     menubar_plist_path = menubar_launch_agent_plist_path()
     if unload_with_launchctl and sys.platform == "darwin":
@@ -881,13 +925,18 @@ def uninstall_launch_agent(
         _run_launchctl(["bootout", f"{domain}/{DAEMON_LABEL}"])
         if stop_menubar:
             _run_launchctl(["bootout", f"{domain}/{MENUBAR_LABEL}"])
-    stop_daemon(root=root, use_launchctl=False)
+    if stop_running:
+        stop_daemon(root=root, use_launchctl=False)
     existed = plist_path.is_file() or menubar_plist_path.is_file()
     for p in (plist_path, menubar_plist_path):
         try:
             p.unlink(missing_ok=True)
         except OSError:
             pass
+    if not stop_running and was_running and _run_launchctl is _DEFAULT_RUN_LAUNCHCTL:
+        still_alive, _ = is_daemon_running(root, exclude_self=False)
+        if not still_alive:
+            start_daemon(root=root, use_launchctl_if_installed=False, wait_s=3.0)
     return {
         "uninstalled": True,
         "had_plist": existed,
@@ -1227,6 +1276,14 @@ async def run_daemon_async(
             }
             if weekly_summary is not None:
                 doc["weekly_summary"] = weekly_summary
+                if isinstance(weekly_summary.get("outage_count"), int):
+                    doc["recent_outages"] = weekly_summary["outage_count"]
+            try:
+                from .notify_prefs import NotificationPrefsStore
+
+                doc["notification_prefs"] = NotificationPrefsStore().snapshot()
+            except Exception:
+                pass
             write_daemon_status(doc, root=base)
             return doc
 
@@ -1292,6 +1349,7 @@ async def run_daemon_async(
             notify=True,
             on_status_change=status_wakeup.set,
             close_companion_on_teardown=False,
+            is_daemon=True,
         )
         # Initialize `startup_conn` and `_companion_sink` BEFORE writing the
         # full live `daemon-status.json` so consumers transition directly from
@@ -1332,6 +1390,7 @@ async def run_daemon_async(
                             daemon_active=True,
                             recent_outages=doc.get("recent_outages"),
                             weekly_summary=doc.get("weekly_summary"),
+                            notification_prefs=doc.get("notification_prefs"),
                         )
                         if status_throttle.should_emit(payload):
                             sink.offer_silent(payload)

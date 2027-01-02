@@ -223,11 +223,12 @@ func runNotifyAndExit(args: [String]) -> Never {
     runNotifyViaLaunchOuter(args: args)
 }
 
-/// Parse `--title T --body B` out of an arg list. Used by the outer
+/// Parse `--title T --body B [--id ID]` out of an arg list. Used by the outer
 /// half to thread the values through env vars to the inner half.
-func parseNotifyArgs(_ args: [String]) -> (title: String, body: String) {
+func parseNotifyArgs(_ args: [String]) -> (title: String, body: String, identifier: String) {
     var title = ""
     var body = ""
+    var identifier = ""
     var i = 0
     while i < args.count {
         let arg = args[i]
@@ -237,18 +238,44 @@ func parseNotifyArgs(_ args: [String]) -> (title: String, body: String) {
         } else if arg == "--body" && i + 1 < args.count {
             body = args[i + 1]
             i += 2
+        } else if (arg == "--id" || arg == "--identifier") && i + 1 < args.count {
+            identifier = args[i + 1]
+            i += 2
         } else {
             i += 1
         }
     }
-    return (title, body)
+    return (title, body, identifier)
+}
+
+/// Derive a stable notification collapse identifier when `--id` is omitted so
+/// repeated warnings of the same category replace rather than stacking banners.
+func collapseIdentifierForNotification(title: String, body: String, explicit: String = "") -> String {
+    let clean = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !clean.isEmpty {
+        return clean
+    }
+    let text = "\(title) \(body)".lowercased()
+    if text.contains("evil") || text.contains("arp") || text.contains("spoof")
+        || text.contains("tracker") || text.contains("钓鱼") || text.contains("欺骗")
+        || text.contains("追踪") || text.contains("风险") {
+        return "diting.alert.security"
+    }
+    if text.contains("disassociated") || text.contains("outage") || text.contains("loss")
+        || text.contains("断开") || text.contains("断网") || text.contains("丢包") {
+        return "diting.alert.connectivity"
+    }
+    if text.contains("device") || text.contains("host") || text.contains("设备") || text.contains("终端") {
+        return "diting.alert.devices"
+    }
+    return "diting.alert.general"
 }
 
 /// Outer half: spawn the bundle via `open` so the inner half runs
 /// LaunchServices-attributed (and thus sees the bundle's Notifications
 /// authorization). Returns the inner's exit code.
 private func runNotifyViaLaunchOuter(args: [String]) -> Never {
-    let (title, body) = parseNotifyArgs(args)
+    let (title, body, identifier) = parseNotifyArgs(args)
     if title.isEmpty && body.isEmpty {
         FileHandle.standardError.write(
             "notify: --title and/or --body required\n".data(using: .utf8)!
@@ -259,7 +286,7 @@ private func runNotifyViaLaunchOuter(args: [String]) -> Never {
     let bundlePath = Bundle.main.bundlePath
     let task = Process()
     task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    task.arguments = [
+    var openArgs = [
         "-W",                                       // wait for app to exit
         "-g",                                       // do not bring to front
         "-n",                                       // isolate from concurrent bundle instances
@@ -267,8 +294,12 @@ private func runNotifyViaLaunchOuter(args: [String]) -> Never {
         "--env", "DITING_NOTIFY_VIA_LAUNCH=1",
         "--env", "DITING_NOTIFY_TITLE=\(title)",
         "--env", "DITING_NOTIFY_BODY=\(body)",
-        "--args", "notify",
     ]
+    if !identifier.isEmpty {
+        openArgs += ["--env", "DITING_NOTIFY_ID=\(identifier)"]
+    }
+    openArgs += ["--args", "notify"]
+    task.arguments = openArgs
     do {
         try task.run()
     } catch {
@@ -288,6 +319,7 @@ private func runNotifyViaLaunchInner() -> Never {
     let env = ProcessInfo.processInfo.environment
     let title = env["DITING_NOTIFY_TITLE"] ?? ""
     let body = env["DITING_NOTIFY_BODY"] ?? ""
+    let explicitID = env["DITING_NOTIFY_ID"] ?? ""
 
     // Defence in depth: even with LSUIElement=true, set the activation
     // policy explicitly so any future regression in the Info.plist
@@ -307,9 +339,15 @@ private func runNotifyViaLaunchInner() -> Never {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        content.threadIdentifier = "diting-alerts"
         content.sound = .default
+        let reqID = collapseIdentifierForNotification(
+            title: title,
+            body: body,
+            explicit: explicitID
+        )
         let request = UNNotificationRequest(
-            identifier: UUID().uuidString,
+            identifier: reqID,
             content: content,
             trigger: nil
         )

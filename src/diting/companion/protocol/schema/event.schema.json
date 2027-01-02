@@ -812,6 +812,9 @@
         },
         "weekly_summary": {
           "type": "object"
+        },
+        "notification_prefs": {
+          "type": "object"
         }
       },
       "additionalProperties": false

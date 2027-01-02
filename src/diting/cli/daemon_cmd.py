@@ -32,6 +32,8 @@ def _run_daemon_cmd(args: list[str], *, scene: str | None = None) -> None:
 
     json_mode = "--json" in rest
     rest = [a for a in rest if a != "--json"]
+    keep_running = "--keep-running" in rest
+    rest = [a for a in rest if a != "--keep-running"]
 
     lines_present, lines_raw = _registry._pop_arg_value(rest, "-n")
     tail_lines = 50
@@ -104,7 +106,7 @@ def _run_daemon_cmd(args: list[str], *, scene: str | None = None) -> None:
         return
 
     if action == "uninstall":
-        res = _daemon.uninstall_launch_agent()
+        res = _daemon.uninstall_launch_agent(stop_running=not keep_running)
         if json_mode:
             print(json.dumps(res, ensure_ascii=False))
             return

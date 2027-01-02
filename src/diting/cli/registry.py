@@ -139,6 +139,7 @@ def _usage() -> str:
         "  outages       show recorded Wi-Fi / gateway / WAN outage history  [--days N --raw --json]\n"
         "  history       browse unified historical outages & network/device/security events  [--since D --json]\n"
         "  devices       review online/7d devices & confirm or flag trust state  [--unconfirmed --json]\n"
+        "  notify        configure notification mode, pause, quiet hours & channels  [--json]\n"
         "  report        7-day network stability, jitter pattern & newcomer digest  [--days N --markdown --json]\n"
         "  companion     manage diting-mobile pairing (pair / status / unpair / camera)  [--json]\n"
         "  daemon        manage the 24x7 background sentinel (status / start / stop / install)  [--json]\n"
@@ -149,7 +150,7 @@ def _usage() -> str:
         "  capabilities  machine-readable manifest of the CLI surface  [--json]\n"
         "\n"
         "Automation: status / scan / analyze / replay / troubleshoot / checkup /\n"
-        "outages / history / devices / report / companion / daemon / capture / setup / update / capabilities accept --json for\n"
+        "outages / history / devices / notify / report / companion / daemon / capture / setup / update / capabilities accept --json for\n"
         "machine-readable output (JSON keys are stable English; chrome goes to\n"
         "stderr); stream / capture emit canonical JSONL. Run\n"
         "`diting capabilities --json` to discover the full surface. Exit codes:\n"
@@ -393,6 +394,8 @@ _COMMANDS: list[dict] = [
              "help": "maximum entries to return (1..500, default 100)"},
             {"name": "--raw", "type": "bool", "default": False, "repeatable": False,
              "help": "include isolated sub-minute router ICMP artifacts"},
+            {"name": "--verbose", "type": "bool", "default": False, "repeatable": False,
+             "help": "include single-sample latency spikes, RF motion, and routine reconnects"},
             {"name": "--markdown", "type": "bool", "default": False, "repeatable": False,
              "help": "render localized Markdown timeline for clipboard or notes"},
             {"name": "--json", "type": "bool", "default": False, "repeatable": False,
@@ -429,6 +432,22 @@ _COMMANDS: list[dict] = [
             "diting devices trust aa:bb:cc:dd:ee:ff --alias \"Living Room TV\"",
             "diting devices flag 192.168.1.77 --json",
             "diting devices trust-active --json",
+        ],
+    },
+    {
+        "name": "notify",
+        "summary": "inspect or adjust notification mode, pause/snooze, quiet hours, cooldown, and channels",
+        "output": "json-object",
+        "flags": [
+            {"name": "--json", "type": "bool", "default": False, "repeatable": False,
+             "help": "emit structured JSON notification preferences"},
+        ],
+        "exit_codes": {"0": "ok", "2": "usage error"},
+        "examples": [
+            "diting notify",
+            "diting notify mode threats_only",
+            "diting notify snooze 1h --json",
+            "diting notify category rf off",
         ],
     },
     {
@@ -594,7 +613,8 @@ def _render_help(name: str) -> str:
     positional = (
         " [PATH ...]" if name in ("analyze", "replay")
         else (" <zoom|slow|roam>" if name == "troubleshoot"
-              else (" [list|trust|flag|reset|trust-active] [ID]" if name == "devices" else ""))
+              else (" [list|trust|flag|reset|trust-active] [ID]" if name == "devices"
+                    else (" [status|mode|snooze|resume|desktop|mobile|cooldown|category|quiet-hours]" if name == "notify" else "")))
     )
     usage_flags = " ".join(_flag_usage(f) for f in desc["flags"])
     lines = [

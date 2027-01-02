@@ -26,11 +26,11 @@
 
 | 端面 | 目标受众 | 核心职责 | 明确不做什么 |
 |---|---|---|---|
-| **CLI**（`diting <cmd> --json`） | AI Agent 与自动化脚本 | 自描述 `capabilities --json` 清单、18 个规范子命令、`stdout` 纯净 JSON 快照、规范 JSONL 事件流、无头 `checkup` / `troubleshoot` / `outages` / `history` / `devices` / `report` / `daemon` / `companion` 控制、确定性退出码（`0` / `1` / `2`） | 不依赖 GUI 交互阻塞弹窗，绝不泄露未捕获 traceback |
+| **CLI**（`diting <cmd> --json`） | AI Agent 与自动化脚本 | 自描述 `capabilities --json` 清单、19 个规范子命令、`stdout` 纯净 JSON 快照、规范 JSONL 事件流、无头 `checkup` / `troubleshoot` / `outages` / `history` / `devices` / `notify` / `report` / `daemon` / `companion` 控制、确定性退出码（`0` / `1` / `2`） | 不依赖 GUI 交互阻塞弹窗，绝不泄露未捕获 traceback |
 | **TUI**（`diting`） | 终端前的工程师 | 高密度 4 面板实时仪器（物理 AP 聚簇、信道负载、BLE 原始协议解码、Bonjour TXT、LAN 主机交互探测、实时 σ 曲线、`w` 7 天网络健康周报弹窗） | 不承担开机常驻职责（检测到 `daemon.lock` 时自动静默自身 Companion 外发与断网写盘） |
-| **Daemon**（`diting daemon`） | 7x24 无人值守哨兵 | 用户级 macOS `launchd` 服务（`~/Library/LaunchAgents/dev.ccy.diting.daemon.plist`），持续监测局域网/链路/断网、汇总 7 天稳定性与陌生设备驻留、执行 E2EE 手机同步与远端指令、原子写入 `~/.diting/daemon-status.json`（`0600`） | 无图形界面，不需要 `sudo` 或 root 权限 |
-| **Menu Bar**（`diting.app`） | 日常 Mac 桌面用户 | 原生 SwiftUI `.accessory` 五分区暗色仪器浮窗（`dev.ccy.diting.desktop`，≤15 个 Swift 文件）：实时 SSID/RSSI/网关/外网状态、7 天健康度评分与迷你趋势图、零终端内联二维码配对与在线设备数、守护与开机自启开关、远程摄像头隐私开关、一键终端拉起（`TUI` / `隐私体检` / `周报`）、TCC 权限引导，同时兼任无头传感器子命令（`scan`、`connection`、`ble-scan`、`camstream`、`notify` 等） | 不重画 TUI 130 列高密 Wi-Fi/BLE 大表，不做重型多窗口桌面客户端 |
-| **Relay**（`relay/` @ `diting-relay.ccy.dev`） | 跨网零知识盲中继 | 密文存储转发（D1）、Durable Object WebSocket 实时唤醒（`ChannelHub`）、无明文 `opaque` APNs 门铃推送、解绑通道 `410 Gone` 墓碑拦截 | 永不持有密钥、不解密业务明文、不建账号与 SaaS 付费墙 |
+| **Daemon**（`diting daemon`） | 7x24 无人值守哨兵 | 用户级 macOS `launchd` 服务（`~/Library/LaunchAgents/dev.ccy.diting.daemon.plist`），持续监测局域网/链路/断网、汇总 7 天稳定性与陌生设备驻留、热加载 `~/.config/diting/notifications.json` 门控通知、执行 E2EE 手机同步与远端指令、原子写入 `~/.diting/daemon-status.json`（`0600`） | 无图形界面，不需要 `sudo` 或 root 权限 |
+| **Menu Bar**（`diting.app`） | 日常 Mac 桌面用户 | 克制单色优先的原生 SwiftUI `.accessory` 浮窗（`dev.ccy.diting.desktop`，≤15 个 Swift 文件）：一句话实时网络结论、低噪指标条、内联通知与自启设置、7 天健康摘要、零终端内联二维码配对与对端手机识别、内联设备核查 / 历史 / 隐私体检抽屉、TCC 权限引导，同时兼任无头传感器子命令（`scan`、`connection`、`ble-scan`、`camstream`、`notify` 等） | 不重画 TUI 130 列高密 Wi-Fi/BLE 大表，不堆砌花哨彩色胶囊，不做重型多窗口桌面客户端 |
+| **Relay**（`relay/` @ `diting-relay.ccy.dev`） | 跨网零知识盲中继 | 密文存储转发（D1）、Durable Object WebSocket 实时唤醒（`ChannelHub`）、零 PII 设备级推送偏好与冷却过滤（`push_devices.prefs_json`）、带通道折叠 ID 的 `opaque` APNs 门铃推送、解绑通道 `403 channel revoked` 墓碑拦截 | 永不持有密钥、不解密业务明文、不建账号与 SaaS 付费墙 |
 | **Mobile**（`diting-mobile`） | 便携双环境伴侣 | **本机工作区**（手机 BLE 信号寻物雷达 + `follows_you` 反尾随、同网自动融合 Mac ARP 的 LAN 扫描、Bonjour、连接页含蜂窝/断网/测速 Bufferbloat/Wi-Fi 死角打点）+ **远端工作区**（家中 Mac 实时概览、7 天周报卡、跨网持久家中 LAN 设备表、远程体检/WoL/端口探测/备注信任、按需远程摄像头）+ **统一通知中心**（`全部 / 本机 / 远端` 多维过滤收件箱） | 不做 ARP 欺骗断网攻击，不做黑盒营销安全分 |
 
 ## 3. 统一桌面运行时：`diting daemon` 与 `diting.app`
@@ -42,7 +42,7 @@
    - 正式发版使用 Apple Developer ID Application 团队证书（`Team 2337SY8FRT`）配合 Hardened Runtime 签名并通过 Apple 官方公证与票据装订，使定位、蓝牙、摄像头、通知四项 TCC 授权稳定绑定在团队标识上，跨版本升级无需重复授权。
 2. **Daemon 与 TUI 共存防冲突**：
    - `diting daemon` 在 `~/.diting/daemon.lock` 中同时校验 PID 与进程启动时间 `lstart`，杜绝宿主机 PID 复用导致的假阳性判断；
-   - 守护进程运行期间打开终端 TUI，顶栏自动标注 `守护进程：运行中`，并将 Companion `.seq` 递增与 `~/.diting/outages.jsonl` 落盘权完全交由 `daemon` 统一维护。
+   - 守护进程运行期间打开终端 TUI，顶栏自动标注 `守护进程：运行中`，并将 Companion `.seq` 递增、远端指令轮询与 `~/.diting/diting-outages.jsonl` 落盘权完全交由 `daemon` 统一维护。
 
 ## 4. 移动端双环境与统一通知中心
 
@@ -56,8 +56,8 @@
 
 由 `src/diting/companion/protocol/` 权威定义，全程使用 libsodium XSalsa20-Poly1305（`secretbox`）端到端密封：
 
-- **桌面 → 手机密封事件**：按显著度门控的无线/局域网/链路异常、`lan_snapshot`（含主机 `alias` 与 `trust_state`）、`desktop_status`（链路、场景、设备计数、相机授权态及 7 天健康摘要）、`checkup_result`（摄像头、追踪器与网关 UPnP/NAT-PMP/DNS 审计结论）、`command_ack` 以及 `cam_frame` / `cam_state`。
-- **手机 → 桌面密封控制指令**：`lan.refresh`、`lan.wol`（严格校验单播 MAC）、`device.alias`（备注 + 信任态）、`checkup.run`、`lan.port_scan`（严格限制在桌面当前活跃私有子网内防 SSRF），以及 `cam.snap` / `cam.start` / `cam.stop`。
+- **桌面 → 手机密封事件**：按显著度门控的无线/局域网/链路异常、`lan_snapshot`（含主机 `alias` 与 `trust_state`）、`desktop_status`（链路、场景、设备计数、相机授权态、`notification_prefs` 及 7 天健康摘要）、`checkup_result`（摄像头、追踪器与带结构化人话处置建议 `findings_detail` 的网关 UPnP/NAT-PMP/DNS 审计结论）、`command_ack` 以及 `camera_frame` / `camera_session`。
+- **手机 → 桌面密封控制指令**：`companion.hello`、`lan.refresh`、`lan.wol`（严格校验单播 MAC）、`device.alias`（备注 + 信任态）、`checkup.run`、`lan.port_scan`（严格限制在桌面当前活跃私有子网内防 SSRF）、`notifications.configure`（将手机端通知模式、免打扰、冷却间隔与分类偏好同步至 Mac 上游门控），以及 `camera.snapshot` / `camera.start` / `camera.stop` / `camera.heartbeat` / `camera.quality`。
 
 ## 6. 已交付架构演进阶段
 

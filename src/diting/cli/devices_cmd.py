@@ -40,10 +40,10 @@ def _device_todo_hint(item: dict[str, Any]) -> str | None:
         ip = item.get("ip")
         if ip:
             return t(
-                "Flagged suspicious — block {mac} in your router admin or run `diting checkup`.",
+                "Marked suspicious — block {mac} in your router settings or change your Wi-Fi password if unfamiliar.",
                 mac=item.get("raw_id") or ip,
             )
-        return t("Flagged suspicious — block this MAC in your router admin if unrecognized.")
+        return t("Marked suspicious — block this device in your router settings if unfamiliar.")
     if item.get("kind") == "lan":
         if item.get("is_randomised_mac") and not item.get("alias") and not item.get("label"):
             return t(

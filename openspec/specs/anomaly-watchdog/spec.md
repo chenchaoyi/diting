@@ -2,7 +2,9 @@
 
 ## Purpose
 macOS Notification Centre alerting and per-event silence/cooldown throttling for high-confidence wireless anomalies.
+
 ## Requirements
+
 ### Requirement: `--notify` SHALL raise a macOS Notification Centre alert for every anomaly event type
 With `--notify` set on either `diting monitor` or the default TUI subcommand `diting`, the running process SHALL raise a macOS Notification Centre alert for each of the three anomaly event types — `rf_stir`, `latency_spike`, `loss_burst` — subject to the per-event severity gate and the silence-window debounce defined in subsequent Requirements. The JSONL event stream (emitted by `monitor` to stdout / `--out`, or by the TUI when `--log` is set) SHALL NOT be filtered by the watchdog; only the OS-notification side-effect is debounced. Both entry points SHALL use the same shared watchdog module so behaviour is identical from the user's perspective.
 
@@ -105,3 +107,9 @@ watchdog.
 - **WHEN** two insights with different `code`s fire within one silence window
 - **THEN** both notify (the silence window is keyed per insight code)
 
+### Requirement: Notification policy SHALL default to calm high-signal alerts with shared persistent preferences
+Desktop local banners and companion APNs pushes SHALL share persistent `0600` `NotificationPrefs` defaulting to `mode="important"`, `desktop_banners=false` in background daemon mode, `mobile_push=true`, and `cooldown_s=900`, keeping routine `link_state`, single-sample `latency_spike`, `note`/`info` insights, `rf_stir`, non-`home` `lan_host_seen`, and `camera_session` audits silent by default.
+
+#### Scenario: Routine link reconnect and single latency spike do not ring audible alerts in important mode
+- **WHEN** `NotificationPrefs` is in default `important` mode and `link_state(associated)`, `latency_spike`, `insight(code="latency_without_loss")`, or `insight(code="camera_session")` occurs
+- **THEN** neither an audible macOS local notification nor a non-silent APNs push is emitted, while companion events still sync silently with `X-Diting-Silent: 1`

@@ -179,7 +179,11 @@ artifacts for diting:
 - Use `docs/design/diting-design/colors_and_type.css` for any HTML.
 - Copy assets out of `docs/design/diting-design/assets/` rather than drawing
   new SVGs or generating images.
-- Follow the voice rules: lowercase `diting`, you-not-we, no emoji,
-  parenthesised italic empty states.
+- Follow the voice & calm-hierarchy rules: lowercase `diting`, you-not-we, no
+  emoji, parenthesised italic empty states, **monochrome-first consumer UI**
+  ("idle is quiet monochrome; only Needs-You wears semantic color; zero rainbow
+  pill soup or ALL-CAPS badge chrome; every alert states Verdict → Why → Next
+  step" — mechanically gated by `scripts/check_calm_ux.py` inside
+  `./scripts/check-design.sh`).
 - The pixel-art beast in `assets/logo-mark.svg` is the only mark. Do not
   redesign it.

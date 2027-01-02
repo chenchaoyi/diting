@@ -184,7 +184,7 @@ def _outage_to_history_entry(
             ctx=ssid_hint,
         )
         todo = t(
-            "Check AP signal strength, channel congestion, or run `diting troubleshoot roam`."
+            "Check signal strength or reconnect closer to your Wi-Fi router if drops repeat."
         )
     else:
         title = t("ISP / WAN outage ({dur:.1f}s)", dur=dur)
@@ -235,6 +235,7 @@ def _jsonl_event_to_history_entry(
     *,
     target_tz: Any,
     fam_labels: dict[str, str],
+    include_spikes: bool = False,
 ) -> dict[str, Any] | None:
     from .ble import is_ephemeral_token_name
 
@@ -333,6 +334,8 @@ def _jsonl_event_to_history_entry(
         }
 
     if ev_type == "latency_spike":
+        if not include_spikes:
+            return None
         tgt = str(ev.get("target") or "wan")
         rtt = float(ev.get("rtt_ms") or 0.0)
         loss = float(ev.get("loss_pct") or 0.0)
@@ -354,7 +357,7 @@ def _jsonl_event_to_history_entry(
             "ip": ip,
             "title": title,
             "summary": summary,
-            "todo": t("Run `diting troubleshoot zoom` if calls or streams are stuttering."),
+            "todo": t("If video calls stutter, pause large downloads or enable router QoS."),
             "details": {
                 "target": tgt,
                 "target_ip": ip,
@@ -385,6 +388,8 @@ def _jsonl_event_to_history_entry(
         }
 
     if ev_type == "rf_stir":
+        if not include_spikes:
+            return None
         conf = str(ev.get("confidence") or "")
         if conf != "high":
             return None
@@ -418,7 +423,11 @@ def _jsonl_event_to_history_entry(
         )
         fam_class = str(ev.get("familiarity") or "")
         if ev_type == "lan_host_seen":
-            is_new = fam_class == "new"
+            is_new = fam_class == "first_time" or fam_class in {"new"}
+            if not is_new and not include_spikes:
+                # Routine reconnects of already-known devices stay out of default
+                # History so genuinely new arrivals and outages stand out clearly.
+                return None
             title = (
                 t("New LAN device joined: {name}", name=str(raw_name))
                 if is_new
@@ -479,7 +488,8 @@ def _jsonl_event_to_history_entry(
         }
 
     if ev_type == "ble_device_seen":
-        if ev.get("familiarity") != "new" or ev.get("at_launch"):
+        fam_ble = str(ev.get("familiarity") or "")
+        if (fam_ble != "first_time" and fam_ble not in {"new"}) or ev.get("at_launch"):
             return None
         raw_name = ev.get("name")
         clean_name = (
@@ -513,21 +523,48 @@ def _jsonl_event_to_history_entry(
         code = str(ev.get("code") or "insight")
         sev_raw = str(ev.get("severity") or "info")
         detail = ev.get("detail") if isinstance(ev.get("detail"), dict) else {}
+        if code in ("latency_without_loss", "band_steering") and not include_spikes:
+            return None
+        if code == "camera_session" and not include_spikes:
+            return None
         human = format_insight_summary(code, detail)
         sev = "critical" if sev_raw == "critical" else ("warn" if sev_raw == "warn" else "info")
-        todo: str | None = None
-        if code in ("evil_twin", "deauth_storm", "follows_you"):
-            todo = t("Run Security Checkup immediately and verify nearby wireless hardware.")
-        elif "unfamiliar" in code or "new" in code:
-            todo = t("Open Device Review to confirm known devices or flag unknown hardware.")
+        threat_codes = {
+            "evil_twin",
+            "security_downgrade",
+            "deauth_storm",
+            "follows_you",
+            "arp_spoof",
+            "dns_hijack",
+        }
+        if code in threat_codes:
+            cat_bucket = "security"
+            summary = t("Wireless security warning — review nearby networks or trackers")
+            todo = t("Run Privacy Checkup and verify your Wi-Fi or nearby Bluetooth devices.")
+        elif code == "new_device_cluster":
+            cat_bucket = "devices"
+            summary = t("Multiple unfamiliar devices appeared on this network together")
+            todo = t("Open Device Review to mark your own devices or inspect unknown hosts.")
+        elif code == "camera_session":
+            cat_bucket = "security"
+            summary = t("Paired mobile remote-camera preview audit")
+            todo = None
+        else:
+            cat_bucket = "network"
+            summary = t("Network quality observation from recent link probes")
+            todo = (
+                t("Check router placement or ISP modem link if drops continue.")
+                if sev in ("warn", "critical")
+                else None
+            )
         return {
             "id": f"ev:{ev.get('ts')}:insight:{code}",
             "ts": ts_local,
-            "category": "security",
+            "category": cat_bucket,
             "event_type": ev_type,
             "severity": sev,
             "title": human,
-            "summary": f"{code} · {sev}",
+            "summary": summary,
             "todo": todo,
             "details": {
                 "code": code,
@@ -590,6 +627,7 @@ def query_history(
     logs_dirs: list[Path] | None = None,
     familiarity_path: Path | None = None,
     include_raw_outages: bool = False,
+    include_spikes: bool = False,
 ) -> dict[str, Any]:
     """Query unified historical activity & outage records newest-first."""
     cat = category.strip().lower() if isinstance(category, str) else "all"
@@ -651,6 +689,7 @@ def query_history(
             ev,
             target_tz=target_tz,
             fam_labels=fam_labels,
+            include_spikes=include_spikes,
         )
         if entry is not None:
             dated_entries.append((dt_utc, entry))

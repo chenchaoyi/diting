@@ -119,12 +119,18 @@ elsewhere. Five principles cover almost everything:
    When mono is genuinely wrong (e.g. running prose in long-form
    docs), fall back to the system UI stack — but don't ship two
    fonts in the same view.
-4. **Semantic colour, not decorative.** Yellow means "warning /
-   active", green means "ok / stable", red means "loss / error",
-   cyan means "current AP / link / info", magenta means "ROAM".
-   Never use these colours for chrome or hierarchy. The brand
-   orange is reserved for borders, the radar arcs in the logo, and
-   key glyphs.
+4. **Semantic colour, not decorative — idle is quiet monochrome.**
+   Yellow/orange means "warning / needs review", green means "live
+   status dot", red means "loss / security risk", cyan/magenta are
+   reserved for TUI scan markers (`[ROAM]`, `[LINK]`). **Consumer GUI
+   surfaces (`diting.app` Menu Bar and `diting-mobile`) render healthy
+   metrics and rows in monochrome (`fgPrimary` / `fgSecondary` /
+   `fgTertiary`) and reserve semantic colour strictly for items that
+   need human attention.** Never ship rainbow pill soup, ALL-CAPS
+   status badges (`SIGNAL`, `ONLINE`, `ALL CLEAR`, `HIGH`), or raw
+   plumbing IDs (`pid 88475`, `ch: ...`, `code · sev`) in consumer UI;
+   every degraded state or alert must answer **Verdict → Why → Next
+   step** in one human glance (`scripts/check_calm_ux.py`).
 5. **No imagery.** No photography, no illustrations, no gradients,
    no patterns. The only image asset that ships is the **logo**.
    Marketing surfaces use **TUI snapshots** (SVG-rendered with

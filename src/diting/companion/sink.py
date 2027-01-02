@@ -373,7 +373,10 @@ class CompanionSink:
     def offer_audit(self, payload: dict[str, Any]) -> bool:
         if self.is_unpaired():
             return False
-        self._enqueue_payload(payload)
+        # Self-initiated audit events (e.g. `camera_session` start/stop) record
+        # into the encrypted timeline silently without ringing APNs doorbells.
+        is_self_audit = payload.get("code") == "camera_session"
+        self._enqueue_payload(payload, silent=is_self_audit)
         return True
 
     def offer_silent(self, payload: dict[str, Any]) -> bool:

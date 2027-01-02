@@ -237,6 +237,21 @@ def _split_isolated_router_artifacts(
     filtered_windows: list[tuple[float, float]] = []
     for rec in outages:
         dur_s = float(rec.duration_s)
+        # Laptop away / lid-sleep / commute gaps (`target="wifi", cause="disassociated"`
+        # lasting > 5 minutes) reflect the Mac leaving Wi-Fi coverage rather than
+        # an active network outage; short `< 300s` disassociations remain counted.
+        if (
+            rec.target == "wifi"
+            and rec.cause == "disassociated"
+            and dur_s > _ISOLATED_ROUTER_UNROUTED_MIN_S
+        ):
+            st = _parse_iso_utc(rec.started_at)
+            if st is not None:
+                en = _parse_iso_utc(rec.ended_at)
+                st_s = st.timestamp()
+                en_s = en.timestamp() if en is not None else (st_s + max(0.0, dur_s))
+                filtered_windows.append((st_s - 5.0, en_s + 5.0))
+                continue
         if (
             rec.target == "router"
             and rec.cause == "loss_burst"
