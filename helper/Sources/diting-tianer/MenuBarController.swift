@@ -805,6 +805,10 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
     deinit {
         refreshTimer?.invalidate()
         fileWatchers.removeAll()
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+        NSStatusBar.system.removeStatusItem(statusItem)
         if monitoringWiFiEvents {
             try? CWWiFiClient.shared().stopMonitoringAllEvents()
         }
@@ -850,10 +854,12 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
             if rawCategory == "security" { return "checkup" }
             return "history"
         }()
-        popUpMenu()
-        if popover.isShown {
-            NSApp.activate(ignoringOtherApps: true)
-            popover.contentViewController?.view.window?.makeKey()
+        if enableAutoBundleUpgradeRelaunch {
+            popUpMenu()
+            if popover.isShown {
+                NSApp.activate(ignoringOtherApps: true)
+                popover.contentViewController?.view.window?.makeKey()
+            }
         }
         viewModel.openDrawerForNotification(drawer: drawer, category: rawCategory)
     }
@@ -864,11 +870,15 @@ final class MenuBarController: NSObject, NSMenuDelegate, NSPopoverDelegate, CWEv
 
     func popoverWillShow(_ notification: Notification) {
         refreshState()
-        startRefreshTimer()
+        if enableAutoBundleUpgradeRelaunch {
+            startRefreshTimer()
+        }
     }
 
     func popoverDidClose(_ notification: Notification) {
-        startRefreshTimer()
+        if enableAutoBundleUpgradeRelaunch {
+            startRefreshTimer()
+        }
     }
 
     // MARK: - Edit Menu (enables Cmd+C / Cmd+A inside LSUIElement popover)
