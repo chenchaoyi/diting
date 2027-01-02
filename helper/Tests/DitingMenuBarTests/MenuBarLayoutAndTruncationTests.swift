@@ -155,12 +155,16 @@ final class MenuBarLayoutAndTruncationTests: XCTestCase {
             return
         }
         let joined = rendered.ocrLines.joined(separator: " | ")
-        let normalizedJoined = joined
-            .replacingOccurrences(of: "：", with: ":")
-            .replacingOccurrences(of: ": ", with: ":")
-        let normalizedNeedle = needle
-            .replacingOccurrences(of: "：", with: ":")
-            .replacingOccurrences(of: ": ", with: ":")
+        func normalizeOCR(_ s: String) -> String {
+            s.replacingOccurrences(of: "：", with: ":")
+                .replacingOccurrences(of: ": ", with: ":")
+                .replacingOccurrences(of: "末", with: "未")
+                .replacingOccurrences(of: "丟", with: "丢")
+                .replacingOccurrences(of: "・", with: "·")
+                .replacingOccurrences(of: "•", with: "·")
+        }
+        let normalizedJoined = normalizeOCR(joined)
+        let normalizedNeedle = normalizeOCR(needle)
         let spacelessJoined = normalizedJoined.replacingOccurrences(of: " ", with: "")
         let spacelessNeedle = normalizedNeedle.replacingOccurrences(of: " ", with: "")
         let matched = normalizedJoined.localizedCaseInsensitiveContains(normalizedNeedle)
